@@ -12,9 +12,11 @@ from pathlib import Path
 import jsonschema
 import psutil
 import pytest
+from acp import RequestError
+from acp.schema import ToolCallUpdate
 from typer.testing import CliRunner
 
-from personal_agent.agent_adapters import native_process
+from personal_agent.agent_adapters import cursor, native_process
 from personal_agent.agent_adapters.bridge import BridgeError, WorkerBridge
 from personal_agent.agent_adapters.codex import (
     APPROVAL_ANSWERS,
@@ -23,7 +25,7 @@ from personal_agent.agent_adapters.codex import (
     CodexProvider,
     approval_text,
 )
-from personal_agent.agent_adapters.cursor import CursorProvider
+from personal_agent.agent_adapters.cursor import CursorProvider, needs_sign_in, not_started
 from personal_agent.agent_adapters.host import AgentHost, exclusive_lock
 from personal_agent.agent_adapters.host_protocol import NativeCallbacks, NativeRequest
 from personal_agent.agent_adapters.native_process import (
@@ -87,7 +89,7 @@ async def test_native_stdio_completion_persists_identity_and_stops_group(tmp_pat
     "mode,answer",
     [
         ("codex_permission", "允许"),
-        ("cursor_permission", "allow-once"),
+        ("cursor_permission", "允许"),
         ("codex_permission", None),
         ("cursor_permission", None),
     ],
@@ -101,6 +103,336 @@ async def test_native_permission_requires_explicit_answer(tmp_path, mode, answer
     assert len(questions) == 1
     assert "allow-always" not in questions[0][2]
     assert "acceptForSession" not in questions[0][2]
+
+
+async def test_cursor_asks_in_plain_words_and_offers_three_answers(tmp_path):
+    cb, _, questions = callbacks(decision="允许")
+    await provider(tmp_path, "cursor_permission").run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    assert questions == [
+        (
+            questions[0][0],
+            "Cursor 想修改文件：\nwrite controlled file",
+            ["允许", "拒绝", "拒绝并停止"],
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer,outcome",
+    [
+        ("允许", {"outcome": "selected", "optionId": "allow-once"}),
+        ("拒绝", {"outcome": "selected", "optionId": "reject-once"}),
+        ("拒绝并停止", {"outcome": "cancelled"}),
+        (None, {"outcome": "cancelled"}),
+        # Only the words that were offered count; Cursor's own option names do not.
+        ("allow-once", {"outcome": "cancelled"}),
+        ("allow-always", {"outcome": "cancelled"}),
+        ("", {"outcome": "cancelled"}),
+    ],
+)
+async def test_cursor_is_told_exactly_what_the_person_chose(tmp_path, answer, outcome):
+    cb, _, _ = callbacks(decision=answer)
+    await provider(tmp_path, "cursor_permission").run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    wire = [json.loads(line) for line in (tmp_path / "wire.jsonl").read_text().splitlines()]
+    reply = next(item for item in wire if item.get("id") == "approve_a")
+    assert reply["result"]["outcome"] == outcome
+
+
+def tool_call(**fields):
+    """A tool call as Cursor sends it inside session/request_permission."""
+    return ToolCallUpdate.model_validate({"toolCallId": "tool_x", "status": "pending", **fields})
+
+
+def test_a_cursor_command_is_shown_whole_with_whatever_came_with_it():
+    shell = tool_call(
+        kind="execute", title="`git status`", rawInput={"command": "git status --short\nls"}
+    )
+    assert cursor.approval_text(shell) == "Cursor 想运行这条命令：\ngit status --short\nls"
+    more = tool_call(
+        kind="execute",
+        rawInput={"command": "curl example.test", "required_permissions": ["network"]},
+    )
+    assert cursor.approval_text(more) == (
+        'Cursor 想运行这条命令：\ncurl example.test\n\n其他信息：{"required_permissions": ["network"]}'
+    )
+
+
+def test_cursor_file_requests_say_which_files_or_else_what_it_called_them():
+    where = tool_call(
+        kind="edit", title="Edit", locations=[{"path": "a.txt"}, {"path": "b/c.txt", "line": 3}]
+    )
+    assert cursor.approval_text(where) == "Cursor 想修改文件：\na.txt\nb/c.txt"
+    assert cursor.approval_text(tool_call(kind="delete", title="Remove old.txt")) == (
+        "Cursor 想删除文件：\nRemove old.txt"
+    )
+    assert cursor.approval_text(tool_call(kind="move", locations=[{"path": "x"}])) == (
+        "Cursor 想移动或重命名文件：\nx"
+    )
+
+
+# What the real Cursor CLI (2026.11.19) sent when it asked to run `cat hello-cursor.txt` and to
+# fetch a page. Not a guess from its documentation: there is no rawInput, the command is only
+# the title wrapped in backticks, and the reason is a sentence in `content`.
+REAL_SHELL_REQUEST = {
+    "toolCallId": "call-40773ee3-7da1-45d3-92af-d62f6bc2ef3f-1\nfc_3ac33670-e615-43af-bd91-38c041f0c723_1",
+    "kind": "execute",
+    "status": "pending",
+    "title": "`cat hello-cursor.txt`",
+    "content": [{"content": {"text": "Not in allowlist: cat", "type": "text"}, "type": "content"}],
+}
+REAL_FETCH_REQUEST = {
+    "toolCallId": "web_fetch_0",
+    "kind": "fetch",
+    "status": "pending",
+    "title": "Fetch https://example.com",
+}
+
+
+# A stand-in for `agent acp` that carries on the way the real one does (seen on Cursor CLI
+# 2026.11.19, which the fixture agent in tests/fixtures does not): refusing a step, or answering
+# "cancelled", only skips that one tool call. It asks again another way, up to three times, and
+# stops only when it is sent session/cancel.
+STUBBORN_CURSOR = """
+import json, sys
+
+log, tool_call, options = sys.argv[1], json.loads(sys.argv[2]), json.loads(sys.argv[3])
+ending = sys.argv[4]
+asked, cancelled, prompt_id = 0, False, None
+
+
+def send(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+
+def ask():
+    global asked
+    asked += 1
+    send({"id": f"p{asked}", "method": "session/request_permission",
+          "params": {"sessionId": "s1", "toolCall": tool_call, "options": options}})
+
+
+def finish():
+    send({"id": prompt_id, "result": {"stopReason": "cancelled" if cancelled else ending}})
+
+
+for raw in sys.stdin:
+    with open(log, "a", encoding="utf-8") as output:
+        output.write(raw)
+    message = json.loads(raw)
+    method = message.get("method")
+    if method == "initialize":
+        send({"id": message["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"id": message["id"], "result": {"sessionId": "s1"}})
+    elif method == "session/prompt":
+        prompt_id = message["id"]
+        ask()
+    elif method == "session/cancel":
+        cancelled = True
+        finish()
+    elif str(message.get("id", "")).startswith("p") and "result" in message:
+        if cancelled:
+            continue
+        if message["result"]["outcome"].get("optionId") == "allow-once" or asked == 3:
+            finish()
+        else:
+            ask()
+"""
+
+ONE_TIME_OPTIONS = [
+    {"optionId": "allow-once", "kind": "allow_once", "name": "Allow"},
+    {"optionId": "allow-always", "kind": "allow_always", "name": "Allow always"},
+    {"optionId": "reject-once", "kind": "reject_once", "name": "Reject"},
+]
+
+
+async def stubborn_run(
+    tmp_path, answer, tool_call=None, options=ONE_TIME_OPTIONS, ending="end_turn", cancel=None
+):
+    script = tmp_path / "stubborn_cursor.py"
+    script.write_text(STUBBORN_CURSOR)
+    command = (
+        sys.executable,
+        str(script),
+        str(tmp_path / "wire.jsonl"),
+        json.dumps(tool_call or REAL_SHELL_REQUEST),
+        json.dumps(options),
+        ending,
+    )
+    cb, _, questions = callbacks(decision=answer)
+    result = await CursorProvider(command).run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, cancel or asyncio.Event()
+    )
+    wire = [json.loads(line) for line in (tmp_path / "wire.jsonl").read_text().splitlines()]
+    replies = [
+        item["result"]["outcome"] for item in wire if str(item.get("id", "")).startswith("p")
+    ]
+    return result, questions, replies, any(item.get("method") == "session/cancel" for item in wire)
+
+
+@pytest.mark.parametrize("answer", ["拒绝并停止", None, "", "allow-once"])
+async def test_stopping_ends_the_whole_turn_because_cursor_would_find_another_way(tmp_path, answer):
+    result, questions, replies, cancel_sent = await stubborn_run(tmp_path, answer)
+    assert result.status == "cancelled"
+    assert result.text == "Cursor 已经停下，这次任务没有继续。"
+    # Cursor is told to stop, and is not asked again after that.
+    assert cancel_sent
+    assert len(questions) == 1
+    assert all(reply == {"outcome": "cancelled"} for reply in replies)
+
+
+async def test_refusing_skips_the_one_step_and_the_turn_goes_on(tmp_path):
+    result, questions, replies, cancel_sent = await stubborn_run(tmp_path, "拒绝")
+    assert result.status == "succeeded"
+    # Cursor wrote nothing at the end, and the page is told so in words.
+    assert result.text == "Cursor 做完了，但没有留下文字说明。"
+    assert not cancel_sent
+    # It asked three times, another way each time, and every answer was the same refusal.
+    assert len(questions) == 3
+    assert replies == [{"outcome": "selected", "optionId": "reject-once"}] * 3
+
+
+async def test_allowing_lets_that_step_run_and_cancels_nothing(tmp_path):
+    result, questions, replies, cancel_sent = await stubborn_run(tmp_path, "允许")
+    assert result.status == "succeeded"
+    assert not cancel_sent
+    assert len(questions) == 1
+    assert replies == [{"outcome": "selected", "optionId": "allow-once"}]
+
+
+async def test_a_turn_that_ends_for_any_other_reason_is_said_to_have_stopped_short(tmp_path):
+    result, _, _, _ = await stubborn_run(tmp_path, "允许", ending="max_tokens")
+    assert result.status == "failed"
+    assert result.text == "Cursor 没有做完就停了（原因：max_tokens）。"
+
+
+async def test_a_task_cancelled_before_it_was_sent_says_so(tmp_path):
+    cancel = asyncio.Event()
+    cancel.set()
+    result, questions, _, _ = await stubborn_run(tmp_path, "允许", cancel=cancel)
+    assert result.status == "cancelled"
+    assert result.text == "任务还没发给 Cursor 就被取消了。"
+    assert questions == []
+
+
+async def test_a_request_too_long_to_read_is_not_asked_and_ends_the_turn(tmp_path):
+    long_command = {**REAL_SHELL_REQUEST, "title": "`" + "x" * 45_000 + "`"}
+    result, questions, _, cancel_sent = await stubborn_run(tmp_path, "允许", long_command)
+    assert result.status == "cancelled"
+    assert questions == []
+    assert cancel_sent
+
+
+async def test_a_request_with_no_one_time_answer_is_not_asked_and_ends_the_turn(tmp_path):
+    always_only = [option for option in ONE_TIME_OPTIONS if option["kind"] == "allow_always"]
+    result, questions, _, cancel_sent = await stubborn_run(tmp_path, "允许", options=always_only)
+    assert result.status == "cancelled"
+    assert questions == []
+    assert cancel_sent
+
+
+def test_a_command_the_real_cursor_sends_only_as_its_title_is_shown_as_a_command():
+    text = cursor.approval_text(ToolCallUpdate.model_validate(REAL_SHELL_REQUEST))
+    assert text == (
+        "Cursor 想运行这条命令：\ncat hello-cursor.txt\n\n原因：不在 Cursor 的允许清单里：cat"
+    )
+
+
+def test_a_title_comes_off_with_exactly_one_backtick_a_side():
+    # A command that itself starts and ends with a backtick must not lose them.
+    assert cursor.approval_text(tool_call(kind="execute", title="``date``")) == (
+        "Cursor 想运行这条命令：\n`date`"
+    )
+    # Several commands, with backticks of their own inside, come out exactly as written.
+    script = "echo one\necho \\`date\\` | cat\necho done"
+    assert cursor.approval_text(tool_call(kind="execute", title=f"`{script}`")) == (
+        f"Cursor 想运行这条命令：\n{script}"
+    )
+
+
+def sentence(text):
+    return {"type": "content", "content": {"type": "text", "text": text}}
+
+
+def test_what_cursor_says_about_why_it_asks_is_passed_on_in_the_order_it_came():
+    text = cursor.approval_text(
+        tool_call(
+            kind="execute",
+            title="`curl x.test | jq`",
+            content=[
+                sentence("Not in allowlist: curl, jq"),
+                sentence("   "),
+                sentence(" Needs network access "),
+            ],
+        )
+    )
+    assert text == (
+        "Cursor 想运行这条命令：\ncurl x.test | jq"
+        "\n\n原因：不在 Cursor 的允许清单里：curl, jq；Needs network access"
+    )
+
+
+def test_what_came_with_a_command_that_is_not_a_sentence_is_shown_not_dropped():
+    text = cursor.approval_text(
+        tool_call(
+            kind="execute",
+            title="`make`",
+            content=[sentence("Not in allowlist: make"), {"type": "terminal", "terminalId": "t_1"}],
+        )
+    )
+    assert text.startswith(
+        "Cursor 想运行这条命令：\nmake\n\n原因：不在 Cursor 的允许清单里：make\n\n其他信息："
+    )
+    shown = json.loads(text.split("其他信息：")[1])
+    assert shown == {"content": [{"type": "terminal", "terminalId": "t_1"}]}
+
+
+def test_a_page_cursor_wants_to_fetch_is_named():
+    text = cursor.approval_text(ToolCallUpdate.model_validate(REAL_FETCH_REQUEST))
+    assert text == "Cursor 想访问这个网址：\nhttps://example.com"
+    # The address Cursor sends as its input is the one that counts, not what it titled the call.
+    both = tool_call(
+        kind="fetch", title="Fetch https://title.test", rawInput={"url": " https://input.test/a "}
+    )
+    assert cursor.approval_text(both) == "Cursor 想访问这个网址：\nhttps://input.test/a"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"kind": "fetch", "title": "Search the web for cats"},
+        {"kind": "fetch", "title": "Fetch ftp://example.test/a"},
+        # Words after the address are not part of an address; they are shown as they came.
+        {"kind": "fetch", "title": "Fetch https://example.test/a and then more"},
+        {"kind": "fetch", "rawInput": {"url": ["https://example.test/a"]}},
+        {"kind": "execute", "rawInput": {"command": ["git", "status"]}},
+        {"kind": "execute", "rawInput": {"command": "   "}},
+        # A title is a command only when backticks wrap all of it and there is something inside.
+        {"kind": "execute", "title": "`unfinished"},
+        {"kind": "execute", "title": "unstarted`"},
+        {"kind": "execute", "title": "Run it"},
+        {"kind": "execute", "title": "``"},
+        {"kind": "execute", "title": "` `"},
+        {"kind": "other", "title": "Web search: cats"},
+        {"kind": "edit"},
+        {},
+    ],
+)
+def test_what_cursor_asks_that_is_not_recognised_is_shown_as_it_arrived(fields):
+    lines = cursor.approval_text(tool_call(**fields)).split("\n")
+    assert lines[0] == "Cursor 请求批准："
+    # Cursor's own one-line title leads when there is one; then everything it sent, unchanged.
+    if fields.get("title"):
+        assert lines[1] == fields["title"]
+        assert lines[2] == ""
+    shown = json.loads(lines[-1])
+    assert shown["toolCallId"] == "tool_x"
+    assert shown.get("rawInput") == fields.get("rawInput")
+    assert shown.get("title") == fields.get("title")
 
 
 async def test_codex_asks_in_plain_words_and_offers_three_answers(tmp_path):
@@ -347,6 +679,163 @@ async def test_eof_after_native_start_stays_unknown(tmp_path, mode):
     )
     assert result.status == "unknown"
     assert state["process_stopped"]
+
+
+# A stand-in for `agent acp` that answers the way the real one does when nobody is signed in
+# (seen on Cursor CLI 2026.11.19): it starts, then refuses `session/new` with ACP's
+# "authentication required" error.
+SIGNED_OUT_CURSOR = """
+import json, sys
+
+log, code, message = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+for raw in sys.stdin:
+    with open(log, "a", encoding="utf-8") as output:
+        output.write(raw)
+    request = json.loads(raw)
+    method = request.get("method")
+    if method == "initialize":
+        answer = {"result": {"protocolVersion": 1, "agentCapabilities": {},
+                             "authMethods": [{"id": "cursor_login", "name": "Cursor Login"}]}}
+    elif method == "session/new":
+        answer = {"error": {"code": code, "message": message}}
+    else:
+        answer = {"error": {"code": -32601, "message": "Method not found"}}
+    if "id" in request:
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], **answer}), flush=True)
+"""
+
+
+def refusing_cursor(tmp_path, code=-32000, message="Authentication required"):
+    script = tmp_path / "refusing_cursor.py"
+    script.write_text(SIGNED_OUT_CURSOR)
+    command = (sys.executable, str(script), str(tmp_path / "wire.jsonl"), str(code), message)
+    return CursorProvider(command)
+
+
+async def test_cursor_that_is_not_signed_in_has_not_started_the_task(tmp_path):
+    cb, state, questions = callbacks()
+    result = await refusing_cursor(tmp_path).run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    assert result.status == "failed"
+    assert "agent login" in result.text
+    assert "任务还没开始" in result.text
+    assert state["process_stopped"]
+    assert not {"session_id", "turn_id", "native_terminal"} & set(state)
+    assert questions == []
+    # Signing in is the owner's step. The Host never calls `authenticate` (it can open a
+    # browser, or replace the saved login), and it never sends the task.
+    wire = (tmp_path / "wire.jsonl").read_text().splitlines()
+    assert [json.loads(line)["method"] for line in wire] == ["initialize", "session/new"]
+
+
+@pytest.mark.parametrize(
+    "code,message",
+    [
+        (-32603, "Internal error"),
+        (-32602, "Invalid params"),
+        # Sharing a code, or a word, with the sign-in refusal is not the sign-in refusal.
+        (-32000, "No room"),
+        (-32603, "Authentication service down"),
+    ],
+)
+async def test_any_other_refusal_before_the_task_is_sent_says_what_cursor_said(
+    tmp_path, code, message
+):
+    cb, _, _ = callbacks()
+    result = await refusing_cursor(tmp_path, code, message).run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    assert result.status == "failed"
+    assert message in result.text
+    assert result.text.endswith("任务还没开始。")
+    # Only the sign-in refusal earns the sign-in advice, not every error that shares its code.
+    assert "agent login" not in result.text
+
+
+async def test_cursor_that_exits_at_once_has_not_started_the_task(tmp_path):
+    cb, state, _ = callbacks()
+    result = await CursorProvider((sys.executable, "-c", "raise SystemExit(3)")).run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    assert result.status == "failed"
+    assert "一启动就退出" in result.text
+    assert state["process_stopped"]
+
+
+# Written out here on purpose: a test that read the list from the code could not notice a
+# phrase going missing from it.
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "auth required",
+        "authentication required",
+        "authorization required",
+        "credential required",
+        "credentials required",
+        "token required",
+        "login required",
+    ],
+)
+def test_cursor_asking_to_sign_in_in_any_of_the_usual_words_gets_the_sign_in_advice(phrase):
+    for text in (phrase, phrase.capitalize(), f"Error: {phrase.upper()}."):
+        assert "agent login" in not_started(RequestError(-32000, text))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"authRequired": True}, {"methodId": "cursor_login"}, {"methods": [{"id": "cursor_login"}]}],
+)
+def test_a_refusal_that_says_in_its_data_that_sign_in_is_needed_is_taken_at_its_word(data):
+    assert "agent login" in not_started(RequestError(-32000, "Request failed", data))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Sharing the words, or the code, is not enough.
+        RequestError(-32603, "Login required"),
+        RequestError(-32000, "No room"),
+        RequestError(
+            -32000, "Request failed", {"authRequired": False, "methodId": "", "methods": []}
+        ),
+        RequestError(-32000, "Request failed", "authRequired"),
+        RequestError(-32000, "Request failed", ["methods"]),
+        ValueError("Login required"),
+    ],
+)
+def test_a_refusal_that_is_not_about_signing_in_does_not_get_the_sign_in_advice(error):
+    assert "agent login" not in not_started(error)
+    assert not needs_sign_in(error)
+
+
+def test_each_reason_cursor_did_not_start_is_said_in_its_own_words():
+    assert "30 秒" in not_started(TimeoutError())
+    assert "一启动就退出" in not_started(BrokenPipeError())
+    assert not_started(RuntimeError("  boom  ")) == "Cursor 没能开始这个任务：boom。任务还没开始。"
+    assert not_started(RuntimeError("")) == "Cursor 没能开始这个任务，任务还没开始。"
+    assert len(not_started(RuntimeError("x" * 500))) < 260
+
+
+async def test_signed_out_cursor_is_reported_as_failed_and_the_host_can_take_the_next_task(
+    tmp_path,
+):
+    with worker_server() as (url, server):
+        server["kind"] = "cursor"
+        home = configured(tmp_path, url)
+        host = AgentHost(
+            WorkerBridge(home),
+            refusing_cursor(tmp_path),
+            provider_name="cursor",
+            cwd=project(tmp_path),
+            allow_direct_workdir=True,
+        )
+        assert (await host.run_once())["state"] == "result_reported"
+        assert server["result"]["status"] == "failed"
+        assert "agent login" in server["result"]["text"]
+        # Nothing ran, so signing in and trying again is safe. An "unknown" outcome would have
+        # left this Host refusing the next task as unresolved.
+        assert host.journal["phase"] == "reported"
 
 
 async def test_host_actual_http_executes_once_and_recovers_only_report(tmp_path):

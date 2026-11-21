@@ -46,6 +46,9 @@ REFS=(
   "obsidian-mcp-server|https://github.com/cyanheads/obsidian-mcp-server.git||Vault tool surface (Apache-2.0): read, write, search, surgical edits, frontmatter, tags"
   "seekstone|https://github.com/shaqmughal/seekstone.git||Obsidian vault tools that work on plain files, no running app needed (MIT)"
   "llm-wiki-hermes|https://github.com/r0b0tlab/llm-wiki_obsidian_hermes_r0b0tlabbra1n.git||Filesystem-first LLM wiki plus agent memory (MIT)"
+  "paseo|https://github.com/getpaseo/paseo.git|packages/server/src/server/agent/providers|Cursor as a plain ACP command (Apache-2.0): never calls authenticate, keeps the agent's own words for a refusal, finds the CLI on PATH or a configured command"
+  "acpx|https://github.com/openclaw/acpx.git||Headless ACP client (MIT): -32000 plus the wording means sign in first; authenticate only with configured credentials"
+  "pycursor-acp|https://github.com/Marcelo-Barella/pycursor-acp.git||Python library for Cursor ACP (MIT): the counter-example, authenticates unconditionally and approves every permission by itself"
 )
 
 LOCK="references/SOURCES.lock"

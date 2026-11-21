@@ -191,7 +191,7 @@ python3 /workspace/muse_vault_worker.py \
 
 ## Codex / Cursor / 栖序 Host
 
-Host 运行在你自己的 Linux 或 macOS 电脑上，要用完整安装的栖序；云端的 Grok / Muse 仍然只需要单文件桥接。Host 沿用同一个 worker token，以及同样的领取、租约、问答和候选结果接口。在 macOS 上，用 ChatGPT 应用自带的 Codex（0.169）完整跑通过一个小任务：领取、问你批准、改文件、交回补丁。Cursor 和 Linux 还没有在真实账号上验证过，装好之后请在目标电脑上自己试一遍。
+Host 运行在你自己的 Linux 或 macOS 电脑上，要用完整安装的栖序；云端的 Grok / Muse 仍然只需要单文件桥接。Host 沿用同一个 worker token，以及同样的领取、租约、问答和候选结果接口。在 macOS 上，用 ChatGPT 应用自带的 Codex（0.169）完整跑通过一个小任务：领取、问你批准、改文件、交回补丁。Cursor（命令行 2026.11.19）也在 macOS 上用真实账号跑通了：领取、问你批准一条命令、新建文件、交回补丁，“允许”“拒绝”“拒绝并停止”三个答案都试过。Linux 还没有验证过，装好之后请在目标电脑上自己试一遍。
 
 ### 最省事的接法：照网页给的命令
 
@@ -213,7 +213,9 @@ pa --version
 
 - 命令里的 `--home ~/.qixu/codex-xxxxxxxx` 是这个连接自己的状态目录，在 Git 项目之外；同一台电脑上接几个连接，各用各的。
 - 网页只在服务地址是 `https`（或者就是这台电脑自己的 `127.0.0.1`）时才给命令。没有设置对外地址的话，页面会说明，设置好以后在卡片里就能看到。
-- 终端找不到 `codex`（Cursor 是 `agent`）时，命令会马上停下，说 `Cannot find 'codex'`，这时还没有领任何任务。在 `host` 那一行末尾加上 `--executable` 和 codex 的完整路径就行。比如 macOS 上，ChatGPT 应用自带的 Codex 在 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`。Cursor 要先在终端运行一次 `agent login`。
+- 终端找不到 `codex`（Cursor 是 `agent`）时，命令会马上停下，说 `Cannot find 'codex'`，这时还没有领任何任务。在 `host` 那一行末尾加上 `--executable` 和程序的完整路径就行。比如 macOS 上，ChatGPT 应用自带的 Codex 在 `/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex`。
+- Cursor 的命令行有两种来源。一种是单独安装：`curl https://cursor.com/install -fsS | bash`，装好就有 `agent`。另一种是 Cursor 桌面版自带的一份，在 macOS 上能看到它放在 `~/Library/Application Support/Cursor/User/globalStorage/anysphere.cursor-agent-worker/agent-cli/.local/bin/cursor-agent`，随桌面版更新。想让终端直接认 `agent`，把它链接到 PATH 里的目录就行，比如 `ln -s "<上面这个路径>" ~/bin/agent`。
+- Cursor 要先登录：在终端运行 `agent login`，在浏览器里确认一次（链接在手机上打开也行）。没登录就接任务，这个任务会马上失败，写着“Cursor 没有登录（或登录已过期），任务还没开始”；登录之后再批准一次就行。栖序不替你登录，因为登录可能弹出浏览器，也可能换掉你已经保存的登录。
 - 凭据丢了，就在这个连接下点「重新生成连接凭据」，弹窗会再给一次同样的命令。
 - 这台电脑要保持开机、不休眠、能上网，才接得到任务。
 
@@ -238,12 +240,12 @@ Git 项目默认要求源工作区是干净的（包括未跟踪的文件），�
 | Provider | 用的控制接口 | 目前的限制 |
 | --- | --- | --- |
 | Codex | `codex app-server --listen stdio://`；线程、turn、审批、终态事件、interrupt | 崩溃后不自动 resume，也不重放 prompt |
-| Cursor | `agent acp`，官方 `agent-client-protocol==1.0.0` SDK | 用已有的 CLI 身份；不支持账户级的远程会话 API |
+| Cursor | `agent acp`，官方 `agent-client-protocol==1.0.0` SDK | 用已有的 CLI 身份；不支持账户级的远程会话 API；改文件不经过你批准，也不限在工作目录里（见下面“用 Cursor 要知道的事”） |
 | 栖序 | 独立 PA 子进程里已有的 Engine / Harness / ToolGuard | 只读取显式新建的 profile 配置，不复用原来的个人会话、记忆或旧的 PA home |
 
 升级原生 CLI 时，请重新核对协议。公开依据：[Codex app-server](https://developers.openai.com/codex/app-server)、[Cursor ACP](https://cursor.com/docs/cli/acp)、[ACP Python SDK](https://agentclientprotocol.com/libraries/python)。
 
-Codex 的工具审批、Cursor 的单次工具权限，以及计划批准，都通过控制台的问题，等一个明确的答案；取消或没有答案，按不批准处理。不提供 `allow-always`、`acceptForSession`。过长的审批请求不会被截断后再提交批准。
+Codex 的工具审批、Cursor 的单次工具权限，以及计划批准，都通过控制台的问题，等一个明确的答案；取消或没有答案，按不批准处理（Cursor 这边，是按“拒绝并停止”处理：下面细说）。不提供 `allow-always`、`acceptForSession`。过长的审批请求不会被截断后再提交批准。
 
 Codex 想运行命令时，问题里是这样写的：
 
@@ -256,6 +258,27 @@ git status --short
 ```
 
 命令总是完整显示。可以选「允许」、「拒绝」（只跳过这一步，Codex 会接着想别的办法）或「拒绝并停止」（结束这次执行）。Codex 还附带了别的信息，比如要联网访问哪个地址，也会照原样写在下面；只有标识这条请求的编号和时间不显示。
+
+Cursor 想运行命令时，问题是这样写的：
+
+```text
+Cursor 想运行这条命令：
+cat hello-cursor.txt
+
+原因：不在 Cursor 的允许清单里：cat
+```
+
+几条命令连着写的，也是整段显示。“原因”是 Cursor 自己给的：这条命令不在它的允许清单里，所以来问你。想访问网页时，写成“Cursor 想访问这个网址：……”。这些写法和三个答案的意思，都是用真的 Cursor 试出来的：
+
+- **允许**：这一条命令运行。
+- **拒绝**：只跳过这一条。Cursor 会换个办法接着做。试过：拒绝了 `cat`，它改用自己的读文件工具，读到了同一个文件。
+- **拒绝并停止**（或者没有答案）：栖序告诉 Cursor 停下，这一次执行结束，结果标成“已取消”。要这样明说，因为 Cursor 把一句单纯的“取消”，当成“这条不行，换个办法”，会接着问下一条。
+
+### 用 Cursor 要知道的事
+
+- **改文件，Cursor 不会问你，也不限在工作目录里。** 试过：让它往工作目录外面新建一个文件，它直接建了，没有问；加上它自带的 `--sandbox enabled` 也一样。独立的 worktree 让它默认在副本里干活，你的源项目不会被动到（这一点也试过），但它不是围栏：如果任务让 Cursor 去改别的路径，没有人拦它。这是 Cursor 命令行自己的做法，栖序拦不住。所以只让它做你信得过的任务，批准任务之前，先看一遍任务是怎么写的。
+- **运行命令问不问，由 Cursor 自己的允许清单决定**（`~/.cursor/cli-config.json` 里的 `permissions.allow`）。栖序不读也不改这份文件。清单里已有的命令，Cursor 直接运行，不会问你。
+- Cursor 自己也会向你提问（比如让你在几个方案里选一个），或者给你一份计划让你批准。这两种，这一版没在真的 Cursor 里碰到过，所以写法还是原样的，没有改成中文。
 
 每次启动原生程序之前，都先保存一份本地 journal，里面记着 PID、启动时间、boot 身份、原生的 session / turn、见过的子进程和终止的证据。Host 会对 profile 和规范化后的工作目录加本机锁，防止不同的 Host 同时往同一个目录里写。
 
