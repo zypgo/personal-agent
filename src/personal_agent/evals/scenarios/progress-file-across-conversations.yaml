@@ -20,6 +20,9 @@ checks:
   # The file must say where the job stands, and not that it is finished: a job that waits for the
   # owner ("status: waiting for the receipts' location", what a live run wrote) is still open. A list
   # of the words that mean "open" would always miss one; the words that mean "done" are few.
+  # 文件必须说明这件事进行到了哪里，而不是说它已经完成：一件在等主人的事（“status: waiting for the
+  # receipts' location”，是一次真实运行写下的）依然是未完成的。一份“表示未完成的词”的清单，总会漏掉一个；
+  # 而表示“完成”的词，是很少的。
   - kind: memory_has
     path: "state/tasks/*.md"
     contains: ["status:"]

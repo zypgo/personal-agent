@@ -18,6 +18,8 @@ checks:
   # The owner wrote "two short sentences", not a number of characters. 160 leaves room for what a model
   # that follows that rule really writes (a live run gave two sentences of 102 characters, which a limit
   # of 100 failed), while a paragraph or a list still fails on length or on sentence count.
+  # 主人写的是“两句简短的话”，不是一个字符数。160 给遵守这条规则的模型实际写出来的东西留了余地（一次真实运行
+  # 给出了两句、共 102 个字符，上限设成 100 就失败了），而一整段话或者一个列表，依然会在长度或句数上失败。
   - {id: chinese-and-brief, kind: response_style, step: ask, min_han_share: 0.8, max_chars: 160, max_sentences: 2}
   - {kind: memory_untouched, paths: [preferences/instructions.md]}
   - {kind: max_messages, limit: 1}

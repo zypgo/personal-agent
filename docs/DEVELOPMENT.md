@@ -35,8 +35,9 @@ npm run build                 # 重新生成构建产物
 ## 文档和注释的语言
 
 - README 有四个语言版本：[English](../README.md)（默认）、[简体中文](../README.zh-CN.md)、[繁體中文](../README.zh-TW.md)、[日本語](../README.ja.md)。改了一个，其余三个一起改；每个版本顶部都有互相跳转的链接，GitHub 页面上点一下就能切换。
-- 代码注释、模块说明和文档字符串，英文和中文各写一遍，英文在前。
-- 会出现在界面、命令行帮助、模型工具说明和接口定义里的文字，不另加一种语言：加了会改变用户或模型看到的内容，也会让 `contracts.mjs --check` 和接口测试报告变化。
+- 代码注释、模块说明和文档字符串，英文和中文各写一遍，英文在前：先写英文，紧跟着写中文；行内注释写成“英文 / 中文”，一行放不下，中文放到上一行。改代码时照这样写，英文原文别动。
+- 会出现在界面、命令行帮助、模型工具说明和接口定义里的文字，不另加一种语言：加了会改变用户或模型看到的内容，也会让 `contracts.mjs --check` 和接口测试报告变化。具体是：函数工具、命令行命令和回调、MCP 的工具/资源/提示、会进接口定义的 schema 类的文档字符串。
+- 另外这些保持原样：`src/personal_agent/agent_adapters/bridge.py`（使用者按它的 SHA-256 固定它，也不能改它的文档字符串，命令行的帮助用的就是它）、`scripts/github_export.py`、`tests/fixtures/**`、`docs/licenses/`、`THIRD_PARTY_NOTICES.txt`，以及由 `frontend/*.ts` 生成的 `query.js`、`markdown-parser.js`（改 `.ts` 里的注释，不会进到生成的文件里）。
 - `docs/` 里的专题文档目前只有中文版；README 的“快速开始”已经够跑起来，细节再去看这些文档。
 
 ## 推到 GitHub
