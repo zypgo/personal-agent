@@ -2,6 +2,11 @@
 
 The work is in `conversation.py`; it imports the agent's runtime, which takes most of a second to
 load, so it is imported here inside each command and `pa --help` stays fast.
+
+`pa ask`、`pa chat` 和审批命令：和 agent 说话，并回答它。
+
+实际的工作在 `conversation.py` 里；它要导入 agent 的运行时，那要花将近一秒来加载，所以在这里是在每个
+命令内部才导入，`pa --help` 才能保持很快。
 """
 
 from __future__ import annotations

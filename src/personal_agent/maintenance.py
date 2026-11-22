@@ -11,6 +11,18 @@ docs/research/reference-analysis.md): Home Assistant's recorder purges in small 
 night, so that nothing else waits for it, and rewrites the file only on request; hermes-agent
 refuses a negative age, because "older than" then matches everything, and rewrites the file only
 while nobody else is using it.
+
+让 state.db 保持在合理的大小，以及查看和照看这个文件的工具。
+
+一个始终在线的 agent 一直在写：每个事件、消息、工具调用和运行都会留下一行，而其中大部分只在一段时间
+内有用。`Janitor` 删除已经*结束*、并且比主人选的时间窗口更旧的行（config.toml 里的 `[retention]`）。
+还要发送的消息、还要触发的定时器、没人回答的审批和正在进行的运行，从不碰，说过的话和 agent 记得的东
+西也不碰。
+
+这个设计参考了两个把 SQLite 存储跑了多年的项目（见 docs/research/reference-analysis.md）：Home
+Assistant 的 recorder 每晚一次、小批量地清理，这样别的东西不用等它，只在被要求时才重写文件；
+hermes-agent 拒绝负数的时长，因为那样“比……更旧”会匹配所有东西，并且只在没有别人使用文件的时候才重写
+它。
 """
 
 from __future__ import annotations
@@ -43,7 +55,10 @@ LAST_KEY = "maintenance:last"
 
 @dataclass(frozen=True)
 class Rule:
-    """One kind of record that can be removed, and when."""
+    """One kind of record that can be removed, and when.
+
+    一种可以被删除的记录，以及什么时候可以删。
+    """
 
     name: str
     """What `pa db prune` and its report call it."""
@@ -59,7 +74,10 @@ class Rule:
 
 
 def _never_suspended(column: str, table: str) -> str:
-    """Unfinished approval execution or dream review keeps its run and decision records."""
+    """Unfinished approval execution or dream review keeps its run and decision records.
+
+    没做完的审批执行或做梦复查，会保留它们的运行记录和决定记录。
+    """
     return (
         f"NOT EXISTS (SELECT 1 FROM run_states WHERE run_states.run_id = {table}.{column})"
         f" AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'dream:pending:' || {table}.{column})"
@@ -151,6 +169,8 @@ RULES: tuple[Rule, ...] = (
         "id NOT IN (SELECT MAX(id) FROM memory_versions GROUP BY path) "
         # An unfinished dream needs every version from its first edit onward, including later
         # owner edits used to detect a rollback conflict. Its first old_content is the baseline.
+        # 一次没做完的梦，需要从它第一处编辑起的每一个版本，包括之后用来检测回滚冲突的主人编辑。它的
+        # 第一个 old_content 就是基线。
         "AND id < COALESCE((SELECT MIN(v.id) FROM memory_versions v WHERE EXISTS "
         "(SELECT 1 FROM kv WHERE key = 'dream:pending:' || v.run_id)), 9223372036854775807)",
         "older versions of memory files (the newest of each stays)",
@@ -162,7 +182,7 @@ RULE_NAMES = tuple(rule.name for rule in RULES)
 
 @dataclass(frozen=True)
 class Tidy:
-    """What one round of upkeep did."""
+    """What one round of upkeep did.  一轮维护做了什么。"""
 
     at: float
     removed: dict[str, int] = field(default_factory=dict)
@@ -180,7 +200,10 @@ class Tidy:
 
     @classmethod
     def from_json(cls, text: str | None) -> Tidy | None:
-        """What `to_json` wrote; None for anything else (a damaged or missing record)."""
+        """What `to_json` wrote; None for anything else (a damaged or missing record).
+
+        `to_json` 写出的内容；其他任何东西（损坏或缺失的记录）都返回 None。
+        """
         data = loads(text)
         try:
             error = data.get("error")
@@ -195,7 +218,10 @@ class Tidy:
 
 
 class Janitor:
-    """Removes finished records that are older than the retention windows."""
+    """Removes finished records that are older than the retention windows.
+
+    删除比保留期更旧的已完成记录。
+    """
 
     def __init__(self, db: Database, retention: RetentionConfig, clock: Clock) -> None:
         self.db = db
@@ -203,8 +229,12 @@ class Janitor:
         self.clock = clock
 
     # ---- what would go ------------------------------------------------------------------
+    # ---- 会删什么 ----
     def _cutoff(self, rule: Rule) -> float | None:
-        """Rows that ended before this moment can go; None when the window is 0 (keep for ever)."""
+        """Rows that ended before this moment can go; None when the window is 0 (keep for ever).
+
+        在这个时刻之前结束的行可以删；窗口为 0 时返回 None（永久保留）。
+        """
         days = self.retention.days(rule.window)
         return None if days == 0 else self.clock.now() - days * DAY_S
 
@@ -213,7 +243,10 @@ class Janitor:
         return f"({rule.only}) AND ({rule.ended}) < ?"
 
     def eligible(self) -> dict[str, int]:
-        """How many rows each rule would remove now. A rule whose window is 0 is left out."""
+        """How many rows each rule would remove now. A rule whose window is 0 is left out.
+
+        每条规则现在会删多少行。窗口为 0 的规则不列出。
+        """
         counts: dict[str, int] = {}
         for rule in RULES:
             cutoff = self._cutoff(rule)
@@ -228,12 +261,18 @@ class Janitor:
         return counts
 
     # ---- removing it --------------------------------------------------------------------
+    # ---- 动手删除 ----
     def prune(
         self, removed: dict[str, int] | None = None, *, stop: Callable[[], bool] = lambda: False
     ) -> dict[str, int]:
         """Remove what is due, in small batches. Returns how many rows each rule removed. Pass a
         dictionary to see the count as it grows, which is how far it got if something stops it.
-        `stop` is asked between two batches: when it says yes, the rest is left for next time."""
+        `stop` is asked between two batches: when it says yes, the rest is left for next time.
+
+        分小批删除到期的东西。返回每条规则删了多少行。传入一个字典，可以看到计数增长的过程，也就是说，
+        如果有什么东西让它中断，能看到它做到了哪里。每两批之间会问一次 `stop`：它说“是”，剩下的就留
+        到下次。
+        """
         removed = {} if removed is None else removed
         for rule in RULES:
             if stop():
@@ -262,6 +301,7 @@ class Janitor:
                 batch = picked[start : start + BATCH]
                 marks = ",".join("?" * len(batch))
                 # The condition is checked again: a row may have changed since it was picked.
+                # 条件要再检查一遍：一行在被挑出来之后，可能已经变了。
                 with self.db.tx():
                     cur = self.db.execute(
                         f"DELETE FROM {rule.table} WHERE rowid IN ({marks}) AND {where}",
@@ -273,12 +313,17 @@ class Janitor:
                 return
 
     # ---- the daily round ----------------------------------------------------------------
+    # ---- 每日一轮 ----
     def last(self) -> Tidy | None:
         return Tidy.from_json(self.db.kv_get(LAST_KEY))
 
     def due(self) -> bool:
         """The running agent is to tidy up: it is switched on and it has been a day (or the clock
-        was set back by more than that since the last time)."""
+        was set back by more than that since the last time).
+
+        运行中的 agent 该做整理了：它是打开的，并且已经过了一天（或者自上次以来时钟被往回拨超过了一
+        天）。
+        """
         if not self.retention.auto:
             return False
         last = self.last()
@@ -288,7 +333,12 @@ class Janitor:
         """Remove what is due, let SQLite refresh its statistics and fold the write-ahead log into
         the file, and write down what happened. A database that is busy for the moment (another
         program is writing) is reported in the result, not raised: the next round tries again.
-        A round that `stop` cut short is not written down as done, so the next start finishes it."""
+        A round that `stop` cut short is not written down as done, so the next start finishes it.
+
+        删除到期的东西，让 SQLite 刷新统计信息，把预写日志并进文件，并记下发生了什么。数据库暂时忙
+        （另一个程序在写）时，会在结果里报告，而不是抛出异常：下一轮再试。被 `stop` 中途打断的一轮，
+        不会被记成已完成，所以下次启动会把它做完。
+        """
         started = self.clock.now()
         began = time.monotonic()
         removed: dict[str, int] = {}
@@ -304,6 +354,7 @@ class Janitor:
             log.warning("database upkeep stopped early: %s", error)
         except Exception as exc:
             # Written down all the same: otherwise the running agent would try again every few seconds.
+            # 照样要记下来：否则运行中的 agent 会每隔几秒就再试一次。
             self._remember(Tidy(started, removed, time.monotonic() - began, repr(exc)))
             raise
         tidy = Tidy(started, removed, time.monotonic() - began, error)
@@ -315,9 +366,14 @@ class Janitor:
 
 
 # ---- looking at the file ------------------------------------------------------------------
+# ---- 查看这个文件 ----
 class Queryable(Protocol):
     """A `Database` or a plain `sqlite3.Connection`: the look-only functions below work on either,
-    so they also work on a file that the program itself cannot open."""
+    so they also work on a file that the program itself cannot open.
+
+    一个 `Database`，或者一个普通的 `sqlite3.Connection`：下面这些只看不改的函数，对两者都能用，所以
+    对程序自己打不开的文件也能用。
+    """
 
     def execute(self, sql: str, /) -> sqlite3.Cursor: ...
 
@@ -336,7 +392,10 @@ def _pragma(conn: Queryable, name: str) -> int:
 
 def size(count: int) -> str:
     """ "812 B", "4.3 kB", "12.4 MB" or "1.2 GB": bytes, in the largest unit that keeps the number
-    under a thousand."""
+    under a thousand.
+
+    "812 B"、"4.3 kB"、"12.4 MB" 或 "1.2 GB"：字节数，用能让数字保持在一千以内的最大单位。
+    """
     value = float(max(0, count))
     units = ["B", "kB", "MB", "GB"]
     unit = units.pop(0)
@@ -348,7 +407,7 @@ def size(count: int) -> str:
 
 @dataclass(frozen=True)
 class Footprint:
-    """How big the database is, and what it is made of."""
+    """How big the database is, and what it is made of.  数据库有多大，以及它由什么组成。"""
 
     db_bytes: int
     wal_bytes: int
@@ -360,7 +419,10 @@ class Footprint:
 
     @property
     def reclaimable_bytes(self) -> int:
-        """What rewriting the file (`vacuum`) would give back: the pages deleted rows left empty."""
+        """What rewriting the file (`vacuum`) would give back: the pages deleted rows left empty.
+
+        重写文件（`vacuum`）能还回多少：被删除的行留下的空页。
+        """
         return self.free_pages * self.page_size
 
     @property
@@ -370,7 +432,10 @@ class Footprint:
 
 def _own_tables(conn: Queryable) -> list[str]:
     """The tables the program made, not the ones a search index keeps its data in
-    (`transcript_fts_data`, ...)."""
+    (`transcript_fts_data`, ...).
+
+    程序自己建的表，不包括搜索索引存放数据的那些（`transcript_fts_data`……）。
+    """
     tables = [
         row[0]
         for row in conn.execute(
@@ -390,7 +455,10 @@ def _own_tables(conn: Queryable) -> list[str]:
 
 
 def footprint(conn: Queryable, path: Path, *, rows: bool = True) -> Footprint:
-    """The size of the database; `rows=False` leaves out counting what is in each table."""
+    """The size of the database; `rows=False` leaves out counting what is in each table.
+
+    数据库的大小；`rows=False` 则省去统计每张表里有多少行。
+    """
     wal = path.with_name(path.name + "-wal")
     return Footprint(
         db_bytes=path.stat().st_size,
@@ -405,7 +473,10 @@ def footprint(conn: Queryable, path: Path, *, rows: bool = True) -> Footprint:
 
 def problems(conn: Queryable, *, full: bool = False) -> list[str]:
     """What is wrong with the file; empty when nothing is. `full` reads everything and checks the
-    indexes against the tables, which takes a while on a big file."""
+    indexes against the tables, which takes a while on a big file.
+
+    文件有什么问题；没有问题就是空。`full` 会读取所有内容，并把索引和表对照检查，大文件上要花一阵子。
+    """
     found = [
         str(row[0])
         for row in conn.execute(f"PRAGMA {'integrity_check' if full else 'quick_check'}")

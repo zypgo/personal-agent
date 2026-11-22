@@ -1,4 +1,7 @@
-"""The per-run context object handed to every tool (via the SDK's `RunContextWrapper`)."""
+"""The per-run context object handed to every tool (via the SDK's `RunContextWrapper`).
+
+交给每个工具的每次运行的上下文对象（通过 SDK 的 `RunContextWrapper`）。
+"""
 
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ MAX_KNOWN_URLS = 4000
 
 @dataclass(frozen=True)
 class Origin:
-    """Where a run's answer should go."""
+    """Where a run's answer should go.  一次运行的回答该送去哪里。"""
 
     channel: str
     recipient: str | None = None
@@ -108,7 +111,12 @@ class RunContext:
     def taint(self, reason: str) -> None:
         """Record that this run has read content the owner did not write.
 
-        From here on, tools that change the world need the owner's approval (see `Policy`)."""
+        From here on, tools that change the world need the owner's approval (see `Policy`).
+
+        记下这次运行读到了不是主人写的内容。
+
+        从此以后，会改变外部世界的工具，都需要主人批准（见 `Policy`）。
+        """
         if not self.tainted:
             self.tainted = True
             self.app.runs.mark_tainted(self.run_id)
@@ -116,8 +124,12 @@ class RunContext:
             self.taint_reasons.append(reason)
 
     # ---- suspension --------------------------------------------------------------------
+    # ---- 挂起 ----
     def to_meta(self) -> dict[str, Any]:
-        """What must survive while the run waits for the owner (small; no app handles)."""
+        """What must survive while the run waits for the owner (small; no app handles).
+
+        运行在等主人时必须保留下来的东西（很小；不含 app 的句柄）。
+        """
         return {
             **self.authority(),
             "profile": self.profile,

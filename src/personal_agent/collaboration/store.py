@@ -2,6 +2,11 @@
 
 The directory contains membership and resource references, not a cross-space history index.
 Personal and project histories live in separate App databases.
+
+全局的身份目录。每一次操作都检查授权，绝不按昵称判断。
+
+目录里放的是成员关系和资源引用，不是跨空间的历史索引。个人空间和各个项目的历史，放在各自独立的 App
+数据库里。
 """
 
 from __future__ import annotations
@@ -220,7 +225,10 @@ class IdentityStore:
             return self.space(space_id)
 
     def _create_principal(self, label: str) -> Principal:
-        """Only called from a validated member invitation, inside the same transaction."""
+        """Only called from a validated member invitation, inside the same transaction.
+
+        只会从一次经过校验的成员邀请里调用，并且在同一个事务内。
+        """
         if self.db.scalar("SELECT COUNT(*) FROM principals", default=0) >= MAX_PRINCIPALS:
             raise IdentityError("The instance member limit has been reached.")
         if self.db.scalar("SELECT COUNT(*) FROM spaces", default=0) >= MAX_SPACES:
@@ -315,6 +323,10 @@ class IdentityStore:
 
         Keep the device code bound to the target's current authorization version using the
         regular device flow, and separately record who performed the administrative action.
+
+        受信任的本地找回，是给一个已有的身份加一台设备，绝不加成员关系。
+
+        设备码要绑定在目标身份当前的授权版本上，走正常的设备流程，同时另外记下是谁做的这个管理操作。
         """
         with self.db.tx():
             self.require_admin(actor_id)
@@ -373,7 +385,12 @@ class IdentityStore:
     def preview_member_invite(self, code: str, *, principal_id: str | None = None) -> InvitePreview:
         """What a project invitation is for. Reads only: nothing is used up or recorded.
 
-        `principal_id` is whoever is looking, so the page can say they are already in."""
+        `principal_id` is whoever is looking, so the page can say they are already in.
+
+        一个项目邀请是做什么用的。只读：不会用掉，也不会记录任何东西。
+
+        `principal_id` 是正在看的那个人，这样页面才能说出他已经在里面了。
+        """
         row = self._live_invite(code, "member")
         space = self._invited_project(row)
         inside = (
@@ -412,6 +429,9 @@ class IdentityStore:
                 # Already in. A generic invitation never silently upgrades or demotes an active
                 # member (owners use set_role for that), and joining nothing spends nothing: the
                 # link stays good for the person it was sent to, and no joining is recorded.
+                # 已经在里面了。通用邀请绝不会悄悄升级或降级一个有效成员（要改，所有者用 set_role），
+                # 而且没有加入任何东西，就不消耗任何东西：这个链接对它发给的那个人依然有效，也不会记
+                # 下任何一次加入。
                 return Enrollment(principal, space, False, None, _role(existing["role"]), False)
             role = _role(row["role"])
             if existing is None:
@@ -461,6 +481,10 @@ class IdentityStore:
             # or node code), ends here, in the same transaction that spends the code. The caller
             # then issues the one replacement session. Devices, nodes and channel bindings that
             # were already completed stay: the owner reviews those in the settings.
+            # 找回码是为“所有设备都丢了或者不可信”的那一天准备的。无论当时登录着什么，无论登录着的设
+            # 备准备了什么（一个备用的配对、渠道、成员或节点码），都在这里终结，和用掉这个码的是同一
+            # 个事务。然后调用方签发唯一一个替代的会话。已经完成的设备、节点和渠道绑定依然保留：由主
+            # 人在设置里逐个复查。
             now = self.clock.now()
             self.db.execute(
                 "UPDATE web_sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL",
@@ -487,7 +511,11 @@ class IdentityStore:
     ) -> int:
         """Take back the invitations that could still be used: all of a project's (optionally
         only one `kind`), or, without a project, everything the actor has issued except the
-        recovery code. Returns how many there were."""
+        recovery code. Returns how many there were.
+
+        收回那些还能被用的邀请：一个项目的全部（也可以只收回某一种 `kind`），或者在不指定项目时，收
+        回操作者发出的所有邀请，找回码除外。返回一共有多少个。
+        """
         with self.db.tx():
             self.principal(actor_id)
             now = self.clock.now()
@@ -559,7 +587,10 @@ class IdentityStore:
             return cur.rowcount == 1
 
     def _refresh_project_owner(self, space_id: str) -> None:
-        """Keep the default background actor an active owner after an ownership transfer."""
+        """Keep the default background actor an active owner after an ownership transfer.
+
+        所有权转移之后，让默认的后台操作者仍然是一名有效的所有者。
+        """
         current = self.space(space_id)
         if (
             self.db.one(
@@ -714,7 +745,10 @@ class IdentityStore:
             return cur.rowcount == 1
 
     def create_channel_binding(self, principal_id: str, space_id: str) -> Invitation:
-        """The signed-in person displays this code, then sends it from their external account."""
+        """The signed-in person displays this code, then sends it from their external account.
+
+        已登录的人展示这个码，然后从他的外部账号把它发过来。
+        """
         with self.db.tx():
             membership = self.require_access(principal_id, space_id, write=True)
             return self._new_invite(
@@ -732,6 +766,11 @@ class IdentityStore:
 
         The provider listener supplies channel/account/sender/recipient; none are taken from
         the message body. No nickname matching, and no implicit invitation to another space.
+
+        只在一个经过认证的服务商事件里、带着稳定的发送者 ID 时，才消耗一个码。
+
+        渠道、账号、发送者、收件人，都由服务商的监听器提供；没有任何一个取自消息正文。不做昵称匹配，
+        也不隐式邀请到另一个空间。
         """
         if not all(
             value and len(value) <= 200 and not any(ord(c) < 32 for c in value)
@@ -810,7 +849,10 @@ class IdentityStore:
     def channel_bindings(
         self, principal_id: str, space_id: str
     ) -> list[dict[str, str | int | float | bool]]:
-        """Own bindings only; stale generations remain visible so they can be removed."""
+        """Own bindings only; stale generations remain visible so they can be removed.
+
+        只看自己的绑定；过期代的绑定仍然可见，这样才能把它们删掉。
+        """
         self.require_access(principal_id, space_id)
         rows = self.db.query(
             "SELECT * FROM channel_identities WHERE principal_id = ? AND space_id = ? "
@@ -863,7 +905,10 @@ class IdentityStore:
             return cur.rowcount == 1
 
     def legacy_owner_sender(self, channel: str, sender_id: str) -> bool:
-        """Only identities that predated the migration inherit the old owner meaning."""
+        """Only identities that predated the migration inherit the old owner meaning.
+
+        只有在迁移之前就存在的身份，才继承旧的“所有者”含义。
+        """
         return (
             self.db.one(
                 "SELECT 1 FROM legacy_channel_owners WHERE channel = ? AND sender = ?",
@@ -873,7 +918,10 @@ class IdentityStore:
         )
 
     def has_channel_binding(self, channel: str, account_id: str, sender_id: str) -> bool:
-        """A revoked/replaced explicit identity must never fall back to its legacy owner role."""
+        """A revoked/replaced explicit identity must never fall back to its legacy owner role.
+
+        一个被撤销或被替换的明确身份，绝不能退回到它旧的所有者角色。
+        """
         return (
             self.db.one(
                 "SELECT 1 FROM channel_identities WHERE channel = ? AND account_id = ? AND sender_id = ?",

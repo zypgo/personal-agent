@@ -1,4 +1,7 @@
-"""`pa plugins`: Python plugins that are installed, which are switched on, and whether they loaded."""
+"""`pa plugins`: Python plugins that are installed, which are switched on, and whether they loaded.
+
+`pa plugins`：已安装的 Python 插件，哪些打开了，以及它们有没有加载成功。
+"""
 
 from __future__ import annotations
 

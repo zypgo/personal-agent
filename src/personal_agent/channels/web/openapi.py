@@ -2,6 +2,11 @@
 
 Generating the schema never constructs an App, opens a database, or reads a credential.
 The live schema endpoint is authenticated by V3Api like other account-scoped endpoints.
+
+用同样的静态契约，构建 V3 的路由和它们的公开 schema。
+
+生成 schema 时，从不构造 App、不打开数据库、不读取任何凭据。实时的 schema 端点，和其他账号范围的端点
+一样，由 V3Api 认证。
 """
 
 from __future__ import annotations
@@ -119,6 +124,8 @@ def router(resolve: Resolver) -> APIRouter:
         if contract.method == "GET":
             # Starlette's original GET routes also accepted HEAD. Keep that wire behavior
             # without advertising a second operation or generating duplicate operation IDs.
+            # Starlette 原来的 GET 路由也接受 HEAD。保留这个线路上的行为，但不对外多宣告一个操作，也
+            # 不生成重复的操作 ID。
             result.add_api_route(
                 contract.path,
                 resolve(contract.handler),
@@ -135,7 +142,10 @@ async def _schema_only_endpoint(request: Request) -> Response:
 
 @lru_cache(maxsize=1)
 def document() -> dict[str, Any]:
-    """Exportable OpenAPI 3.1, with no instance-specific data or live side effects."""
+    """Exportable OpenAPI 3.1, with no instance-specific data or live side effects.
+
+    可导出的 OpenAPI 3.1，不含任何实例相关的数据，也没有实际的副作用。
+    """
     schema = get_openapi(
         title="Qixu V3 API",
         version=__version__,

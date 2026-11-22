@@ -2,6 +2,11 @@
 
 Approving a sender happens here, at the computer, and nowhere else: a person who can only reach
 the bot from a chat app cannot approve themselves, and neither can anything the bot is told.
+
+`pa channels`：聊天渠道，以及谁可以使用它们。
+
+批准一个发送者，只能在这里、在电脑前做，别的地方都不行：只能从聊天应用里找到机器人的人，没法批准自己，
+机器人被告知的任何内容也不行。
 """
 
 from __future__ import annotations
@@ -25,7 +30,10 @@ ChannelArg = Annotated[str, typer.Argument(help="telegram or dingtalk")]
 
 
 def _owner_binding_scope(agent: App, channel: str, recipient: str) -> tuple[str, str]:
-    """Resolve trusted local configuration; a caller never chooses another bot's account scope."""
+    """Resolve trusted local configuration; a caller never chooses another bot's account scope.
+
+    解析受信任的本地配置；调用方绝不能选别的机器人的账号范围。
+    """
     if channel == "telegram":
         token = os.environ.get(agent.config.telegram.token_env, "").strip()
         account, separator, _ = token.partition(":")
@@ -214,6 +222,7 @@ def approve(
         scope = _owner_binding_scope(agent, request.channel, request.sender)
         with agent.db.tx():
             sender = agent.pairing.approve(code)
+            # 它在“查看”和“批准”之间的那一刻过期了
             if sender is None:  # it expired in the moment between looking and approving
                 fail("That code just expired.", "Ask them to message the bot again.")
             _bind_local_owner(agent, sender.channel, sender.sender, scope)
@@ -296,6 +305,7 @@ def senders() -> None:
                 item.channel, item.sender
             )
             # Explicit revocation suppresses the pre-V3 owner fallback as well.
+            # 明确的撤销，也会压过 V3 之前的所有者退回规则。
             explicit = agent.db.one(
                 "SELECT 1 FROM channel_identities WHERE channel = ? AND recipient_id = ?",
                 (item.channel, item.sender),

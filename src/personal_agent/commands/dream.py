@@ -8,6 +8,16 @@ without calling it.
 
 `review` lists passes whose rollback would overwrite a later edit. Only the owner's explicit
 `review resolve RUN_ID --keep-current` closes one; it never rewrites memory files.
+
+`pa dream`：每晚一次的记忆整理，可以手动查看、手动运行。
+
+守护进程每晚自己会把这一遍排进队列（config.toml 里的 `[dreaming]`）。这个命令是用来看它做了什么，以
+及现在就做一遍：`status` 说明它是否开着、有什么在等；`log` 显示最近几遍，以及每一遍改过的每条笔记
+（每一处改动都可以用 `pa memory restore` 撤销）；`run` 马上做一遍；`run --dry-run` 打印模型会读到什
+么，但不调用它。
+
+`review` 列出那些回滚会覆盖后来编辑的整理。只有主人明确运行 `review resolve RUN_ID --keep-current`，
+才会把其中一条关掉；它绝不会改写记忆文件。
 """
 
 from __future__ import annotations

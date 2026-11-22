@@ -4,6 +4,12 @@ The API deliberately authenticates *before* reading a request body and revalidat
 await. FastAPI's automatic body injection would move that boundary, so endpoints use these
 strict Pydantic models explicitly. Unknown fields remain ignored for backwards compatibility;
 in particular a client cannot supply actor, approver, or authorization metadata.
+
+公开的 V3 JSON 契约，校验和 OpenAPI 生成共用它。
+
+这个 API 有意先认证、再读请求体，并在那次 await 之后重新校验。FastAPI 自动注入请求体，会把这条边界挪
+走，所以各个端点明确使用这些严格的 Pydantic 模型。为了向后兼容，未知字段仍然被忽略；特别是，客户端不
+能提供 actor、approver 或授权的元数据。
 """
 
 from __future__ import annotations

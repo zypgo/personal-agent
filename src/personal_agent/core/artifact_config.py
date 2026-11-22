@@ -1,4 +1,4 @@
-"""Limits for files the agent publishes to the owner."""
+"""Limits for files the agent publishes to the owner.  agent 发布给主人的文件的各项限制。"""
 
 from __future__ import annotations
 

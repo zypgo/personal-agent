@@ -1,4 +1,7 @@
-"""Run Qixu itself in an explicit, isolated host profile."""
+"""Run Qixu itself in an explicit, isolated host profile.
+
+让栖序自己在一个明确的、隔离的 host 配置下运行。
+"""
 
 from __future__ import annotations
 
@@ -53,7 +56,10 @@ def validate_request(request: NativeRequest) -> tuple[Path, Path]:
 
 
 def native_config(config: Config) -> Config:
-    """A request worker has no external conversation channel or background scheduler."""
+    """A request worker has no external conversation channel or background scheduler.
+
+    处理请求的 worker 没有对外的对话渠道，也没有后台定时调度。
+    """
     if (
         config.web.enabled
         or config.webhooks.enabled
@@ -95,7 +101,10 @@ def load_profile(request: NativeRequest) -> Config:
 
 
 def native_environment(config: Config, environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Only explicitly configured credentials cross the native-process boundary."""
+    """Only explicitly configured credentials cross the native-process boundary.
+
+    只有明确配置过的凭据，才能越过原生进程这道边界。
+    """
     source = os.environ if environ is None else environ
     names = {
         "PATH",
@@ -200,6 +209,7 @@ class PersonalAgentProvider:
                         raise BridgeError("Invalid or incomplete native approval request.")
                     answer = await callbacks.question(question_id, text, choices)
                     # No fuzzy matching, default consent or approval inferred from plan approval.
+                    # 不做模糊匹配，不默认同意，也不从计划被批准推断出审批。
                     await send(
                         {
                             "type": "answer",

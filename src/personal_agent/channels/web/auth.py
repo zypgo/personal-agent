@@ -14,6 +14,22 @@ order it happens:
 
 Both tokens are long random strings, so a fast hash is the right one (nothing here is a password
 that a person picked) and looking them up by their hash leaks nothing useful.
+
+谁可以打开网页：配对链接，以及它们换来的浏览器会话。
+
+页面可以运行 agent，所以进门是唯一必须难的事。流程按发生的顺序是：
+
+1. 主人在电脑上运行 `pa web pair`。它生成一个随机码（192 位），打印成一个链接
+   `https://.../#pair=CODE`。
+码在链接的*片段*里：浏览器从不把片段发给服务器，所以它不会出现在访问日志、代理日志或 Referer 头里。
+2. 页面读取片段，用它换一个会话，只能换一次。之后这个码就失效了。
+3. 会话是放在 HttpOnly cookie 里的第二个随机 token。这个存储只保留两个 token 的 SHA-256：拿到数据库
+   的副本
+（一份备份、一台被偷的笔记本的镜像），也打不开页面。
+4. 会话在最后一次使用之后能保持一段时间，主人可以随时在电脑上结束其中任何一个。
+
+两个 token 都是很长的随机字符串，所以用快速哈希就对了（这里没有任何东西是人挑的密码），而且按哈希去
+查找，不会泄露任何有用的信息。
 """
 
 from __future__ import annotations
@@ -49,7 +65,11 @@ def digest(token: str) -> str:
 
 def clean_agent(text: str) -> str:
     """A browser's own description of itself, reduced to something safe to print and easy to
-    recognise ("Safari on iPhone"). It is only ever shown to the owner."""
+    recognise ("Safari on iPhone"). It is only ever shown to the owner.
+
+    浏览器对自己的描述，精简成可以放心打印、又容易辨认的样子（“iPhone 上的 Safari”）。它只会显示给主
+    人。
+    """
     flat = " ".join(strip_invisible(text, formatting=True).split())
     for needle, name in (
         ("Edg/", "Edge"),
@@ -145,10 +165,14 @@ class WebAuth:
         self.invite_s = invite_minutes * 60.0
 
     # ---- links ------------------------------------------------------------------------
+    # ---- 链接 ----
     def invite(
         self, label: str = "", *, principal_id: str = OWNER_ID, issued_by: str | None = None
     ) -> Invite:
-        """A one-time code for a browser to trade for a session."""
+        """A one-time code for a browser to trade for a session.
+
+        一个一次性的码，让浏览器去换会话。
+        """
         now = self.clock.now()
         code = secrets.token_urlsafe(24)
         with self.db.tx():
@@ -192,7 +216,7 @@ class WebAuth:
         return [PendingInvite(r["label"], r["created_at"], r["expires_at"]) for r in rows]
 
     def cancel_invites(self, *, principal_id: str | None = None) -> int:
-        """Make every unused pairing link stop working."""
+        """Make every unused pairing link stop working.  让每一个没用过的配对链接都失效。"""
         with self.db.tx():
             cur = self.db.execute(
                 "UPDATE web_invites SET used_at = ? WHERE used_at IS NULL AND (? IS NULL OR principal_id = ?)",
@@ -202,7 +226,11 @@ class WebAuth:
 
     def redeem(self, code: str, *, agent: str = "") -> NewSession | None:
         """Trade a pairing code for a session. The code is used up whether or not anything else
-        goes wrong afterwards; a wrong, used or expired code returns None."""
+        goes wrong afterwards; a wrong, used or expired code returns None.
+
+        用配对码换一个会话。不管之后有没有出别的问题，这个码都已经用掉了；错的、已用过的或已过期的码，
+        返回 None。
+        """
         code = code.strip()
         if not code or len(code) > MAX_CODE_CHARS:
             return None
@@ -241,6 +269,10 @@ class WebAuth:
         """Issue only after an authenticated invitation/recovery flow, in its transaction.
 
         This is an internal capability, not a public endpoint that accepts a principal ID.
+
+        只能在经过认证的邀请或找回流程里，在它的事务中签发。
+
+        这是一个内部能力，不是一个接受任意主体 ID 的公开端点。
         """
         with self.db.tx():
             principal = IdentityStore(self.db, self.clock).principal(principal_id)
@@ -265,9 +297,13 @@ class WebAuth:
         return NewSession(token, _session(row))
 
     # ---- sessions ---------------------------------------------------------------------
+    # ---- 会话 ----
     def lookup(self, token: str) -> WebSession | None:
         """The session a cookie belongs to, or None. Never raises: a database that cannot be read
-        lets nobody in."""
+        lets nobody in.
+
+        一个 cookie 所属的会话，没有就返回 None。永不抛出异常：数据库读不出来，就不放任何人进来。
+        """
         if not token or len(token) > MAX_CODE_CHARS:
             return None
         now = self.clock.now()
@@ -318,7 +354,7 @@ class WebAuth:
         return cur.rowcount > 0
 
     def revoke_token(self, token: str) -> bool:
-        """Sign out the browser that holds this cookie."""
+        """Sign out the browser that holds this cookie.  让持有这个 cookie 的浏览器退出登录。"""
         with self.db.tx():
             cur = self.db.execute(
                 "UPDATE web_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL",
@@ -335,9 +371,14 @@ class WebAuth:
         return cur.rowcount
 
     # ---- housekeeping -----------------------------------------------------------------
+    # ---- 清理 ----
     def _purge(self, now: float) -> None:
         """Forget what has been dead for a while. Done whenever a link is made (the daily upkeep,
-        maintenance.py, does the same by the owner's retention settings)."""
+        maintenance.py, does the same by the owner's retention settings).
+
+        忘掉那些已经失效一段时间的东西。每次生成链接时都会做（每日维护 maintenance.py 也会按主人设定
+        的保留期做同样的事）。
+        """
         old = now - KEEP_DEAD_S
         self.db.execute(
             "DELETE FROM web_invites WHERE expires_at < ? OR (used_at IS NOT NULL AND used_at < ?)",
@@ -350,4 +391,4 @@ class WebAuth:
 
 
 class TooManyInvites(Exception):
-    """Too many unused pairing links at once."""
+    """Too many unused pairing links at once.  同时存在的未使用配对链接太多了。"""

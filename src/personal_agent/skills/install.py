@@ -10,6 +10,18 @@ scripts) that every later run will trust. So installation is a copy of a *review
 
 A repository can be installed from an https address; it is cloned shallowly into a temporary folder
 with every other git transport disabled, and the folder inside it is then treated like any other.
+
+把技能放进技能目录，以及把它们拿出来。
+
+安装是主人的决定，绝不是模型的：技能是指令（有时还有脚本），之后每一次运行都会信任它。所以安装就是复
+制一个*审阅过的*文件夹：
+
+- 先检查这个文件夹，如果它不是有效的技能、含有符号链接、特殊文件，或者大得不合理，就拒绝；
+- 复制之前，主人先看到里面有什么（以及哪些文件是脚本）；
+- 只有被要求时，这份副本才会替换已有的技能，并且是原子地换进去。
+
+可以从一个 https 地址安装仓库；它会浅克隆到一个临时文件夹，并禁用所有其他 git 传输方式，里面的那个文
+件夹，之后和别的文件夹同样对待。
 """
 
 from __future__ import annotations
@@ -59,12 +71,15 @@ MARKER = ".bundled.json"
 
 
 class InstallError(Exception):
-    """The skill was not installed; the message says why."""
+    """The skill was not installed; the message says why.  这个技能没有装上；消息里说明原因。"""
 
 
 @dataclass
 class Review:
-    """What the owner is shown before a skill is copied in."""
+    """What the owner is shown before a skill is copied in.
+
+    技能被复制进来之前，展示给主人看的内容。
+    """
 
     folder: Path
     name: str = ""
@@ -89,7 +104,7 @@ def _is_script(path: Path, mode: int) -> bool:
 
 
 def inspect_folder(folder: Path) -> Review:
-    """Check a skill folder without changing anything."""
+    """Check a skill folder without changing anything.  检查一个技能文件夹，不改动任何东西。"""
     review = Review(folder=folder)
     if not folder.is_dir() or folder.is_symlink():
         review.errors.append(f"{folder} is not a folder")
@@ -132,7 +147,10 @@ def inspect_folder(folder: Path) -> Review:
 
 
 def install_folder(paths: Paths, folder: Path, *, force: bool = False) -> Path:
-    """Copy a reviewed skill folder into the skills directory; returns where it went."""
+    """Copy a reviewed skill folder into the skills directory; returns where it went.
+
+    把一个审阅过的技能文件夹复制进技能目录；返回它去了哪里。
+    """
     review = inspect_folder(folder)
     if not review.ok:
         raise InstallError("; ".join(review.errors))
@@ -150,6 +168,8 @@ def install_folder(paths: Paths, folder: Path, *, force: bool = False) -> Path:
         copy = staging / review.name
         # Links are copied as links, never followed; the copy is then inspected again, so a link
         # that appeared after the review is caught instead of installed.
+        # 链接按链接复制，绝不跟随；复制完再检查一遍，这样审阅之后才出现的链接会被抓住，而不是被装进
+        # 去。
         shutil.copytree(folder, copy, ignore=IGNORED, symlinks=True)
         again = inspect_folder(copy)
         if not again.ok:
@@ -161,7 +181,7 @@ def install_folder(paths: Paths, folder: Path, *, force: bool = False) -> Path:
         copy.rename(target)
     except OSError as exc:
         if old is not None and not target.exists():
-            old.rename(target)  # put the previous version back
+            old.rename(target)  # put the previous version back / 把先前的版本放回去
         raise InstallError(f"could not copy the skill: {exc}") from exc
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -169,7 +189,10 @@ def install_folder(paths: Paths, folder: Path, *, force: bool = False) -> Path:
 
 
 def _tighten(folder: Path) -> None:
-    """Owner-only permissions; execute bits are kept where they were set."""
+    """Owner-only permissions; execute bits are kept where they were set.
+
+    只有主人可访问的权限；可执行位保持原来设置的样子。
+    """
     for current, _dirs, names in os.walk(folder):
         os.chmod(current, 0o700)
         for name in names:
@@ -179,7 +202,10 @@ def _tighten(folder: Path) -> None:
 
 
 def remove_skill(paths: Paths, name: str) -> Path:
-    """Delete an installed skill, found by its name (or its folder name)."""
+    """Delete an installed skill, found by its name (or its folder name).
+
+    删除一个已安装的技能，按它的名字（或它的文件夹名）查找。
+    """
     scan = SkillStore(paths, SkillsConfig()).scan()
     skill = scan.by_name().get(name)
     folder = skill.directory if skill is not None else paths.skills_dir / name
@@ -192,6 +218,7 @@ def remove_skill(paths: Paths, name: str) -> Path:
 
 
 # ---- from a repository ------------------------------------------------------------------------
+# ---- 来自一个仓库 ----
 def check_git_url(url: str) -> str:
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
@@ -205,7 +232,10 @@ def check_git_url(url: str) -> str:
 
 @contextlib.contextmanager
 def fetched(url: str, subpath: str | None = None) -> Iterator[Path]:
-    """A shallow clone of an https repository; yields the skill folder inside it."""
+    """A shallow clone of an https repository; yields the skill folder inside it.
+
+    一个 https 仓库的浅克隆；产出里面的技能文件夹。
+    """
     check_git_url(url)
     git = shutil.which("git")
     if git is None:
@@ -254,6 +284,7 @@ def _inside(clone: Path, subpath: str | None) -> Path:
 
 
 # ---- starter skills ---------------------------------------------------------------------------
+# ---- 入门技能 ----
 def _bundled_root() -> Traversable:
     return resources.files("personal_agent.skills") / "bundled"
 
@@ -276,7 +307,11 @@ def _copy_traversable(source: Traversable, target: Path) -> None:
 
 def install_bundled(paths: Paths) -> list[str]:
     """Copy the starter skills that came with the program, once. A skill the owner deleted is
-    remembered and not brought back; one that exists is never overwritten."""
+    remembered and not brought back; one that exists is never overwritten.
+
+    把随程序一起来的入门技能复制进来，只做一次。主人删掉的技能会被记住，不再放回来；已经存在的，绝不
+    会被覆盖。
+    """
     root = paths.skills_dir
     root.mkdir(parents=True, exist_ok=True)
     marker = root / MARKER

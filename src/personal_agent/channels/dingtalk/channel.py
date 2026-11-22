@@ -3,6 +3,11 @@
 Only locally paired staff IDs in the robot's own organization reach Ingress. Callback ACKs are
 sent after local acceptance; the platform does not promise replay of missed robot messages.
 Outbound replies and proactive notifications share one OpenAPI path and the normal Outbox.
+
+通过钉钉 Stream 进行私有的应用机器人对话，不需要公网监听。
+
+只有在本机配对过、并且属于机器人所在组织的员工 ID，才能到达 Ingress。回调的 ACK 在本地接受之后才发出；
+平台不保证重放漏掉的机器人消息。出站的回复和主动通知共用同一条 OpenAPI 路径和正常的 Outbox。
 """
 
 from __future__ import annotations
@@ -45,6 +50,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 # WebSocket debug logging includes ticket URLs and raw callback payloads. Keep transport logs
 # off even if the owner enables application debug logging; our diagnostics name only outcomes.
+# WebSocket 的调试日志里有 ticket URL 和原始回调内容。即使主人打开了应用的调试日志，也要把传输层的日
+# 志关掉；我们自己的诊断只写结果。
 _TRANSPORT_LOG = logging.Logger("personal_agent.dingtalk.transport", logging.CRITICAL + 1)
 MAX_FRAME_BYTES = 131_072
 MESSAGE_CHUNK_BYTES = 3_500
@@ -59,6 +66,8 @@ class StreamSocket(Protocol):
 class _NoRedirectConnect(connect):
     # The URL contains a bearer ticket. Only the endpoint returned by the authenticated
     # gateway API is trusted, even if a redirect retains that ticket in its Location URL.
+    # 这个 URL 里带着 bearer ticket。只信任经过认证的网关 API 返回的端点，即使重定向的 Location 里带
+    # 着同一个 ticket 也一样。
     def process_redirect(self, exc: Exception) -> Exception:
         return exc
 
@@ -88,12 +97,18 @@ def _identifier(value: object) -> str | None:
 
 
 def recipient_key(client_id: str, corp_id: str, staff_id: str) -> str:
-    """Scope approvals to both application and organization, even when staff IDs are reused."""
+    """Scope approvals to both application and organization, even when staff IDs are reused.
+
+    把审批同时限定在应用和组织上，哪怕员工 ID 被重复使用。
+    """
     return json.dumps([client_id, corp_id, staff_id], ensure_ascii=False, separators=(",", ":"))
 
 
 def account_key(client_id: str, corp_id: str) -> str:
-    """Stable account scope; staff IDs are only meaningful within this app and organization."""
+    """Stable account scope; staff IDs are only meaningful within this app and organization.
+
+    稳定的账号范围；员工 ID 只在这个应用和这个组织内才有意义。
+    """
     value = json.dumps([client_id, corp_id], ensure_ascii=False, separators=(",", ":"))
     return "dd:" + hashlib.sha256(value.encode()).hexdigest()
 
@@ -104,7 +119,10 @@ def message_key(client_id: str, corp_id: str, message_id: str) -> str:
 
 
 def chunks(text: str, *, max_bytes: int = MESSAGE_CHUNK_BYTES) -> list[str]:
-    """Bound UTF-8 payloads without dropping characters or splitting a Unicode code point."""
+    """Bound UTF-8 payloads without dropping characters or splitting a Unicode code point.
+
+    按 UTF-8 切分到有限长度，不丢字符，也不把一个 Unicode 码点切开。
+    """
     parts: list[str] = []
     current: list[str] = []
     size = 0
@@ -147,7 +165,10 @@ class DingTalkChannel:
         self.last_received_at: float | None = None
 
     def for_space(self, app: App) -> DingTalkChannel:
-        """A delivery-only view shares the transport, never root memory or artifacts."""
+        """A delivery-only view shares the transport, never root memory or artifacts.
+
+        只负责投递的视图，共用传输，但绝不共用根记忆或产物。
+        """
         view = DingTalkChannel(app, api=self.api, connect_stream=self._connect, sleep=self._sleep)
         view.cfg = self.cfg
         view.robot_code = self.robot_code
@@ -169,7 +190,10 @@ class DingTalkChannel:
         return self._api
 
     def health(self) -> dict[str, Any]:
-        """Observed in-process state, without tokens, request URLs, or message content."""
+        """Observed in-process state, without tokens, request URLs, or message content.
+
+        进程内观察到的状态，不含 token、请求 URL 和消息内容。
+        """
         return {
             "state": self.state,
             "configured": self.configured,
@@ -236,7 +260,7 @@ class DingTalkChannel:
             else [text]
         )
         pieces: list[str] = []
-        opens: set[int] = set()  # where a new chat message starts
+        opens: set[int] = set()  # where a new chat message starts / 一条新的聊天消息从这里开始
         for each in texts:
             if pieces:
                 opens.add(len(pieces))
@@ -244,6 +268,7 @@ class DingTalkChannel:
         for index, piece in enumerate(pieces):
             try:
                 # Recheck revocation between chunks, not just once before a long response.
+                # 在分块之间重新检查是否已被撤销，而不是在长回复之前只查一次。
                 if self._staff_for(message) != staff:
                     raise ChannelError("The DingTalk recipient changed", permanent=True)
                 if index in opens:
@@ -270,6 +295,7 @@ class DingTalkChannel:
             while not bool(daemon.stopping):
                 self.state = "connecting"
                 try:
+                    # 每次尝试都用一张新的一次性 ticket。
                     url = await self.api.open_connection()  # A new one-use ticket every attempt.
                     async with self._connect(url) as socket:
                         self.state, self.last_error = "connected", None
@@ -289,6 +315,7 @@ class DingTalkChannel:
                         return
                 except Exception as exc:
                     # Exceptions from a websocket can contain its ticket URL; never log them.
+                    # websocket 的异常里可能带着它的 ticket URL；绝不要记到日志里。
                     self.last_error = f"Stream interrupted ({type(exc).__name__})"
                 if daemon.stopping:
                     break
@@ -354,6 +381,7 @@ class DingTalkChannel:
 
     async def _message(self, data: dict[str, Any], ingress: Ingress) -> None:
         if data.get("conversationType") != "1":
+            # 群聊不是主人的私有控制渠道。
             return  # Groups are not an owner's private control channel.
         corp = _identifier(data.get("senderCorpId"))
         staff = _identifier(data.get("senderStaffId"))
@@ -387,6 +415,7 @@ class DingTalkChannel:
             else:
                 reply = "This chat is now bound to your selected space. Your next message will be sent there."
             # This capability is consumed locally and never enters the transcript, inbox or log.
+            # 这个能力只在本地使用，绝不会进入对话记录、收件箱或日志。
             await self.api.send_message(self.robot_code, staff, reply, markdown=False)
             return
         pairing = self.app.pairing
@@ -418,6 +447,8 @@ class DingTalkChannel:
             return
         # This branch is text-only: Ingress cannot perform transcription or other network work
         # inside the transaction. Commands, their dedupe marker and their reply commit together.
+        # 这个分支只处理文本：Ingress 不能在事务里做转写或其他网络操作。命令、它们的去重标记和它们的
+        # 回复，一起提交。
         with route.app.db.tx():
             if route.legacy or (
                 route.app.space_id == OWNER_SPACE and route.principal_id == OWNER_ID

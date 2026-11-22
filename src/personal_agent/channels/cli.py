@@ -1,4 +1,4 @@
-"""Terminal channel: prints the agent's messages."""
+"""Terminal channel: prints the agent's messages.  终端渠道：把 agent 的消息打印出来。"""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ class CliChannel:
     async def send(self, message: OutMessage) -> None:
         console = self.console
         # Cleaned here as well as by the console: a console someone passes in need not be a safe one.
+        # 这里也要清理一遍，不能只靠控制台：别人传进来的控制台，不一定安全。
         text = strip_invisible(message.text)
         if message.kind == "notice":
             console.print(f"[dim]{escape(text)}[/dim]")

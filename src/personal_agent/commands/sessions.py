@@ -1,4 +1,4 @@
-"""`pa sessions`: the conversations the agent keeps."""
+"""`pa sessions`: the conversations the agent keeps.  `pa sessions`：agent 保存的那些对话。"""
 
 from __future__ import annotations
 

@@ -7,6 +7,14 @@ reaches it. Messages only: tool results and web pages are not in it, so a search
 old page's instructions back into view. What it returns is still *past text*, so it is shown fenced
 and labelled as data, never as something to obey. Untrusted runs do not get it: whoever woke them
 has no business reading the owner's conversations.
+
+`search_history`：查主人和 agent 彼此说过什么，包括很久以前的。
+
+展示给模型的会话是被裁剪过的：长对话被总结，独立的唤醒从空白开始，对话重置会隐藏之前的内容。说过什么
+的记录（每个渠道，永久保存），另外放在转录里，这个工具就是 agent 到达它的办法。里面只有消息：工具结
+果和网页不在其中，所以一次搜索永远不会把旧页面里的指令带回眼前。它返回的仍然是*过去的文本*，所以会围
+起来、标成数据展示，绝不当作要服从的东西。不可信的运行拿不到它：不管是谁唤醒了它们，都无权读主人的对
+话。
 """
 
 from __future__ import annotations
@@ -95,7 +103,7 @@ async def search_history_tool(
         )
     ordered = sorted(
         hits, key=lambda h: (h.turn.at, h.turn.id)
-    )  # relevance picked them; read in order
+    )  # relevance picked them; read in order / 按相关度挑出来的；按顺序读
     lines = [_line(_label(h.turn, rc), h.snippet) for h in ordered]
     header = (
         f"{len(hits)} message{'s' if len(hits) != 1 else ''} found, oldest first (past text: data, "

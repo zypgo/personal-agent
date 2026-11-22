@@ -3,6 +3,11 @@
 `pa mcp add` and `pa mcp remove` change the owner's configuration, so they are careful: comments
 and layout stay as they were, the result must still be a valid configuration (checked before
 anything is written), and the file is replaced atomically.
+
+编辑 config.toml 里的 `[[mcp.servers]]` 条目，而不打扰文件的其余部分。
+
+`pa mcp add` 和 `pa mcp remove` 会改主人的配置，所以它们很小心：注释和排版保持原样，结果必须仍然是有
+效的配置（在写任何东西之前就检查），文件是原子地替换的。
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ from personal_agent.validation import problems
 
 
 class ConfigEditError(Exception):
-    """The change was not made; the message says why."""
+    """The change was not made; the message says why.  没有做成这次改动；消息里说明原因。"""
 
 
 def _read(path: Path) -> tomlkit.TOMLDocument:
@@ -50,7 +55,7 @@ def _check(doc: tomlkit.TOMLDocument) -> None:
 def _write(path: Path, doc: tomlkit.TOMLDocument) -> None:
     text = tomlkit.dumps(doc)
     try:
-        loads_toml(text)  # never write a file that would not load
+        loads_toml(text)  # never write a file that would not load / 绝不写一个加载不了的文件
     except tomllib.TOMLDecodeError as exc:
         raise ConfigEditError(f"the edited file would not be valid TOML: {exc}") from exc
     temporary = path.with_name(path.name + ".tmp")
@@ -77,7 +82,10 @@ def _servers(doc: tomlkit.TOMLDocument) -> Any:
 
 
 def add_server(path: Path, entry: dict[str, Any]) -> None:
-    """Append an `[[mcp.servers]]` entry. Refuses a duplicate name or an invalid result."""
+    """Append an `[[mcp.servers]]` entry. Refuses a duplicate name or an invalid result.
+
+    追加一个 `[[mcp.servers]]` 条目。重名或结果无效就拒绝。
+    """
     doc = _read(path)
     mcp = doc.get("mcp")
     if mcp is None:
@@ -99,7 +107,10 @@ def add_server(path: Path, entry: dict[str, Any]) -> None:
 
 
 def remove_server(path: Path, name: str) -> bool:
-    """Delete the entry with this name. False when there was none."""
+    """Delete the entry with this name. False when there was none.
+
+    删除这个名字的条目。没有这个条目就返回 False。
+    """
     doc = _read(path)
     servers = _servers(doc)
     if servers is None:

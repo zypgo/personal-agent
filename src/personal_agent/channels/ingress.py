@@ -7,6 +7,14 @@ things are commands, and that nothing is queued twice.
 A channel decides *who* is the owner (an approved Telegram id, a web session). By the time a
 message reaches `Ingress` that has been settled; this class never looks at the content to decide
 trust.
+
+聊天渠道把主人的话交给 agent 的唯一入口。
+
+Telegram、网页，以及插件加进来的任何渠道，都从这里进来，所以规则只写一遍：什么算主人的消息，语音和图
+片会变成什么，哪些是命令，以及保证同一条消息不会入队两次。
+
+谁是主人，由渠道来决定（已批准的 Telegram id，或者一个网页会话）。消息到达 `Ingress` 时，这一点已经
+定了；这个类从不看内容来判断信任。
 """
 
 from __future__ import annotations
@@ -46,7 +54,7 @@ _C0 = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 @dataclass(frozen=True)
 class Upload:
-    """A file that came with a message."""
+    """A file that came with a message.  随消息一起来的一个文件。"""
 
     data: bytes
     mime: str = ""
@@ -72,7 +80,11 @@ class Accepted:
 
 def clean_text(text: str) -> str:
     """The owner's own words, minus characters that rewrite what is displayed. Tabs, newlines and
-    ordinary punctuation stay; the owner is trusted, but a pasted terminal escape is not text."""
+    ordinary punctuation stay; the owner is trusted, but a pasted terminal escape is not text.
+
+    主人自己的话，去掉那些会改写显示内容的字符。制表符、换行和普通标点保留；主人是被信任的，但粘贴进
+    来的终端转义序列不算文字。
+    """
     return _C0.sub("", strip_invisible(text)).strip()
 
 
@@ -110,7 +122,14 @@ class Ingress:
         owner (a Telegram chat id); the answer is sent back to it.
 
         `forwarded`: the owner passed on something somebody else wrote. It reaches the agent as
-        quoted outside text, never as the owner's own words, and is never run as a command."""
+        quoted outside text, never as the owner's own words, and is never run as a command.
+
+        主人在 `channel` 上发来的一条消息。`recipient` 是那个渠道称呼主人的方式（比如 Telegram 的
+        chat id），回答会发回给它。
+
+        `forwarded`：主人转发了别人写的东西。它会作为被引用的外部文本交给 agent，绝不当成主人自己的
+        话，也绝不会被当作命令执行。
+        """
         app = self.app
         actor = principal_id or app.space_owner_id
         app.require_actor(actor, version=membership_version, principal_version=principal_version)
@@ -216,6 +235,7 @@ class Ingress:
             return Accepted("rejected", reply="That message is empty.")
 
         # Transcription can await a remote service; check again before committing any input.
+        # 转写可能要等一个远程服务；在提交任何输入之前，再检查一次。
         app.require_actor(
             actor,
             version=authority.get("membership_version"),
@@ -257,6 +277,7 @@ class Ingress:
         return Accepted("queued", turn=turn, event_id=added.id)
 
     # ---- commands ---------------------------------------------------------------------
+    # ---- 命令 ----
     def _command(
         self,
         parsed: tuple[str, list[str]],
@@ -269,6 +290,7 @@ class Ingress:
         app = self.app
         key = f"command:{channel}:{external_id}" if external_id else None
         if key is not None and app.db.kv_get(key) is not None:
+            # 重复送达的更新：不要执行两次
             return Accepted("duplicate")  # a re-delivered update: do not run it twice
         turn = app.transcript.add_in(channel, body, meta=authority)
         name, args = parsed
@@ -298,6 +320,7 @@ class Ingress:
         return Accepted("command", turn=turn)
 
     # ---- voice and pictures -----------------------------------------------------------
+    # ---- 语音和图片 ----
     async def _transcribe(
         self,
         voice: Upload,
@@ -305,7 +328,10 @@ class Ingress:
         receipt_key: tuple[str, str] | None = None,
         authorize: Callable[[], None] | None = None,
     ) -> str | Accepted:
-        """Paid preprocessing shares the instance's capacity with model runs in every space."""
+        """Paid preprocessing shares the instance's capacity with model runs in every space.
+
+        付费的预处理，和各个空间里的模型运行共用这台实例的容量。
+        """
         manager = self.app.collaboration
         if manager is None:
             if authorize is not None:
@@ -314,6 +340,7 @@ class Ingress:
         async with manager.run_slots:
             # Waiting for capacity is an authorization boundary too: a revoked member must
             # not start a new paid request when a slot eventually becomes available.
+            # 等待容量也是一道授权边界：被撤销的成员，不能在有空位时才开始一次新的付费请求。
             if authorize is not None:
                 authorize()
             return await self._transcribe_with_budget(voice, receipt_key=receipt_key)
@@ -321,7 +348,10 @@ class Ingress:
     async def _transcribe_with_budget(
         self, voice: Upload, *, receipt_key: tuple[str, str] | None = None
     ) -> str | Accepted:
-        """The words of a voice message, or the reason it was not turned into any."""
+        """The words of a voice message, or the reason it was not turned into any.
+
+        一条语音消息的文字，或者没能转成文字的原因。
+        """
         app, cfg = self.app, self.app.config.media
 
         def reject(reply: str) -> Accepted:
@@ -360,6 +390,7 @@ class Ingress:
                 self.receipts.save(*receipt_key, "uncertain", {})
             raise
         # Whatever happened inside, the audio was sent and billed: count it.
+        # 不管里面发生了什么，音频已经发出去并且计了费：要记上这一笔。
         with app.db.tx():
             app.budget.record_spend(
                 "transcription",

@@ -1,4 +1,7 @@
-"""`pa timers`: the reminders and recurring jobs, whoever set them up."""
+"""`pa timers`: the reminders and recurring jobs, whoever set them up.
+
+`pa timers`：提醒和循环任务，不管是谁设的。
+"""
 
 from __future__ import annotations
 
@@ -27,7 +30,7 @@ UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
 def parse_duration(text: str) -> float:
-    """ "90s", "45m", "2h" or "1d" as seconds."""
+    """ "90s", "45m", "2h" or "1d" as seconds.  把 "90s"、"45m"、"2h" 或 "1d" 变成秒数。"""
     match = DURATION.match(text.strip())
     if not match:
         raise typer.BadParameter("use a number and a unit, such as 90s, 45m, 2h or 1d")
@@ -35,7 +38,10 @@ def parse_duration(text: str) -> float:
 
 
 def parse_local_time(agent: App, text: str) -> float:
-    """A local time such as "2026-11-20 09:30" (in the agent's zone, unless it says its own)."""
+    """A local time such as "2026-11-20 09:30" (in the agent's zone, unless it says its own).
+
+    一个本地时间，比如 "2026-11-20 09:30"（按 agent 的时区，除非它自己写了时区）。
+    """
     try:
         moment = datetime.fromisoformat(text.strip())
     except ValueError as exc:
@@ -151,6 +157,7 @@ def _act(verb: str, ref: str) -> None:
         }
         try:
             done = do[verb](ref)
+        # 比如一个暂停的计划，已经读不出来了
         except TimerError as exc:  # e.g. a paused schedule that can no longer be read
             fail(str(exc))
         if not done:

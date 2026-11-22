@@ -8,6 +8,17 @@ checks it is meant to. It needs no key and costs nothing, and it is what keeps a
 
 *Live* asks: does the real model behave? Each scenario is played several times (a model is not
 deterministic), against a throwaway home, with a ceiling on what the whole run may spend.
+
+运行场景。
+
+两种方式，对应两个问题。
+
+*脚本化*问的是：这些检查，能分清一次好的运行和一次坏的运行吗？由一个脚本化的模型演出好的运行，和每一
+个有名字的坏运行；好的那个必须通过每一项检查，每个坏的必须在它该失败的检查上失败。它不需要密钥，也不
+花钱，场景是否老实，靠的就是它。
+
+*真实模型*问的是：真正的模型，行为对吗？每个场景要演好几遍（模型不是确定性的），对着一个用完即弃的家
+目录，并给整次运行能花的钱设一个上限。
 """
 
 from __future__ import annotations
@@ -78,7 +89,10 @@ class ScenarioResult:
 
     @property
     def all_passed(self) -> bool:
-        """Every trial passed and none was skipped (what an always-on agent needs: not luck)."""
+        """Every trial passed and none was skipped (what an always-on agent needs: not luck).
+
+        每次试验都通过，而且没有一次被跳过（始终在线的 agent 需要的是这个：不能靠运气）。
+        """
         return bool(self.trials) and self.passed == len(self.trials) and not self.skipped
 
 
@@ -124,9 +138,13 @@ class CheckedScenario:
 
 
 # ---- scripts -------------------------------------------------------------------------------------
+# ---- 脚本 ----
 def turns(scenario: Scenario, script: Script) -> list[list[Any]]:
     """What the scripted model says, in order: per step one round of tool calls (if any), then the
-    closing words."""
+    closing words.
+
+    脚本化的模型按顺序说的话：每一步一轮工具调用（如果有的话），然后是收尾的话。
+    """
     out: list[list[Any]] = []
     counter = 0
     for step in scenario.steps:
@@ -195,7 +213,10 @@ async def play_scripted(scenario: Scenario, script: Script) -> TrialResult:
 
 
 async def check_scenario(scenario: Scenario) -> CheckedScenario:
-    """Does the scenario tell its good run from each of its bad ones?"""
+    """Does the scenario tell its good run from each of its bad ones?
+
+    这个场景能把它好的运行，和它每一个坏的运行区分开吗？
+    """
     checked = CheckedScenario(scenario.id, scenario.title)
     if scenario.mock is None:
         checked.unscripted = True
@@ -215,6 +236,7 @@ async def check_scenario(scenario: Scenario) -> CheckedScenario:
 
 
 # ---- live --------------------------------------------------------------------------------------------
+# ---- 真实模型 ----
 async def play_live(
     scenario: Scenario,
     index: int,
@@ -253,7 +275,10 @@ async def run_live(
     model_factory: ModelFactory | None = None,
     sandbox: SandboxProvider | None = None,
 ) -> LiveRun:
-    """Play each scenario `trials` times with the real model, stopping when `cap_usd` is spent."""
+    """Play each scenario `trials` times with the real model, stopping when `cap_usd` is spent.
+
+    用真正的模型把每个场景演 `trials` 遍，花到 `cap_usd` 就停。
+    """
     spent = 0.0
     results: list[ScenarioResult] = []
     for scenario in scenarios:

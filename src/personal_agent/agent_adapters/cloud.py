@@ -5,6 +5,13 @@ A successful wake-up request does not mean the task is done.
 Grok Bot routines use Bearer authentication and HTTP 200. Grok Automations' HMAC/202
 interface is a different product. Muse has no assumed generic webhook: a hook is usable
 only after the owner verifies that exact account's endpoint and acceptance contract.
+
+唤醒一个已经存在的云端 agent。
+
+唤醒请求成功，不代表任务做完了。
+
+Grok Bot 的 routine 用 Bearer 认证，成功时返回 HTTP 200；Grok Automations 的 HMAC/202 接口是另一个产
+品。Muse 没有默认通用的 webhook：只有主人核实过那个账号的接口和验收约定之后，这个钩子才能用。
 """
 
 from __future__ import annotations
@@ -59,6 +66,11 @@ async def wake_cloud_agent(
 
     The caller persists its dispatch attempt before this call. No credential, URL, response
     body, task prompt, or provider exception is included in the receipt.
+
+    只唤醒一次，不重试；送没送到说不准时，必须先核实。
+
+    调用方在调用前就把这次派活记录存好。回执里不含凭据、URL、响应正文、任务提示词，也不含服务商的异
+    常内容。
     """
     if config.provider not in {"grok", "grok_bot", "muse"}:
         return WakeReceipt("blocked", "unsupported_provider")
@@ -139,6 +151,7 @@ async def wake_cloud_agent(
                 ) as response,
             ):
                 # The acknowledgement is its status. Do not read an untrusted body at all.
+                # 确认回执本身就是状态。不要去读不可信的响应正文。
                 status = response.status_code
     except ssrf.Blocked:
         return WakeReceipt("blocked", "network_policy_or_redirect")
@@ -148,4 +161,6 @@ async def wake_cloud_agent(
         return WakeReceipt("wake_accepted", "accepted_not_completed", status)
     # A reverse proxy may return an error after the receiver has already started work.
     # Only the documented success contract is conclusive; do not infer non-execution.
+    # 接收方已经开工之后，反向代理仍可能返回错误。只有文档写明的成功约定才算定论，不要据此推断“没执
+    # 行”。
     return WakeReceipt("wake_unknown", "unexpected_status", status)

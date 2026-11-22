@@ -1,4 +1,7 @@
-"""Built-in tools: `memory`, `send_message`, `schedule`, `search_history`, the file tools, `shell` and the web tools."""
+"""Built-in tools: `memory`, `send_message`, `schedule`, `search_history`, the file tools, `shell` and the web tools.
+
+内置工具：`memory`、`send_message`、`schedule`、`search_history`、文件工具、`shell` 和 web 工具。
+"""
 
 from __future__ import annotations
 
@@ -145,6 +148,8 @@ async def send_message_tool(
     if edits and rc.profile == UNTRUSTED:
         # A run woken by outside content has no memory tool, so that nothing it was told can be
         # planted in notes the owner's own runs read back. This is the same door, not another.
+        # 被外部内容唤醒的运行没有记忆工具，这样它被告知的任何东西，都没法种进主人自己的运行会读回来
+        # 的笔记里。这是同一道门，不是另一道。
         return (
             "Error: this run was started by content the owner did not write, so it cannot change "
             "memory, and after_sent is memory edits. Send the message without after_sent."
@@ -208,7 +213,11 @@ class _CreatePlan:
 
 def _plan_create(rc: RunContext, args: dict[str, Any]) -> _CreatePlan:
     """Check a `create` request and decide exactly what would be created (changes nothing).
-    Raises TimerError with a message the model can act on."""
+    Raises TimerError with a message the model can act on.
+
+    检查一个 `create` 请求，并准确决定会创建什么（不改变任何东西）。抛出 TimerError，消息是模型可以
+    据以行动的。
+    """
     name = (args.get("name") or "").strip()
     prompt = (args.get("prompt") or "").strip()
     if not name:
@@ -228,6 +237,7 @@ def _plan_create(rc: RunContext, args: dict[str, Any]) -> _CreatePlan:
             else _when(rc, at or "", args.get("timezone"))
         )
     # A run that has read outside content must not schedule work that carries the owner's authority.
+    # 读过外部内容的运行，不能安排带着主人权限的工作。
     trust = Trust.UNTRUSTED if rc.tainted or rc.trust is Trust.UNTRUSTED else Trust.OWNER
     key = rc.session_key if args.get("session") == "here" else None
     plan = _CreatePlan(name, prompt, cron, args.get("timezone"), due_at, key, trust)
@@ -287,6 +297,8 @@ async def schedule_tool(
         rc.require_authorized()
         # A timer without its initiating identity would later default to the space owner.
         # Commit the scheduled work and its authority as one indivisible operation.
+        # 一个没有发起者身份的定时器，以后会默认成为空间主人的。把安排的工作和它的授权，作为一个不可
+        # 分割的操作一起提交。
         with rc.app.db.tx():
             if plan.cron is not None:
                 timer = timers.add_schedule(
@@ -323,7 +335,11 @@ def _detail_schedule(args: dict[str, Any]) -> str:
 
 def _review_schedule(args: dict[str, Any]) -> str:
     """What the owner reads before a wake-up is created: when, and above all what it will be told
-    to do. The prompt is the whole of a recurring job's authority, so it is shown, not left out."""
+    to do. The prompt is the whole of a recurring job's authority, so it is shown, not left out.
+
+    创建唤醒之前，主人要读的内容：什么时候，最重要的是它会被告知做什么。提示词就是周期性任务的全部权
+    限，所以要展示，不能省略。
+    """
     when = _detail_schedule(args)
     prompt = str(args.get("prompt") or "").strip()
     if args.get("action") != "create" or not prompt:
@@ -336,7 +352,11 @@ def _review_schedule(args: dict[str, Any]) -> str:
 
 def _schedule_category(_rc: RunContext, args: dict[str, Any]) -> Category:
     """Listing and cancelling are harmless, a one-off reminder is light, a recurring job is a standing
-    authorization and is treated like any other action that changes the world."""
+    authorization and is treated like any other action that changes the world.
+
+    列出和取消是无害的，一次性的提醒是轻的，周期性的任务是长期授权，和其他任何改变外部世界的操作一样
+    对待。
+    """
     if args.get("action") in ("list", "cancel"):
         return Category.READ
     return Category.SCHEDULE if args.get("cron") else Category.REMIND
@@ -368,6 +388,7 @@ def register_builtin(registry: ToolRegistry, config: Config | None = None) -> No
             tool=memory_tool,
             # Untrusted runs get no memory access: they must not be able to read private notes or
             # plant instructions that later, trusted runs would read back.
+            # 不可信的运行没有记忆访问权：它们不能读私有笔记，也不能种下以后可信的运行会读回来的指令。
             profiles=frozenset({FULL, SCHEDULED, DREAM}),
         )
     )
@@ -377,12 +398,14 @@ def register_builtin(registry: ToolRegistry, config: Config | None = None) -> No
             category=Category.NOTIFY,
             tool=send_message_tool,
             # Every profile except dream may alert the owner, including untrusted ones.
+            # 除 dream 以外的每个 profile 都可以提醒主人，包括不可信的。
             profiles=frozenset(ALL_PROFILES - {DREAM}),
         )
     )
     registry.register(
         ToolDef(
             name="schedule",
+            # 最严的；`category_for` 会为无害的调用把它降下来
             category=Category.SCHEDULE,  # strictest; `category_for` lowers it for harmless calls
             tool=schedule_tool,
             profiles=frozenset({FULL, SCHEDULED}),
@@ -393,7 +416,7 @@ def register_builtin(registry: ToolRegistry, config: Config | None = None) -> No
         )
     )
     register_history(registry)
-    register_skills(registry)  # offered only when skills are installed
+    register_skills(registry)  # offered only when skills are installed / 只有安装了技能才提供
     if switches.files:
         register_files(registry)
         register_artifacts(registry)

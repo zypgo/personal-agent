@@ -1,4 +1,7 @@
-"""Files created on first run. Existing files are never overwritten."""
+"""Files created on first run. Existing files are never overwritten.
+
+第一次运行时创建的文件。已有的文件绝不会被覆盖。
+"""
 
 from __future__ import annotations
 
@@ -39,7 +42,10 @@ TEMPLATES: dict[str, str] = {
 
 
 def bootstrap(store: MemoryStore) -> list[str]:
-    """Create any missing template files. Returns the virtual paths that were created."""
+    """Create any missing template files. Returns the virtual paths that were created.
+
+    创建所有缺失的模板文件。返回被创建的虚拟路径。
+    """
     created: list[str] = []
     for path, text in TEMPLATES.items():
         if store.read_text(path) is None and not store.known(path):

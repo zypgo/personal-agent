@@ -1,4 +1,7 @@
-"""Connect an existing Grok/Muse agent to scoped work; the bridge never starts a model."""
+"""Connect an existing Grok/Muse agent to scoped work; the bridge never starts a model.
+
+把一个已有的 Grok/Muse agent 接到限定范围的工作上；bridge 从不启动模型。
+"""
 
 from __future__ import annotations
 
@@ -258,6 +261,7 @@ def host(
 
     # Say so now. Found only when a task arrives, a missing program would leave that task
     # claimed and its outcome marked unknown.
+    # 现在就说。如果只有在任务到来时才发现，缺少的程序会让那个任务被领走，结果又被标成未知。
     program = program_for(provider, executable)
     if program is not None and shutil.which(program) is None:
         typer.echo(

@@ -4,6 +4,12 @@ Different from the session log on purpose. The session log is what the *model* i
 `/new`, compaction and tombstones rewrite the view of it. This table is the owner's history across
 every channel (terminal, phone, chat app); it only ever grows, so the app can always show what
 happened, and it records an agent message only once a channel has confirmed delivering it.
+
+主人亲身经历的对话：他说了什么，以及真正到达他那里的是什么。
+
+有意和会话日志不同。会话日志是给*模型*看的，而 `/new`、压缩和墓碑标记，都会改写它的视图。这张表是主
+人跨所有渠道（终端、手机、聊天应用）的历史；它只增不减，所以应用总能显示发生过什么，并且只有在渠道确
+认投递之后，才记下 agent 的一条消息。
 """
 
 from __future__ import annotations
@@ -59,7 +65,10 @@ class Hit:
 
 
 def search_terms(query: str) -> list[str]:
-    """The words of a search: separated by spaces, or "quoted together" as one phrase."""
+    """The words of a search: separated by spaces, or "quoted together" as one phrase.
+
+    一次搜索的词：用空格隔开，或者用“引号括起来”作为一个短语。
+    """
     terms: list[str] = []
     for phrase, word in _QUERY_TOKEN.findall(query.replace("\x00", " ")):
         text = " ".join(phrase.split()) if phrase else word.strip(_EDGE_PUNCTUATION)
@@ -70,7 +79,10 @@ def search_terms(query: str) -> list[str]:
 
 
 def snippet_of(text: str, terms: Sequence[str], width: int = 240) -> str:
-    """`text` on one line, cut to about `width` characters around the first word that matched."""
+    """`text` on one line, cut to about `width` characters around the first word that matched.
+
+    `text` 压成一行，围绕第一个匹配的词，裁到大约 `width` 个字符。
+    """
     flat = " ".join(text.split())
     if len(flat) <= width:
         return flat
@@ -111,6 +123,7 @@ class Transcript:
         self.live = live
 
     # ---- writing ----------------------------------------------------------------------
+    # ---- 写入 ----
     def add_in(
         self,
         channel: str,
@@ -119,7 +132,7 @@ class Transcript:
         attachments: Sequence[dict[str, Any]] = (),
         meta: dict[str, Any] | None = None,
     ) -> Turn:
-        """Something the owner said, on any channel."""
+        """Something the owner said, on any channel.  主人在任何渠道上说的话。"""
         details = dict(meta or {})
         if attachments:
             details["attachments"] = list(attachments)
@@ -128,7 +141,10 @@ class Transcript:
         return turn
 
     def add_out(self, message: OutMessage) -> Turn | None:
-        """A message a channel confirmed delivering. Recording the same message twice is a no-op."""
+        """A message a channel confirmed delivering. Recording the same message twice is a no-op.
+
+        渠道确认投递过的一条消息。同一条消息记录两次，等于什么都没做。
+        """
         details: dict[str, Any] = {"urgency": message.urgency}
         if message.run_id:
             details["run_id"] = message.run_id
@@ -140,6 +156,8 @@ class Transcript:
         if message.kind == "artifact":
             # A plugin's payload is not an authority for filenames or downloadable IDs. Only
             # store-owned snapshots associated with this exact notification become file cards.
+            # 插件的负载，不能作为文件名或可下载 ID 的依据。只有由存储自己拥有、并与这一条通知严格对
+            # 应的快照，才会变成文件卡片。
             artifacts = self.db.query(
                 """SELECT id,name,mime,size,sha256,expires_at FROM artifacts
                    WHERE outbox_id=? AND session_key=? ORDER BY created_at,id LIMIT 1""",
@@ -173,6 +191,7 @@ class Transcript:
         return turn
 
     # ---- reading ----------------------------------------------------------------------
+    # ---- 读取 ----
     def after(self, after_id: int, limit: int = 200) -> list[Turn]:
         rows = self.db.query(
             "SELECT * FROM transcript WHERE id > ? ORDER BY id LIMIT ?", (after_id, limit)
@@ -180,7 +199,10 @@ class Transcript:
         return [_turn(r) for r in rows]
 
     def latest(self, limit: int = 50, *, before: int | None = None) -> list[Turn]:
-        """The newest `limit` turns (oldest first), optionally only those before turn `before`."""
+        """The newest `limit` turns (oldest first), optionally only those before turn `before`.
+
+        最新的 `limit` 个回合（最旧的在前），可以只要回合 `before` 之前的。
+        """
         if before is None:
             rows = self.db.query("SELECT * FROM transcript ORDER BY id DESC LIMIT ?", (limit,))
         else:
@@ -192,7 +214,11 @@ class Transcript:
     def recent_messages(self, limit: int) -> list[Turn]:
         """The newest `limit` messages the agent got through to the owner (oldest first): what a
         fresh conversation needs to know so that it does not say the same thing twice. Only what a
-        channel confirmed delivering is here, and not the questions about approvals."""
+        channel confirmed delivering is here, and not the questions about approvals.
+
+        agent 成功送到主人那里的最新 `limit` 条消息（最旧的在前）：一个新对话需要知道的，这样它就不
+        会把同一件事说两遍。这里只有渠道确认投递过的内容，不包括关于审批的提问。
+        """
         if limit <= 0:
             return []
         rows = self.db.query(
@@ -209,7 +235,11 @@ class Transcript:
         self, *, among: Collection[str] | None = None, exclude: Collection[str] = ()
     ) -> str | None:
         """The channel the owner last spoke on (where a "tell me when..." should be answered),
-        counting only the channels in `among` when given and never those in `exclude`."""
+        counting only the channels in `among` when given and never those in `exclude`.
+
+        主人最后说话所在的渠道（“……的时候告诉我”该在那里回答），如果给了 `among`，只算其中的渠道，
+        `exclude` 里的永远不算。
+        """
         skip = tuple(exclude)
         only = None if among is None else tuple(among)
         if only is not None and not only:
@@ -226,6 +256,7 @@ class Transcript:
         return row["channel"] if row else None
 
     # ---- searching --------------------------------------------------------------------
+    # ---- 搜索 ----
     def _indexed(self) -> bool:
         return self.db.one("SELECT 1 FROM sqlite_master WHERE name = 'transcript_fts'") is not None
 
@@ -242,7 +273,14 @@ class Transcript:
         Every word has to be in a message; if no message has them all, messages with any of them
         are returned. Words are never read as search syntax: an operator or a quote typed into a
         query is just text to look for. Most relevant first when the index can rank; otherwise
-        (a word under three characters, or an SQLite without FTS5) newest first."""
+        (a word under three characters, or an SQLite without FTS5) newest first.
+
+        包含 `query` 里的词的消息（不含通知和审批的提问）。
+
+        每个词都得在消息里；如果没有哪条消息包含全部的词，就返回包含其中任何一个的消息。词永远不会被
+        当成搜索语法：查询里输入的运算符或引号，只是要找的文字。索引能排序时，最相关的在前；否则（词
+        不到三个字符，或者 SQLite 没有 FTS5），最新的在前。
+        """
         terms = search_terms(query)
         if not terms or limit <= 0:
             return []
@@ -275,7 +313,10 @@ class Transcript:
     def _scan(
         self, terms: Sequence[str], where: str, extra: list[object], limit: int
     ) -> list[sqlite3.Row]:
-        """Every word must be in the message (`LIKE` ignores case for ASCII only)."""
+        """Every word must be in the message (`LIKE` ignores case for ASCII only).
+
+        每个词都必须在消息里（`LIKE` 只对 ASCII 忽略大小写）。
+        """
         every = " AND ".join("t.text LIKE ? ESCAPE '\\'" for _ in terms)
         return self.db.query(
             f"SELECT t.* FROM transcript t WHERE {where} AND {every} ORDER BY t.id DESC LIMIT ?",
@@ -284,7 +325,11 @@ class Transcript:
 
     def around(self, turn_id: int, *, before: int = 3, after: int = 3) -> list[Turn]:
         """The message `turn_id` and the ones just before and after it, oldest first: the exchange
-        a search result was part of. Empty if there is no such message."""
+        a search result was part of. Empty if there is no such message.
+
+        消息 `turn_id`，以及它前后紧挨着的几条，最旧的在前：一条搜索结果所属的那一段交流。没有这条消
+        息就返回空。
+        """
         middle = self.db.one(
             "SELECT * FROM transcript WHERE id = ? AND kind = 'message'", (turn_id,)
         )

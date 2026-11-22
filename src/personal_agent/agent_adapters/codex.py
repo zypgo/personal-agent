@@ -1,6 +1,10 @@
 """Codex app-server stdio adapter. Request shapes follow the CLI-generated schemas.
 
 No model API fallback, blind resume, shell command construction, or approval bypass.
+
+Codex app-server 的 stdio 适配器。请求格式遵循 CLI 生成的 schema。
+
+没有模型 API 兜底、没有盲目续跑、不拼 shell 命令，也不绕过审批。
 """
 
 from __future__ import annotations
@@ -35,6 +39,8 @@ APPROVAL_ANSWERS = {"允许": "accept", "拒绝": "decline", "拒绝并停止": 
 
 # What each kind of request shows. Fields that only identify a request on the wire are left out;
 # anything else Codex sends is still shown, word for word, after these.
+# 每一类请求给人看什么。只用来在传输层标识请求的字段不显示；Codex 发来的其他内容，仍然原样接在后面显
+# 示。
 _WIRE_FIELDS = frozenset(
     {
         "approvalId",
@@ -71,6 +77,10 @@ def approval_text(method: str, params: dict[str, Any]) -> str:
 
     A command is always shown whole, never shortened. A request this function does not
     recognise is shown exactly as Codex sent it.
+
+    用大白话说清楚，要人批准的是什么。
+
+    命令永远完整显示，不缩短。这个函数不认识的请求，按 Codex 发来的样子原样显示。
     """
     raw = f"Codex 请求批准（{method}）：\n{json.dumps(params, ensure_ascii=False)}"
     if method == COMMAND_APPROVAL:
@@ -102,7 +112,10 @@ class BeforeTurnCancelled(Exception):
 
 
 class CodexRPC:
-    """Codex's JSON-RPC-style NDJSON transport intentionally omits the jsonrpc field."""
+    """Codex's JSON-RPC-style NDJSON transport intentionally omits the jsonrpc field.
+
+    Codex 的 JSON-RPC 风格 NDJSON 传输，有意不带 jsonrpc 字段。
+    """
 
     def __init__(
         self,

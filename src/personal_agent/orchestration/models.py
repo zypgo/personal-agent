@@ -1,6 +1,10 @@
 """Size-limited fields exchanged with remote agents, and their validation.
 
 An agent reporting a result is not the same as the owner accepting it.
+
+和远端 agent 交换的、有大小限制的字段，以及它们的校验。
+
+agent 汇报了结果，不等于主人接受了它。
 """
 
 from __future__ import annotations
@@ -32,19 +36,25 @@ _ENVIRONMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 
 
 class OrchestrationError(ValueError):
-    """A safe, presentable validation failure."""
+    """A safe, presentable validation failure.  一个可以安全展示的校验失败。"""
 
 
 class OrchestrationConflict(OrchestrationError):
-    """A stale lease, approval, authorization, or conflicting idempotent retry."""
+    """A stale lease, approval, authorization, or conflicting idempotent retry.
+
+    租约、审批、授权已过期，或者幂等的重试有冲突。
+    """
 
 
 class OrchestrationNotFound(OrchestrationError):
-    """The selected space has no visible matching record."""
+    """The selected space has no visible matching record.  选定的空间里，没有可见的匹配记录。"""
 
 
 class OrchestrationAccessDenied(OrchestrationError):
-    """The caller does not hold a current grant for this operation."""
+    """The caller does not hold a current grant for this operation.
+
+    调用方对这个操作，没有当前有效的授权。
+    """
 
 
 def canonical(value: Any) -> str:
@@ -157,7 +167,10 @@ def steps_plan(value: Any) -> list[dict[str, Any]]:
 
 
 def artifact_metadata(value: Any) -> list[dict[str, Any]]:
-    """Accept references only. The HTTP boundary verifies and stores actual file bytes."""
+    """Accept references only. The HTTP boundary verifies and stores actual file bytes.
+
+    只接受引用。真正的文件字节，由 HTTP 边界验证并存储。
+    """
     if not isinstance(value, list) or len(value) > MAX_ARTIFACTS:
         raise OrchestrationError("Invalid artifact count.")
     clean: list[dict[str, Any]] = []

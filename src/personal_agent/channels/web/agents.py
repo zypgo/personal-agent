@@ -1,4 +1,7 @@
-"""Browser orchestration and narrowly scoped agent worker endpoints."""
+"""Browser orchestration and narrowly scoped agent worker endpoints.
+
+浏览器侧的编排，以及范围收得很窄的 agent worker 端点。
+"""
 
 from __future__ import annotations
 
@@ -66,7 +69,10 @@ class AgentApi:
         return self.base.selected(request, write=write)
 
     def worker(self, request: Request) -> tuple[App, dict[str, Any]]:
-        """Authenticate before parsing JSON; worker credentials never authorize browser routes."""
+        """Authenticate before parsing JSON; worker credentials never authorize browser routes.
+
+        先认证，再解析 JSON；worker 凭据永远不能授权浏览器的路由。
+        """
         auth = request.headers.get("authorization", "")
         if not auth.startswith("Bearer ") or not 32 <= len(auth[7:]) <= 1024:
             raise HTTPException(401, "Agent authentication required.")
@@ -101,6 +107,8 @@ class AgentApi:
     def worker_transaction(self, app: App, request: Request) -> Iterator[OrchestrationStore]:
         # A token rotation on another SQLite connection cannot land between this check
         # and a claim under the new generation. No network await occurs while holding it.
+        # 另一个 SQLite 连接上的 token 轮换，不可能落在这次检查和新一代凭据下的领取之间。持有它的时
+        # 候不会有网络等待。
         with app.db.tx():
             request.state.v3_revalidate()
             yield store_for(app)
@@ -165,6 +173,8 @@ class AgentApi:
             raise HTTPException(400, "Configure both webhook URL and key environment references.")
         # A generic Muse Hook has no public installation contract. Adding arbitrary hook URLs
         # here would present an unverified integration as working; use the documented modes.
+        # 通用的 Muse Hook 没有公开的安装约定。在这里随便加 hook URL，会把一个没核实过的集成当成能用
+        # 的；请用文档写明的那些模式。
         if data.wake_mode == "verified_hook":
             raise HTTPException(
                 400, "Use manual or native_schedule until this account's Hook is verified."
@@ -240,7 +250,10 @@ class AgentApi:
 
     @staticmethod
     def shown(app: App, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Tasks as the pages show them: with where each one stands in its thread."""
+        """Tasks as the pages show them: with where each one stands in its thread.
+
+        任务按页面上显示的样子：连同每个任务在它所属线索里的位置。
+        """
         return app.threads.decorate(tasks) if app.threads is not None else tasks
 
     async def task(self, request: Request) -> Response:
@@ -249,7 +262,10 @@ class AgentApi:
         return answer({"task": self.shown(app, [result])[0]})
 
     async def thread(self, request: Request) -> Response:
-        """Put a finished task away, bring it back, or stop reminding about it for a while."""
+        """Put a finished task away, bring it back, or stop reminding about it for a while.
+
+        把一个完成的任务收起来、拿回来，或者暂时不再提醒它。
+        """
         app, session = self.selected(request, write=True)
         store = store_for(app)
         task_id = request.path_params["task_id"]

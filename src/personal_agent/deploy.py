@@ -2,6 +2,11 @@
 
 Only the minimal volume setup runs as root. The application and administrative commands then
 run as the fixed unprivileged account from the image. No user's TOML is overwritten.
+
+面向持久化 Railway 卷的单服务控制面入口。
+
+只有最小的卷准备工作以 root 运行。之后应用和管理命令，都以镜像里固定的无特权账号运行。不会覆盖任何用
+户的 TOML。
 """
 
 from __future__ import annotations
@@ -20,7 +25,10 @@ RUNTIME_GID = 10001
 
 
 def prepare_home(home: Path) -> Path:
-    """Prepare only the volume root, never recursively follow/chown user-controlled files."""
+    """Prepare only the volume root, never recursively follow/chown user-controlled files.
+
+    只准备卷的根目录，绝不递归地跟随或 chown 由用户控制的文件。
+    """
     if not home.is_absolute() or home == Path("/") or home != home.resolve():
         raise ValueError("PA_HOME must be an absolute directory without symlinks")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -39,7 +47,10 @@ def prepare_home(home: Path) -> Path:
 
 
 def validate_control_config(config: Config) -> None:
-    """Fail before importing plugins or opening channels if deployment is unsafe."""
+    """Fail before importing plugins or opening channels if deployment is unsafe.
+
+    如果部署不安全，在导入插件或打开渠道之前就失败。
+    """
     if not config.web.enabled or not (config.web.public_url or "").startswith("https://"):
         raise ValueError("Set PA_WEB_PUBLIC_URL to the service's HTTPS origin")
     if config.tools.shell:
@@ -66,6 +77,7 @@ def main() -> None:
 
     # Import the application only after privilege dropping. In particular, operator-configured
     # extensions are never loaded by the root initializer.
+    # 放弃特权之后才导入应用。特别是，由运维人员配置的扩展，绝不会被 root 初始化程序加载。
     from personal_agent.config import ConfigError, load_config, load_env
     from personal_agent.paths import Paths
 

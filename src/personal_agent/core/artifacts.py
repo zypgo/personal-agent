@@ -4,6 +4,12 @@ The database is the publication boundary. A private blob is fully written and fs
 its metadata and notification commit together. A crash before commit leaves only an unlisted
 blob, removed by the next sweep. The source is opened descriptor by descriptor without links;
 the sandbox cannot redirect a check-then-open into the owner's private files.
+
+不可变的工作区文件快照，和它们的发件箱投递一起，原子地登记。
+
+数据库是发布的边界。私有的 blob 先完整写好并 fsync，然后它的元数据和通知一起提交。提交之前崩溃，只会
+留下一个没登记的 blob，下一次清扫会把它删掉。源文件是逐个描述符、不经过链接地打开的；沙箱没法把“先检
+查再打开”重定向到主人的私人文件里。
 """
 
 from __future__ import annotations
@@ -34,11 +40,11 @@ _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 class ArtifactError(Exception):
-    """A file cannot safely be published or delivered."""
+    """A file cannot safely be published or delivered.  一个文件没法安全地发布或投递。"""
 
 
 class ArtifactExpired(ArtifactError):
-    """The snapshot's retention period has ended."""
+    """The snapshot's retention period has ended.  快照的保留期已经结束。"""
 
 
 @dataclass(frozen=True)
@@ -57,7 +63,10 @@ class Artifact:
     outbox_id: int | None
 
     def to_json(self) -> dict[str, Any]:
-        """Public metadata: no local path, recipient, work key or credentials."""
+        """Public metadata: no local path, recipient, work key or credentials.
+
+        公开的元数据：没有本地路径、收件人、工作键或凭据。
+        """
         return {
             "id": self.id,
             "name": self.name,
@@ -95,6 +104,10 @@ def artifact_source_parts(workspace: Path, raw: str) -> tuple[str, ...]:
 
     Policy and publication share this representation. Opening the file remains a separate,
     descriptor-based operation after authorization; normalization never follows a symlink.
+
+    规范的、相对于工作区的名字，纯字面处理：不 stat、不解析、不读文件。
+
+    策略和发布共用这种表示。打开文件仍然是授权之后另一个基于描述符的操作；规范化绝不会跟随符号链接。
     """
     if not raw or "\0" in raw or raw.startswith("~"):
         raise ArtifactError("Give a path inside the workspace.")
@@ -120,6 +133,11 @@ def validate_artifact_metadata(name: str, description: str) -> str:
 
     Only outgoing labels/captions are checked, not the file's bytes. Compare both raw and
     display-normalized metadata/secrets so invisible characters cannot hide a credential.
+
+    返回一个可以放心显示的说明文字，或者在做任何快照或投递之前，因为里面有凭据而拒绝。
+
+    只检查发出去的标签和说明文字，不检查文件的字节。原始的和经过显示规范化的元数据、秘密都要比对，这
+    样不可见字符就藏不住凭据。
     """
     _name(name)
     if len(description) > MAX_DESCRIPTION_CHARS:
@@ -134,7 +152,10 @@ def validate_artifact_metadata(name: str, description: str) -> str:
 
 
 def _open_regular(root: Path, names: tuple[str, ...]) -> tuple[int, os.stat_result]:
-    """Pin every directory, including the root; never follow a source or storage symlink."""
+    """Pin every directory, including the root; never follow a source or storage symlink.
+
+    固定住每一个目录，包括根目录；绝不跟随源文件或存储位置的符号链接。
+    """
     parent = os.open(root, _DIRECTORY)
     try:
         for name in names[:-1]:
@@ -229,6 +250,11 @@ class ArtifactStore:
 
         A corrected file in the same task must use another path. A later task has a new work key
         and may publish a new revision. Delivery remains the dispatcher's responsibility.
+
+        每个工作加源路径只发布一次；重试返回最初那个不可变的快照。
+
+        同一个任务里修正过的文件必须用另一个路径。后来的任务有新的工作键，可以发布新的修订。投递仍然
+        是分发器的责任。
         """
         if not self.config.enabled:
             raise ArtifactError("Artifact publication is disabled in configuration.")
@@ -382,6 +408,9 @@ class ArtifactStore:
         return removed
 
     def sweep(self) -> int:
-        """Reclaim expired and uncommitted blobs; retain metadata for history and deduplication."""
+        """Reclaim expired and uncommitted blobs; retain metadata for history and deduplication.
+
+        回收过期的和没提交的 blob；保留元数据，用于历史和去重。
+        """
         with self.db.tx():
             return self._sweep_locked()

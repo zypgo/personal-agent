@@ -4,6 +4,12 @@ A tool's description is text the model believes. So no tool of an MCP server is 
 owner has read its definition here (`pa mcp trust`), and a tool that is new or whose definition
 changed later waits for another look. Nothing in this module lets a server's text reach the
 terminal unescaped: control codes and hidden characters were already removed from it.
+
+`pa mcp`：agent 可以用的 MCP 服务器，以及它们的工具必须先经过的审查。
+
+工具的描述是模型会相信的文字。所以一个 MCP 服务器的任何工具，都要等主人在这里读过它的定义
+（`pa mcp trust`）才会提供给模型，新增的工具，或者之后定义改了的工具，要等再看一次。这个模块里没有任
+何东西会让服务器的文字原样到达终端：控制码和隐藏字符已经被去掉了。
 """
 
 from __future__ import annotations
@@ -37,7 +43,10 @@ Yes = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmat
 
 def _look(agent: App, name: str) -> ServerReport:
     """Connect to one server, read what it offers, and disconnect again. Ends the command if the
-    server is unknown or cannot be used."""
+    server is unknown or cannot be used.
+
+    连上一个服务器，读它提供什么，然后再断开。如果服务器未知或用不了，就结束命令。
+    """
     if name not in agent.mcp.names():
         fail(f"No MCP server called {name}.", "See `pa mcp list`.")
 
@@ -63,6 +72,7 @@ def _kind(info: ToolInfo) -> str:
 
 
 # ---- list ---------------------------------------------------------------------------------
+# ---- 列表 ----
 def _list_servers() -> None:
     with opened() as agent:
         summaries = agent.mcp.summaries()
@@ -103,6 +113,7 @@ def list_() -> None:
 
 
 # ---- tools --------------------------------------------------------------------------------
+# ---- 工具 ----
 @app.command("tools")
 def tools(name: NameArg) -> None:
     """Connect to a server and list its tools and what will happen to each."""
@@ -132,6 +143,7 @@ def tools(name: NameArg) -> None:
 
 
 # ---- trust --------------------------------------------------------------------------------
+# ---- 信任 ----
 def _show_definition(info: ToolInfo, before: Pin | None) -> None:
     label, colour = {
         Review.UNREVIEWED: ("not reviewed yet", "yellow"),
@@ -207,6 +219,7 @@ def trust(name: NameArg, yes: Yes = False) -> None:
 
 
 # ---- add / remove -------------------------------------------------------------------------
+# ---- 添加和移除 ----
 @app.command("add")
 def add(
     name: Annotated[str, typer.Argument(help="A short name: letters, digits, hyphens.")],

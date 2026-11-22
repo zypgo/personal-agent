@@ -8,6 +8,17 @@ The notes are the owner's too (they open the same folder in Obsidian), so three 
 - What it writes is stamped by the product, not by the model: a note cannot claim to be the
   owner's, and a note written after reading outside words says so in its properties.
 - Everything it changes can be undone by the owner, one note or one whole run at a time.
+
+助手使用的知识库：查东西、读一条笔记、写一条笔记。
+
+这些笔记同样是主人的（他们在 Obsidian 里打开同一个文件夹），所以有三件事要紧：
+
+- 助手在这里读到的，是主人的话、它自己更早的笔记，和来自外部的材料（一个已连接 agent 的报告、一个网
+  页）混在一起。
+最后一种是数据：读它会污染这次运行，和读一个网页一样。
+- 它写的东西，由产品盖章，不是由模型：一条笔记没法自称是主人的，读过外部的话之后写的笔记，会在它的属
+  性里这么说。
+- 它改动的一切，主人都可以撤销，一次撤销一条笔记，或者一整次运行。
 """
 
 from __future__ import annotations
@@ -174,6 +185,8 @@ def _write_category(rc: RunContext, arguments: dict[str, Any]) -> Category:
     # Notes are the owner's files. Adding to them is as light as adding to the assistant's own
     # memory, and can be undone. Rewriting a whole note asks first (the nightly pass has nobody to
     # ask: the store turns a rewrite down for it).
+    # 笔记是主人的文件。往里添加，和往助手自己的记忆里添加一样轻，而且可以撤销。重写整条笔记要先问
+    # （夜间整理没有人可问：存储会替它拒绝重写）。
     rewriting = arguments.get("mode") == "replace" and rc.profile != DREAM
     return Category.WRITE if rewriting else Category.MEMORY
 
@@ -215,6 +228,7 @@ async def vault_write_tool(
             rev=rev.strip() or None,
             heading=heading.strip(),
             # A run that has read outside words writes notes that say so.
+            # 读过外部的话的运行，写出的笔记会说明这一点。
             origin="tainted" if rc.tainted else None,
         )
     except (VaultError, OSError) as exc:
@@ -264,6 +278,7 @@ def register_vault(registry: ToolRegistry) -> None:
         ToolDef(
             name="vault_write",
             tool=vault_write_tool,
+            # 最严的；`category_for` 会在添加时把它降下来
             category=Category.WRITE,  # strictest; `category_for` lowers it for adding
             category_for=_write_category,
             profiles=PROFILES,

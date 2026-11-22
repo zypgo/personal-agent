@@ -8,6 +8,17 @@ Rules (the "outbox" primitive):
   Any other exception = unknown outcome: never resend a background message blindly
   (`maybe_sent`); one that must arrive (an alert, an answer to the owner, a request for approval)
   is retried because a duplicate beats a lost one.
+
+分发器：通过渠道适配器投递发件箱里的消息。
+
+规则（“发件箱”这个基本做法）：
+- 只有渠道确认投递之后，一条消息才算发出。
+- 只有这时，它的 `on_sent` 提交（书签、账本）才会生效，所以状态绝不会声称某件事已经送达，而实际上没
+  有。
+- `ChannelError` = 肯定没送达：带退避重试（如果是永久性的就放弃）。
+其他任何异常 = 结果未知：后台消息绝不盲目重发（`maybe_sent`）；必须送到的（警报、给主人的回答、审批
+请求），
+则会重试，因为重复一条，总好过丢一条。
 """
 
 from __future__ import annotations
@@ -52,6 +63,8 @@ class Dispatcher:
         for _ in range(limit):
             # Claim only the message about to be delivered. A crash during an earlier send
             # must not turn the untouched rest of a batch into ambiguous `maybe_sent` messages.
+            # 只领取马上要投递的那一条消息。前一次发送时发生的崩溃，不能把一批里没碰过的其余消息变成
+            # 含糊的 `maybe_sent`。
             claimed = outbox.claim_due(channels=set(self.channels), limit=1)
             if not claimed:
                 break
@@ -117,6 +130,8 @@ class Dispatcher:
             else:
                 # Delivery, transcript and desired memory contents commit as one unit. Memory
                 # files are projected after COMMIT; a crash replays those bytes idempotently.
+                # 投递、对话记录和想要的记忆内容，作为一个整体提交。记忆文件在 COMMIT 之后再投影；崩
+                # 溃后会幂等地重放那些字节。
                 with self.app.db.tx():
                     outbox.mark_sent(message.id)
                     self._record(message)
@@ -125,7 +140,10 @@ class Dispatcher:
         return report
 
     def _record(self, message: OutMessage) -> None:
-        """Add the delivered message to the owner's history. Never allowed to break delivery."""
+        """Add the delivered message to the owner's history. Never allowed to break delivery.
+
+        把已投递的消息加进主人的历史。绝不允许因此破坏投递。
+        """
         try:
             self.app.transcript.add_out(message)
         except Exception:
@@ -136,6 +154,11 @@ class Dispatcher:
 
         Quiet hours and the hourly limit protect the owner's attention from *background* work.
         Answers to something the owner just said, and urgent alerts, always go straight through.
+
+        如果这条消息必须等，什么时候才可以发出；返回 None 表示现在就发。
+
+        安静时段和每小时的限额，是为了保护主人的注意力不被*后台*工作打扰。对主人刚说的话的回答，以及
+        紧急的警报，总是直接放行。
         """
         if message.urgency == "urgent" or message.payload.get("interactive"):
             return None
@@ -157,7 +180,11 @@ class Dispatcher:
 
     def _commit(self, message: OutMessage) -> None:
         """Apply the memory commands the agent attached to this message, now that it is delivered.
-        Never raises: the message is delivered whatever becomes of its bookmarks."""
+        Never raises: the message is delivered whatever becomes of its bookmarks.
+
+        消息已经送达，把 agent 附在这条消息上的记忆命令应用上。绝不抛出异常：不管它的书签后来怎么样，
+        消息都已经送达了。
+        """
         if not message.on_sent:
             return
         actor = message.payload.get("principal_id") or message.payload.get("actor_id")
@@ -173,11 +200,14 @@ class Dispatcher:
             except AccessDenied:
                 # Delivery already happened and remains recorded as sent. A lost permission
                 # during the network await must not authorize subsequent memory mutations.
+                # 投递已经发生，仍然记录为已发送。网络等待期间丢掉的权限，不能授权之后的记忆修改。
                 log.info("on_sent commits of message %s skipped: authorization changed", message.id)
                 return
         if self._from_untrusted_run(message):
             # `send_message` refuses these now; a message queued before that, or by anything else,
             # is not allowed to write memory on behalf of a run the owner's words did not start.
+            # `send_message` 现在会拒绝这些；在那之前排队的消息，或者别的东西排的队，都不允许代表一
+            # 次不是由主人的话发起的运行去写记忆。
             log.warning("on_sent commits of message %s skipped: untrusted run", message.id)
             return
         for command in message.on_sent:
@@ -190,6 +220,7 @@ class Dispatcher:
                 log.warning("on_sent commit for message %s failed: %s", message.id, result)
 
     def _from_untrusted_run(self, message: OutMessage) -> bool:
+        # 模型 SDK；只在运行时才需要
         from personal_agent.tools.base import UNTRUSTED  # the model SDK; only needed when running
 
         run = self.app.runs.get(message.run_id) if message.run_id else None

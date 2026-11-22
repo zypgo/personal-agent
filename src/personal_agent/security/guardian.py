@@ -4,6 +4,12 @@ It is a convenience for the owner who does not want to approve every harmless co
 security boundary. It can only make a call *less* risky than asking a human: when it errors,
 answers oddly, or is unsure, the call goes to the owner. It never sees the agent's reasoning,
 only the proposed action and the owner's last request, and it is told the action text is data.
+
+`auto` 模式用的审阅者：一个第二个、更便宜的模型，评判一个被提议的操作。
+
+它是给不想批准每条无害命令的主人的一种方便，不是一道安全边界。它只会让一次调用比“问人”*更不*冒险：它
+出错、答得怪，或者拿不准时，调用就交给主人。它从不看 agent 的推理，只看被提议的操作和主人最后的要求，
+并且被告知操作文本是数据。
 """
 
 from __future__ import annotations
@@ -104,6 +110,7 @@ class LLMGuardian:
             return Review(
                 answer.verdict, answer.reason.strip(), cost, usage.input_tokens, usage.output_tokens
             )
+        # 审阅者绝不能成为一个操作得以通过的原因
         except Exception as exc:  # the reviewer must never be the reason an action goes through
             log.warning("guardian failed: %s: %s", type(exc).__name__, exc)
             return Review("escalate", "the reviewer was unavailable")

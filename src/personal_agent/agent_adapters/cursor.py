@@ -1,4 +1,7 @@
-"""Cursor ACP provider using the official agent-client-protocol Python SDK."""
+"""Cursor ACP provider using the official agent-client-protocol Python SDK.
+
+Cursor 的 ACP 提供方，用官方的 agent-client-protocol Python SDK。
+"""
 
 from __future__ import annotations
 
@@ -29,11 +32,13 @@ from personal_agent.agent_adapters.native_process import NativeProcess
 
 MAX_TEXT = 240_000
 # ACP's own code for "sign in first" (RequestError.auth_required).
+# ACP 自己表示“请先登录”的错误码（`RequestError.auth_required`）。
 AUTH_REQUIRED = -32000
 
 
 # The answers offered for one tool call. Rejecting skips that step and Cursor carries on;
 # the last one ends the turn.
+# 一次工具调用给出的选项。拒绝只是跳过这一步，Cursor 会接着做；最后一个选项会结束这一轮。
 ALLOW, REJECT, STOP = "允许", "拒绝", "拒绝并停止"
 
 _FILE_VERBS = {
@@ -44,12 +49,17 @@ _FILE_VERBS = {
 
 
 # What Cursor says when it asks about a command it has no standing permission for.
+# Cursor 想运行一条没有长期授权的命令时，说的那句话。
 NOT_ALLOWED = "Not in allowlist: "
 
 
 def command_in_title(title: str | None) -> str | None:
-    """The command in a title like "`git status`". Cursor 2026.11 sends it only that way."""
+    """The command in a title like "`git status`". Cursor 2026.11 sends it only that way.
+
+    标题里带的命令，像“`git status`”这样。Cursor 2026.11 只用这种方式发它。
+    """
     # One backtick off each end and no more: a command that itself starts or ends with one keeps it.
+    # 两头各去掉一个反引号，不多去：命令本身以反引号开头或结尾时，要保留。
     if title and title[0] == "`" and title[-1] == "`" and title[1:-1].strip():
         return title[1:-1]
     return None
@@ -62,7 +72,10 @@ def web_address(call: ToolCallUpdate, raw: dict[str, Any]) -> str | None:
 
 
 def said(call: ToolCallUpdate) -> tuple[list[str], list[dict[str, Any]]]:
-    """The sentences that came with a request, and whatever else did."""
+    """The sentences that came with a request, and whatever else did.
+
+    随请求带来的那些句子，以及其他附带的内容。
+    """
     sentences: list[str] = []
     others: list[dict[str, Any]] = []
     for item in call.content or []:
@@ -82,7 +95,10 @@ def reason_in_words(sentence: str) -> str:
 
 
 def approval_text(call: ToolCallUpdate) -> str:
-    """What Cursor wants to do, in words. Anything not recognised is shown as it arrived."""
+    """What Cursor wants to do, in words. Anything not recognised is shown as it arrived.
+
+    用话说清楚 Cursor 想做什么。不认识的，按收到的样子显示。
+    """
     raw = call.raw_input if isinstance(call.raw_input, dict) else {}
     if call.kind == "execute":
         command = raw.get("command")
@@ -94,6 +110,7 @@ def approval_text(call: ToolCallUpdate) -> str:
             if sentences:
                 lines += ["", "原因：" + "；".join(reason_in_words(s) for s in sentences)]
             # Whatever else comes with the command (a directory, a permission it wants) is shown too.
+            # 命令旁边附带的其他内容（一个目录、它想要的一项权限）也一并显示。
             extras = {key: value for key, value in raw.items() if key != "command"}
             if others:
                 extras["content"] = others
@@ -107,10 +124,12 @@ def approval_text(call: ToolCallUpdate) -> str:
     verb = _FILE_VERBS.get(call.kind or "")
     if verb is not None:
         # The changes themselves come back as a patch to review; the question is about where.
+        # 改动本身会以补丁的形式回来供你审阅；这里问的只是在哪儿改。
         detail = "\n".join(location.path for location in call.locations or []) or (call.title or "")
         if detail:
             return f"{verb}：\n{detail}"
     # Not recognised: Cursor's own one-line title first, then everything it sent, unchanged.
+    # 不认识的：先显示 Cursor 自己的一行标题，再原样显示它发来的全部内容。
     title = (call.title or "").strip()
     lead = title + "\n\n" if title else ""
     return "Cursor 请求批准：\n" + lead + call.model_dump_json(by_alias=True, exclude_none=True)
@@ -118,6 +137,8 @@ def approval_text(call: ToolCallUpdate) -> str:
 
 # How an agent says "sign in first". The list is the one acpx (the OpenClaw team's ACP client)
 # settled on, and it reads the same two things: the code, and the words or the marker in `data`.
+# agent 怎么说“请先登录”。这份清单沿用 acpx（OpenClaw 团队的 ACP 客户端）定下来的，读的也是同样两样：
+# 错误码，以及 `data` 里的字眼或标记。
 SIGN_IN_PHRASES = (
     "auth required",
     "authentication required",
@@ -130,8 +151,9 @@ SIGN_IN_PHRASES = (
 
 
 def needs_sign_in(error: BaseException) -> bool:
-    """Whether Cursor refused because nobody is signed in."""
+    """Whether Cursor refused because nobody is signed in.  Cursor 拒绝，是不是因为没有人登录。"""
     # -32000 is a general "server error" code, so the refusal has to say so as well.
+    # -32000 是个泛指的“服务器错误”码，所以拒绝的话里还得带上说明。
     if not isinstance(error, RequestError) or error.code != AUTH_REQUIRED:
         return False
     if any(phrase in str(error).lower() for phrase in SIGN_IN_PHRASES):
@@ -143,7 +165,10 @@ def needs_sign_in(error: BaseException) -> bool:
 
 
 def not_started(error: BaseException) -> str:
-    """Why Cursor never got the task. Only for errors raised before the prompt was sent."""
+    """Why Cursor never got the task. Only for errors raised before the prompt was sent.
+
+    Cursor 为什么没拿到任务。只用于发出提示词之前就出的错。
+    """
     if needs_sign_in(error):
         return (
             "Cursor 没有登录（或登录已过期），任务还没开始。"
@@ -164,6 +189,11 @@ class CursorReader(asyncio.StreamReader):
 
     The SDK still owns framing, validation, request IDs, response routing and lifecycle.
     Its extension convention uses _cursor/...; Cursor documents cursor/... on the wire.
+
+    把 Cursor 文档里没有前缀的扩展，规范成 SDK 扩展路由能识别的样子。
+
+    分帧、校验、请求 ID、响应路由和生命周期，仍由 SDK 负责。它的扩展约定用 `_cursor/...`；Cursor 在
+    线路上写的是 `cursor/...`。
     """
 
     def __init__(self, reader: asyncio.StreamReader) -> None:
@@ -208,6 +238,7 @@ class CursorClient:
         **kwargs: Any,
     ) -> RequestPermissionResponse:
         # Only one-time answers are offered: there is no "always allow" from this page.
+        # 只提供一次性的回答：这个页面里没有“始终允许”。
         offered: dict[str, PermissionOption | None] = {
             ALLOW: next((option for option in options if option.kind == "allow_once"), None),
             REJECT: next((option for option in options if option.kind == "reject_once"), None),
@@ -226,6 +257,8 @@ class CursorClient:
         # Stopped, not answered, or nothing the person could be asked. Answering "cancelled" only
         # skips this one step: the real Cursor takes it as "find another way" and asks again, a
         # little differently. So the whole turn is ended, with the cancel the owner's Stop uses.
+        # 被停止了、没有回答，或者没有什么可以问人的。回答“已取消”只会跳过这一步：真正的 Cursor 会理
+        # 解成“换个办法”，再换个问法来问一遍。所以直接结束整轮，用的是主人点“停止”时发出的那种取消。
         self.cancel.set()
         return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
@@ -302,6 +335,7 @@ class CursorProvider:
             return NativeResult("unknown", "Cursor did not provide a protocol channel.")
         client = CursorClient(request, callbacks, cancel)
         # Omitted optional Client methods are deliberately unadvertised and return method-not-found.
+        # 没声明的可选 Client 方法，有意不对外宣告，调用时返回 method-not-found。
         connection = connect_to_agent(
             cast(Client, client), process.stdin, CursorReader(process.stdout)
         )
@@ -310,6 +344,7 @@ class CursorProvider:
         session_id = ""
         result = NativeResult("unknown", "Cursor turn outcome is unconfirmed; do not restart it.")
         # Set when something went wrong before the task was sent: nothing ran, so it can be retried.
+        # 任务发出之前就出了问题时设置：什么都没跑过，所以可以重试。
         refused: str | None = None
         try:
             initialized = await asyncio.wait_for(
@@ -323,6 +358,7 @@ class CursorProvider:
             if initialized.protocol_version != PROTOCOL_VERSION:
                 raise BridgeError("Cursor negotiated an unsupported protocol version.")
             # Existing CLI auth must be configured by the owner. Do not initiate login here.
+            # 已有的 CLI 登录，要由主人自己配置好。这里不要去发起登录。
             session = await asyncio.wait_for(
                 connection.new_session(cwd=str(request.cwd), mcp_servers=[]), timeout=30
             )

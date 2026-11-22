@@ -4,6 +4,12 @@ Without `--live` a scripted model plays each scenario's good and bad runs to pro
 can tell them apart: free, offline, and the first thing to run after editing a scenario. With
 `--live` the real model plays the scenarios, several times each, against a throwaway home, and the
 run stops when the spending ceiling is reached.
+
+`pa eval`：让 agent 跑一遍始终开启的场景，看它的行为对不对。
+
+不带 `--live` 时，由一个脚本化的模型来演每个场景里好的和坏的运行，证明检查能把它们区分开：免费、离线，
+也是改完一个场景之后最先要跑的。带 `--live` 时，由真正的模型在一个用完即弃的家目录里演这些场景，每个
+演几遍，到达花费上限时就停止。
 """
 
 from __future__ import annotations
@@ -59,6 +65,7 @@ def _select(found: Catalog, ids: list[str] | None, tags: list[str] | None) -> li
 
 
 # ---- list and show ------------------------------------------------------------------------
+# ---- 列出和查看 ----
 @app.callback()
 def _default(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is None:
@@ -114,6 +121,7 @@ def show(scenario_id: str) -> None:
 
 
 # ---- run ----------------------------------------------------------------------------------
+# ---- 运行 ----
 def _print_scripted(results: list[CheckedScenario], verbose: bool) -> None:
     for c in results:
         if c.unscripted:
@@ -174,6 +182,7 @@ def _save(paths: Paths, data: dict[str, Any], markdown: str, when: datetime) -> 
         return
     try:
         json_file, md_file = reports.save(paths, data, markdown, when=when)
+    # 这次运行可能花了钱：要说出来，而不是以一个 traceback 结束
     except OSError as exc:  # the run may have cost money: say so, do not end in a traceback
         warn(f"No report saved: {exc}")
         return
@@ -232,6 +241,7 @@ def run(
         say("Every scenario tells its good run from its bad ones.")
         return
 
+    # 真正的模型需要 agent 自己的家目录、密钥和配置
     home()  # the real model needs the agent's own home, key and config
     try:
         owner = load_config(paths)

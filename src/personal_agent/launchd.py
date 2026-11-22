@@ -8,6 +8,16 @@ daemon reads `PA_HOME/.env` itself, so the keys stay in one private file).
 
 Every call to `launchctl` goes through a function that is handed in, so the logic is tested
 without touching the machine's real launchd.
+
+让 agent 在 Mac 上持续在后台运行：一个 launchd 的 LaunchAgent。
+
+一个始终在线的 agent，必须比启动它的终端活得更久，在登录后回来，在它自己崩溃之后也回来。在 macOS 上，
+LaunchAgent 就是做这个的：用户登录时，launchd 启动 `pa serve`，每当它带着错误退出时，再启动一次。这
+个模块只写入并管理这一个任务，别的什么都不做：不用 root，没有任何系统级的东西，任务定义里也没有秘密
+（守护进程自己读取 `PA_HOME/.env`，所以密钥只放在一个私有文件里）。
+
+每一次对 `launchctl` 的调用，都经过一个传进来的函数，所以逻辑可以在不碰这台机器真实 launchd 的情况下
+测试。
 """
 
 from __future__ import annotations
@@ -64,17 +74,26 @@ seconds plus the 15 that `ExitTimeOut` adds)."""
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _PASSWORD_IN_ADDRESS = re.compile(r"://[^/\s@]*:[^/\s@]+@")
 _SECRET_NAME = re.compile(r"(?i)(KEY|TOKEN|SECRET|PASS|CRED|AUTH|COOKIE|SESSION)")
+# `launchctl` 说 "No such process" / "Could not find service"
 _NOT_LOADED = (3, 113)  # `launchctl` says "No such process" / "Could not find service"
 
 
 class ServiceError(Exception):
-    """Something the owner can fix; the message says what."""
+    """Something the owner can fix; the message says what.
+
+    主人自己能修好的问题；消息里说明是什么。
+    """
 
 
 # ---- the job's definition -----------------------------------------------------------------------
+# ---- 任务的定义 ----
 def label_for(paths: Paths) -> str:
     """One job per home. The default home gets the plain label; any other `PA_HOME` gets its own,
-    so trying one out can never replace the job that runs the real agent."""
+    so trying one out can never replace the job that runs the real agent.
+
+    每个家目录一个任务。默认的家目录用朴素的标签；其他任何 `PA_HOME` 有它自己的，所以试用一个，永远
+    不会替换掉运行真实 agent 的那个任务。
+    """
     default = Path(DEFAULT_HOME).expanduser().resolve()
     if paths.home == default:
         return LABEL
@@ -89,7 +108,11 @@ def pass_env(names: Sequence[str], environ: Mapping[str, str], env_file: Path) -
     """Copy the named variables of this terminal into the job (a proxy, say: a job does not
     inherit the shell's environment). Secrets are refused, by name and by what the value looks
     like: they belong in `.env`, which the daemon reads by itself, and a job's definition is a
-    file that gets copied and shown."""
+    file that gets copied and shown.
+
+    把这个终端里指定的变量复制进任务（比如代理：任务不会继承 shell 的环境）。秘密会被拒绝，按名字拒
+    绝，也按值的样子拒绝：它们属于 `.env`，由守护进程自己读取，而任务的定义是会被复制和展示的文件。
+    """
     chosen: dict[str, str] = {}
     for raw in names:
         name = raw.strip()
@@ -119,7 +142,14 @@ def protected_folder(path: str | os.PathLike[str], home: Path | None = None) -> 
     A program started by launchd is not allowed to read there unless the user has said so for that
     very program, and nothing asks them: it just fails with "Operation not permitted". The path is
     taken as written, not resolved: a virtualenv in the Desktop folder is in the Desktop folder
-    whatever its `python` link points to."""
+    whatever its `python` link points to.
+
+    `path` 所在的受保护文件夹（桌面、文档……），没有就返回 None。
+
+    launchd 启动的程序，除非用户专门对那个程序说过可以，否则不允许读那里，而且没有人会问用户：它只会
+    失败，报 "Operation not permitted"。路径按写下来的样子取，不做解析：桌面文件夹里的虚拟环境，不管
+    它的 `python` 链接指向哪里，都在桌面文件夹里。
+    """
     base = home or Path.home()
     try:
         relative = Path(os.path.abspath(Path(path).expanduser())).relative_to(base)
@@ -142,10 +172,15 @@ def build_plist(
 ) -> dict[str, object]:
     """The job. It starts at login, and again when it exits with an error (a crash, a lock held by
     somebody else) but not when it was asked to stop; launchd gives running work as long to finish
-    as the daemon itself does."""
+    as the daemon itself does.
+
+    这个任务。它在登录时启动，带着错误退出时（崩溃、锁被别人占着）再次启动，但被要求停止时不会；
+    launchd 给正在运行的工作留出的收尾时间，和守护进程自己要的一样长。
+    """
     program = [python, "-m", "personal_agent", "serve"]
     if keep_awake:
         # `-s`: no sleep while the Mac is on mains power (the display may still go dark).
+        # `-s`：Mac 接着电源时不睡眠（屏幕仍可能变暗）。
         program = ["/usr/bin/caffeinate", "-s", *program]
     search = [str(Path(python).parent), *SAFE_PATH]
     environment = {
@@ -174,7 +209,10 @@ def render(plist: Mapping[str, object]) -> bytes:
 
 
 def masked(plist: Mapping[str, object], hide: Sequence[str]) -> dict[str, object]:
-    """The job as it may be shown on a screen: the copied variables only by name."""
+    """The job as it may be shown on a screen: the copied variables only by name.
+
+    可以显示在屏幕上的任务：复制进来的变量只显示名字。
+    """
     shown = dict(plist)
     environment = dict(shown.get("EnvironmentVariables") or {})  # type: ignore[call-overload]
     for name in hide:
@@ -185,6 +223,7 @@ def masked(plist: Mapping[str, object], hide: Sequence[str]) -> dict[str, object
 
 
 # ---- talking to launchd -------------------------------------------------------------------------
+# ---- 和 launchd 通信 ----
 @dataclass(frozen=True)
 class Done:
     code: int
@@ -208,7 +247,10 @@ def system_launchctl(*args: str) -> Done:
 
 def lint(file: Path) -> str | None:
     """`plutil -lint`, the tool launchd's own parser agrees with. None when the file is fine (or
-    the tool is not there)."""
+    the tool is not there).
+
+    `plutil -lint`，launchd 自己的解析器认同的那个工具。文件没问题（或者没有这个工具）时返回 None。
+    """
     tool = Path("/usr/bin/plutil")
     if not tool.exists():
         return None
@@ -225,7 +267,10 @@ def lint(file: Path) -> str | None:
 
 def can_import(python: str) -> str | None:
     """None if `python` can import this package, otherwise why not (a job that cannot even start
-    must not be installed)."""
+    must not be installed).
+
+    如果 `python` 能导入这个包就返回 None，否则返回原因（一个连启动都启动不了的任务，不能装上去）。
+    """
     try:
         result = subprocess.run(
             [python, "-c", "import personal_agent"],
@@ -263,7 +308,10 @@ class LaunchStatus:
 
 def parse_print(text: str) -> dict[str, str]:
     """The few facts worth showing from `launchctl print`. Its layout is not a promise, so a field
-    that is not there is simply left out."""
+    that is not there is simply left out.
+
+    `launchctl print` 里值得显示的几项事实。它的布局不是一个承诺，所以不在那里的字段，直接略去。
+    """
     found: dict[str, str] = {}
     for key, pattern in _FIELDS.items():
         match = pattern.search(text)
@@ -301,7 +349,10 @@ class Removed:
 
 
 class ServiceManager:
-    """Install, remove and look at the one LaunchAgent that runs `pa serve` for a home."""
+    """Install, remove and look at the one LaunchAgent that runs `pa serve` for a home.
+
+    安装、移除并查看为一个家目录运行 `pa serve` 的那一个 LaunchAgent。
+    """
 
     def __init__(
         self,
@@ -328,6 +379,7 @@ class ServiceManager:
         self.label = label_for(paths)
 
     # ---- where things are -------------------------------------------------------------------
+    # ---- 东西在哪里 ----
     @property
     def domain(self) -> str:
         return f"gui/{self.uid}"
@@ -356,10 +408,14 @@ class ServiceManager:
             )
 
     # ---- installing ---------------------------------------------------------------------------
+    # ---- 安装 ----
     def plan(
         self, *, grace_s: float, env: Mapping[str, str] | None = None, keep_awake: bool = False
     ) -> Installed:
-        """What `install` would write, with every problem found so far. Writes nothing."""
+        """What `install` would write, with every problem found so far. Writes nothing.
+
+        `install` 会写什么，连同到目前为止发现的所有问题。什么都不写。
+        """
         self._require_mac()
         python = os.path.abspath(self.python)
         if not (Path(python).is_file() and os.access(python, os.X_OK)):
@@ -410,6 +466,7 @@ class ServiceManager:
                 "the environment where the agent is installed, or point --python at it."
             )
         self.paths.logs_dir.mkdir(parents=True, exist_ok=True)
+        # 以私有方式创建；launchd 会在已有内容后面追加
         for log in (self.out_log, self.err_log):  # created private; launchd appends to what exists
             _touch_private(log)
         self._write(result.text.encode())
@@ -420,7 +477,10 @@ class ServiceManager:
         return result
 
     def _write(self, data: bytes) -> None:
-        """Atomically, privately, and only a file that a property-list parser accepts."""
+        """Atomically, privately, and only a file that a property-list parser accepts.
+
+        原子地、私有地写，并且只写属性列表解析器接受的文件。
+        """
         self.agents.mkdir(parents=True, exist_ok=True)
         temporary = self.agents / f".{self.label}.plist.tmp"
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -435,8 +495,10 @@ class ServiceManager:
             temporary.unlink(missing_ok=True)
 
     def _start(self) -> None:
+        # 万一它曾被禁用过；否则无害
         self.launchctl("enable", self.target)  # in case it was once disabled; harmless otherwise
         if self.is_loaded():
+            # 改过的任务文件，要重新加载才算数
             self.launchctl("bootout", self.target)  # a changed job file only counts once reloaded
             if not self._wait_until_gone():
                 raise ServiceError(
@@ -449,18 +511,22 @@ class ServiceManager:
             if failure.code == 0:
                 return
             if attempt < 5:
-                self.sleep(1.0)  # the old copy may still be going away
+                self.sleep(1.0)  # the old copy may still be going away / 旧的副本可能还没退干净
         raise ServiceError(
             "launchd refused the job: "
             + ((failure.err or failure.out).strip() or f"exit status {failure.code}")
         )
 
     # ---- removing, restarting, looking ----------------------------------------------------------
+    # ---- 移除、重启、查看 ----
     def is_loaded(self) -> bool:
         return self.launchctl("print", self.target).code == 0
 
     def installed_exit_timeout(self) -> float | None:
-        """How long launchd lets the job finish after asking it to stop, as the job file says."""
+        """How long launchd lets the job finish after asking it to stop, as the job file says.
+
+        launchd 在要求任务停止之后，让它收尾多久，以任务文件里写的为准。
+        """
         try:
             data = plistlib.loads(self.plist_file.read_bytes())
         except (OSError, plistlib.InvalidFileException, ValueError):
@@ -473,7 +539,11 @@ class ServiceManager:
     def _wait_until_gone(self) -> bool:
         """`bootout` comes back once the job has been told to stop, not once it has: a daemon that
         is finishing its work stays loaded for up to its exit timeout, and only then can the job be
-        loaded again (or be said to be gone)."""
+        loaded again (or be said to be gone).
+
+        `bootout` 在任务被告知要停止之后就返回了，不是在它真的停了之后：一个正在收尾的守护进程，最多
+        会在退出超时那么久里保持加载，只有那之后，任务才能再次加载（或者被说成已经没了）。
+        """
         budget = (self.installed_exit_timeout() or STOP_WAIT_S) + 5.0
         for _ in range(math.ceil(budget / POLL_S)):
             if not self.is_loaded():
@@ -499,7 +569,11 @@ class ServiceManager:
 
     def restart(self, *, wait_s: float | None = None) -> Restarted:
         """Stop the job (letting running work finish) and start it again, then say how it went.
-        launchd starts a job at most once per `THROTTLE_S`, so a restart soon after a start waits."""
+        launchd starts a job at most once per `THROTTLE_S`, so a restart soon after a start waits.
+
+        停掉任务（让正在运行的工作收尾），再启动它，然后说明情况如何。launchd 对一个任务，每
+        `THROTTLE_S` 最多启动一次，所以刚启动不久就重启，要等一等。
+        """
         self._require_mac()
         before = self.status()
         if not before.loaded:
@@ -537,7 +611,10 @@ class ServiceManager:
         )
 
     def installed_program(self) -> list[str] | None:
-        """The program the installed job file runs, if there is one that can be read."""
+        """The program the installed job file runs, if there is one that can be read.
+
+        已安装的任务文件运行的程序，如果有能读到的。
+        """
         try:
             data = plistlib.loads(self.plist_file.read_bytes())
         except (OSError, plistlib.InvalidFileException, ValueError):
@@ -548,7 +625,10 @@ class ServiceManager:
         return None
 
     def installed_python(self) -> str | None:
-        """The interpreter the installed job runs (the one right before `-m personal_agent`)."""
+        """The interpreter the installed job runs (the one right before `-m personal_agent`).
+
+        已安装的任务运行的解释器（`-m personal_agent` 前面的那个）。
+        """
         program = self.installed_program() or []
         for index, part in enumerate(program[:-1]):
             if index > 0 and part == "-m" and program[index + 1] == "personal_agent":
@@ -557,7 +637,10 @@ class ServiceManager:
 
 
 def _is_a_new_run(before: LaunchStatus, now: LaunchStatus) -> bool:
-    """`runs` counts every start launchd made; where it cannot be read, a different pid will do."""
+    """`runs` counts every start launchd made; where it cannot be read, a different pid will do.
+
+    `runs` 统计 launchd 做过的每一次启动；读不到它的时候，换了一个 pid 就够了。
+    """
     if before.runs is not None and now.runs is not None:
         return now.runs > before.runs
     return now.pid != before.pid
@@ -579,7 +662,10 @@ def _touch_private(path: Path) -> None:
 
 
 def tail(path: Path, lines: int) -> list[str]:
-    """The last `lines` lines of a file that may be large, read from its end."""
+    """The last `lines` lines of a file that may be large, read from its end.
+
+    一个可能很大的文件的最后 `lines` 行，从末尾开始读。
+    """
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)

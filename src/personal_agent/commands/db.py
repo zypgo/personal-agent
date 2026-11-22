@@ -1,4 +1,7 @@
-"""`pa db`: how big the database is, what is removed from it and when, and looking after the file."""
+"""`pa db`: how big the database is, what is removed from it and when, and looking after the file.
+
+`pa db`：数据库有多大，从里面清掉什么、什么时候清，以及照看这个文件。
+"""
 
 from __future__ import annotations
 
@@ -183,6 +186,7 @@ def backup(
                 found = problems(copy)
             finally:
                 copy.close()
+        # 做到一半失败的副本，已经被删掉了
         except (OSError, sqlite3.Error) as exc:  # a copy that failed half way is already removed
             fail(f"The backup failed: {exc}.")
         if found:

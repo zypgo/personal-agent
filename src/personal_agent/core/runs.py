@@ -2,6 +2,11 @@
 
 Usage is added after *each model call* (not at the end of the run), so cost is accounted for even
 when a run crashes half-way, and budget guards see spend as it happens.
+
+运行记录：每次唤醒一行，带着它的触发原因、结果和花费。
+
+用量在*每次模型调用之后*就加上（而不是在运行结束时），所以运行做到一半崩溃，花费也记得到，预算防护也
+能在花钱的当下就看到。
 """
 
 from __future__ import annotations
@@ -221,6 +226,12 @@ class RunStore:
         reached its end by then, running it again would answer the owner twice, or close the
         request that is still waiting for their approval. `since` (when the oldest event arrived)
         bounds the search to runs that can have seen them.
+
+        这些事件里，哪些已经被更早的一次运行处理过。
+
+        一批事件被再次领取，是因为它的 worker 在说完成之前就死了。如果那次运行当时已经走到了尽头，再
+        运行一次，就会回答主人两遍，或者关掉一个还在等他批准的请求。`since`（最早一个事件到达的时间）
+        把搜索范围限定在可能已经见过它们的运行里。
         """
         wanted = set(event_ids)
         marks = ",".join("?" * len(SETTLED))
@@ -235,7 +246,10 @@ class RunStore:
         return done
 
     def recover_orphans(self) -> int:
-        """Runs left `running` by a process that died are marked failed (called at startup)."""
+        """Runs left `running` by a process that died are marked failed (called at startup).
+
+        被一个已经死掉的进程留在 `running` 状态的运行，会被标成失败（启动时调用）。
+        """
         with self.db.tx():
             cur = self.db.execute(
                 """UPDATE runs SET status = 'failed', finished_at = ?, error = 'process stopped during the run'

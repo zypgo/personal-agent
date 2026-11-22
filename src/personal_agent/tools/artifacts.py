@@ -1,4 +1,7 @@
-"""Publish a generated workspace file through the existing, durable delivery boundary."""
+"""Publish a generated workspace file through the existing, durable delivery boundary.
+
+通过现有的、持久的交付边界，发布一个生成出来的工作区文件。
+"""
 
 from __future__ import annotations
 
@@ -83,7 +86,10 @@ def _path_views(rc: RunContext, args: dict[str, Any]) -> tuple[str, str]:
 
 
 def _publication_floor(rc: RunContext, args: dict[str, Any]) -> str | None:
-    """Check syntax and outgoing metadata without opening or inspecting any source file."""
+    """Check syntax and outgoing metadata without opening or inspecting any source file.
+
+    检查语法和对外的元数据，不打开也不检查任何源文件。
+    """
     try:
         canonical = _canonical_path(rc, args)
         name = args.get("name")

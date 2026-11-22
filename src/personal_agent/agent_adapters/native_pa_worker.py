@@ -1,4 +1,7 @@
-"""Private JSONL subprocess using the real Engine, Harness and ToolGuard."""
+"""Private JSONL subprocess using the real Engine, Harness and ToolGuard.
+
+一个私有的 JSONL 子进程，用的是真正的 Engine、Harness 和 ToolGuard。
+"""
 
 from __future__ import annotations
 
@@ -47,6 +50,8 @@ class NativePaths(Paths):
             raise BridgeError("The approved workspace changed.")
         # The user's repository is an explicitly granted input, not our state directory.
         # Never chmod it as Paths.ensure normally does for a newly created scratch folder.
+        # 用户的仓库是明确授予的输入，不是我们的状态目录。不要像 Paths.ensure 对新建的临时目录那样，
+        # 去改它的权限。
         Paths(self.home).ensure()
 
 
@@ -86,6 +91,8 @@ def build_native_app(
     )
     # A single delegated task cannot create autonomous future work or an unrelated
     # notification. Its report and approval questions travel through the host protocol.
+    # 单个被委派的任务，不能创造自主的后续工作，也不能发无关的通知。它的报告和审批提问，走 host 协议
+    # 传回。
     app.tools.unregister("schedule")
     app.tools.unregister("send_message")
     return app
@@ -101,6 +108,8 @@ async def run_native(app: App, request: NativeRequest, callbacks: NativeCallback
     try:
         # This is a user-role task, never a system/developer instruction. The host keeps
         # dependency reports explicitly labelled as data, and tool policy remains active.
+        # 这是用户角色的任务，绝不是 system/developer 指令。host 会把依赖报告明确标成数据，工具策略
+        # 也仍然有效。
         app.inbox.add(
             NewEvent(
                 source="cli",
@@ -232,6 +241,7 @@ async def main() -> None:
         result = NativeResult("cancelled", "Qixu stopped after cancellation.")
     except Exception:
         # Exceptions can contain paths, endpoint URLs or credential-bearing provider data.
+        # 异常里可能带着路径、端点 URL，或带凭据的服务商数据。
         result = NativeResult(
             "failed", "The isolated Qixu runtime could not complete this request."
         )

@@ -15,6 +15,22 @@ moment after it was checked (DNS rebinding). So the check happens where it canno
 
 Designs borrowed from hermes-agent's `url_safety.py` (connect-time validation and pinning, in the
 `references/` clone); written from scratch against httpcore's public backend interface.
+
+不能被指向你自己的电脑或网络的出站 HTTP。
+
+一个会去访问别人交给它的地址（你、网页、提示词注入给的）的 agent，可能被弄去敲它永远不该碰的门：
+`http://localhost:11434`、你的路由器、会发放凭据的云元数据服务。只检查 URL 文本是不够的，因为一个看
+起来无害的名字，可以解析到私有地址，而且在检查之后的一瞬间，可能解析到另一个地址（DNS 重绑定）。所以
+检查发生在绕不过去的地方：
+
+- httpx 下面的一个网络后端自己解析名字，判断拿到的*每一个*地址，并连接到其中一个通过审查的地址（TLS
+  和 `Host` 仍然用原来的名字）；
+- 每次重定向都是一个新的请求，要经过同一道关；
+- 包在 IPv4 地址外面的任何形式（`::ffff:127.0.0.1`、NAT64、6to4），都按那个 IPv4 地址来判断；
+- 链路本地地址和云元数据地址会被拒绝，即使你允许了你的私有网络。
+
+设计借鉴自 hermes-agent 的 `url_safety.py`（连接时校验和固定地址，在 `references/` 的克隆里）；针对
+httpcore 公开的后端接口从头写成。
 """
 
 from __future__ import annotations
@@ -48,21 +64,25 @@ credentials too, and so is any name nobody has thought of yet."""
 
 
 class Blocked(Exception):
-    """The request was refused by network policy. The message says why, for the model."""
+    """The request was refused by network policy. The message says why, for the model.
+
+    这个请求被网络策略拒绝了。消息里说明原因，是写给模型看的。
+    """
 
 
 # ---- what is never reachable ------------------------------------------------------------------------
+# ---- 永远不可达的地址 ----
 _NEVER_NETWORKS = tuple(
     ipaddress.ip_network(n)
     for n in (
-        "0.0.0.0/8",  # "this network", includes 0.0.0.0
-        "169.254.0.0/16",  # link-local: cloud metadata lives here
-        "224.0.0.0/4",  # multicast
-        "240.0.0.0/4",  # reserved, includes the broadcast address
+        "0.0.0.0/8",  # "this network", includes 0.0.0.0 / “这个网络”，包括 0.0.0.0
+        "169.254.0.0/16",  # link-local: cloud metadata lives here / 链路本地：云元数据就在这里
+        "224.0.0.0/4",  # multicast / 组播
+        "240.0.0.0/4",  # reserved, includes the broadcast address / 保留地址，包括广播地址
         "::/128",
-        "fe80::/10",  # IPv6 link-local
-        "ff00::/8",  # IPv6 multicast
-        "fd00:ec2::/32",  # AWS metadata over IPv6
+        "fe80::/10",  # IPv6 link-local / IPv6 链路本地
+        "ff00::/8",  # IPv6 multicast / IPv6 组播
+        "fd00:ec2::/32",  # AWS metadata over IPv6 / IPv6 上的 AWS 元数据
     )
 )
 FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
@@ -70,20 +90,26 @@ FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 with addresses from here in "fake-IP" mode and sort out the real destination themselves."""
 _METADATA_HOSTS = frozenset({"metadata.google.internal", "metadata.goog", "metadata"})
 _WRAPPERS = (
+    # IPv4 映射（::ffff:a.b.c.d）
     ipaddress.ip_network("::ffff:0:0/96"),  # IPv4-mapped (::ffff:a.b.c.d)
+    # IPv4 转换（::ffff:0:a.b.c.d）
     ipaddress.ip_network("::ffff:0:0:0/96"),  # IPv4-translated (::ffff:0:a.b.c.d)
     ipaddress.ip_network("64:ff9b::/96"),  # NAT64
 )
 
 
 def _embedded_v4(ip: IPAddress) -> ipaddress.IPv4Address | None:
-    """The IPv4 address an IPv6 address stands for, if it is one of the wrapper forms."""
+    """The IPv4 address an IPv6 address stands for, if it is one of the wrapper forms.
+
+    一个 IPv6 地址所代表的 IPv4 地址，如果它是那几种包装形式之一。
+    """
     if not isinstance(ip, ipaddress.IPv6Address):
         return None
     if ip.ipv4_mapped is not None:
         return ip.ipv4_mapped
     if any(ip in net for net in _WRAPPERS):
         return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    # 6to4：IPv4 地址是第 16 到 47 位
     if ip in ipaddress.ip_network("2002::/16"):  # 6to4: the IPv4 address is bits 16-47
         return ipaddress.IPv4Address((int(ip) >> 80) & 0xFFFFFFFF)
     return None
@@ -100,6 +126,7 @@ def _never(ip: IPAddress) -> bool:
 
 def _parse_ip(text: str) -> IPAddress | None:
     try:
+        # 去掉 IPv6 的作用域 id（fe80::1%en0）
         return ipaddress.ip_address(text.split("%", 1)[0])  # drop an IPv6 scope id (fe80::1%en0)
     except ValueError:
         return None
@@ -107,7 +134,10 @@ def _parse_ip(text: str) -> IPAddress | None:
 
 @dataclass(frozen=True)
 class NetPolicy:
-    """Which private addresses the owner has allowed (everything else private is refused)."""
+    """Which private addresses the owner has allowed (everything else private is refused).
+
+    主人允许了哪些私有地址（其余的私有地址一律拒绝）。
+    """
 
     allow_hosts: frozenset[str] = frozenset()
     allow_nets: tuple[Network, ...] = ()
@@ -127,7 +157,10 @@ class NetPolicy:
         return cls(frozenset(hosts), tuple(nets))
 
     def is_listed(self, host: str) -> bool:
-        """Is this host (a name or an IP literal) one the owner put under allow_private?"""
+        """Is this host (a name or an IP literal) one the owner put under allow_private?
+
+        这个主机（一个名字或 IP 字面量）是不是主人放进 allow_private 的？
+        """
         name = host.lower().rstrip(".").strip("[]")
         if name in self.allow_hosts:
             return True
@@ -138,7 +171,10 @@ class NetPolicy:
         return host in self.allow_hosts or any(ip in net for net in self.allow_nets)
 
     def check(self, host: str, ip: IPAddress) -> str | None:
-        """Why this address may not be connected to for `host`, or None."""
+        """Why this address may not be connected to for `host`, or None.
+
+        为什么不能连接到 `host` 的这个地址；可以连就返回 None。
+        """
         for view in _views(ip):
             if _never(view):
                 return (
@@ -163,7 +199,11 @@ class NetPolicy:
 
 def resolve_checked(host: str, port: int, policy: NetPolicy) -> list[str]:
     """Resolve `host` and return the addresses it may be reached at; Blocked if any answer is not
-    allowed (a name that points partly at a private address is not trusted at all)."""
+    allowed (a name that points partly at a private address is not trusted at all).
+
+    解析 `host`，返回可以连接的地址；只要有一个答案不被允许，就抛出 Blocked（一个部分指向私有地址的
+    名字，完全不可信）。
+    """
     name = host.lower().rstrip(".")
     if not name:
         raise Blocked("the URL has no host")
@@ -187,11 +227,14 @@ def resolve_checked(host: str, port: int, policy: NetPolicy) -> list[str]:
         raise Blocked(f"{host} did not resolve to any address")
     # IPv4 first: a broken IPv6 route makes a connection attempt hang for the whole timeout, while
     # an IPv4-only failure is fast. IPv6-only hosts are still reached (they are tried last).
+    # IPv4 优先：一条坏掉的 IPv6 路由，会让一次连接尝试一直挂到超时，而仅 IPv4 的失败很快。只有 IPv6
+    # 的主机仍然能连上（它们最后才试）。
     safe.sort(key=lambda address: ":" in address)
     return safe[:MAX_ADDRESSES]
 
 
 # ---- the gate: a network backend that only dials vetted addresses -------------------------------------
+# ---- 关卡：一个只拨打经过审查的地址的网络后端 ----
 class GuardedBackend(httpcore.AsyncNetworkBackend):
     def __init__(self, policy: NetPolicy) -> None:
         self._policy = policy
@@ -238,7 +281,10 @@ def _ssl_context() -> ssl.SSLContext:
 
 
 class GuardedTransport(httpx.AsyncHTTPTransport):
-    """httpx's transport with its connection pool rebuilt on the guarded backend."""
+    """httpx's transport with its connection pool rebuilt on the guarded backend.
+
+    httpx 的传输层，连接池重建在带防护的后端上。
+    """
 
     def __init__(self, policy: NetPolicy) -> None:
         super().__init__(verify=_ssl_context(), trust_env=False, http2=False)
@@ -254,9 +300,14 @@ class GuardedTransport(httpx.AsyncHTTPTransport):
 
 
 # ---- URLs ---------------------------------------------------------------------------------------------------
+# ---- URL 的处理 ----
 def check_url(raw: str) -> httpx.URL:
     """A normalized http(s) URL, or Blocked. Refuses forms that different parsers read differently
-    (backslashes, userinfo, percent-encoded or control characters in the authority)."""
+    (backslashes, userinfo, percent-encoded or control characters in the authority).
+
+    一个规范化的 http(s) URL，或者 Blocked。拒绝不同解析器会读出不同含义的形式（反斜杠、用户信息、
+    authority 里的百分号编码或控制字符）。
+    """
     text = (raw or "").strip()
     if not text:
         raise Blocked("the URL is empty")
@@ -334,7 +385,11 @@ async def fetch(
 ) -> Fetched:
     """One request plus its redirects, all through the gate. Raises Blocked, or httpx errors for
     network failures. The body is read only up to `max_bytes`, and the whole thing must be over
-    within `cfg.deadline_s`."""
+    within `cfg.deadline_s`.
+
+    一个请求加上它的各次重定向，全都经过这道关。抛出 Blocked，网络故障则抛出 httpx 的错误。请求体最
+    多只读到 `max_bytes`，整个过程必须在 `cfg.deadline_s` 之内结束。
+    """
     try:
         async with asyncio.timeout(cfg.deadline_s) as scope:
             return await _follow(
@@ -357,7 +412,10 @@ async def fetch(
 
 @dataclass(frozen=True)
 class _Request:
-    """One request of a fetch. A redirect replaces it with the one the redirect asks for."""
+    """One request of a fetch. A redirect replaces it with the one the redirect asks for.
+
+    一次抓取里的一个请求。重定向会用重定向要求的那个请求来替换它。
+    """
 
     url: httpx.URL
     verb: str
@@ -366,7 +424,10 @@ class _Request:
 
     def after(self, status: int, location: str) -> _Request:
         """The request that follows a redirect, or Blocked when making it would send something
-        where it was not meant to go."""
+        where it was not meant to go.
+
+        重定向之后的那个请求；如果发出它会把东西送到不该去的地方，则抛出 Blocked。
+        """
         target = check_url(str(self.url.join(location)))
         verb, content, headers = self.verb, self.content, self.headers
         if origin_of(target) != origin_of(self.url):
@@ -377,8 +438,11 @@ class _Request:
                 )
             # What was written for one site is not for wherever it sends us: a header may be a
             # credential whatever it is called.
+            # 为一个网站写的东西，不是给它把我们送去的任何地方的：一个头可能就是凭据，不管它叫什么名
+            # 字。
             headers = {k: v for k, v in headers.items() if k.lower() in KEPT_ACROSS_SITES}
         if status in (301, 302, 303) and verb not in ("GET", "HEAD"):
+            # 浏览器就是这么做的；请求体不会重发
             verb, content = "GET", None  # what browsers do; the body is not re-sent
             headers = {
                 k: v
@@ -392,12 +456,18 @@ def _headers_of(cfg: NetConfig, written: dict[str, str]) -> httpx.Headers:
     """The headers a request is sent with: what every request says about itself, each replaced by
     the one the caller wrote under the same name. Names are the same in any capitalization, and a
     server joins two lines of one header into one list: `Accept: application/json` after our own
-    `accept: text/html,...` would ask for both."""
+    `accept: text/html,...` would ask for both.
+
+    一个请求发出时带的头：每个请求关于它自己的说明，每一项都被调用方写下的同名的那一项所替换。名字在
+    任何大小写下都一样，而服务器会把同一个头的两行合并成一个列表：我们自己的 `accept: text/html,...`
+    后面再来一个 `Accept: application/json`，就会两个都要。
+    """
     headers = httpx.Headers(
         {
             "user-agent": cfg.user_agent,
             "accept": "text/html,application/xhtml+xml,application/json;q=0.9,text/plain;q=0.8,*/*;q=0.5",
             # A compressed body is refused before reading it, even if the server ignores this.
+            # 带压缩的响应体，在读取之前就被拒绝，即使服务器忽略了这一点。
             "accept-encoding": "identity",
         }
     )
@@ -412,6 +482,12 @@ async def _read_capped(response: httpx.Response, limit: int) -> tuple[bytes, boo
     allocate an enormous decoded chunk. Servers which ignore our identity request are refused
     before consuming their stream. A future compressed-body implementation must bound decoding,
     not merely the bytes it keeps afterwards.
+
+    读取一个有界的、未压缩的响应体，绝不调用任何自动解压器。
+
+    在 `aiter_bytes()` 之后再检查返回的大小就太晚了：一个很小的 gzip 块，就能分配出一个巨大的解码块。
+    忽略我们“不要压缩”请求的服务器，在消费它们的流之前就被拒绝。将来如果实现压缩响应体，必须限制解码，
+    而不只是限制之后保留的字节数。
     """
     encoding = response.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("", "identity"):
@@ -462,6 +538,8 @@ async def _follow(
                 if request.verb == "HEAD" or response.status_code in (204, 304):
                     # These responses have no body; Content-Encoding describes a representation
                     # a later GET might return, and cannot allocate anything here.
+                    # 这些响应没有响应体；Content-Encoding 描述的是以后某个 GET 可能返回的表示形式，
+                    # 在这里分配不了任何东西。
                     body, truncated = b"", False
                 else:
                     body, truncated = await _read_capped(response, limit)

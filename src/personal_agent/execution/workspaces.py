@@ -1,6 +1,10 @@
 """Size-limited file snapshots that never follow links.
 
 Shared by the file tools and remote execution.
+
+有大小限制的文件快照，绝不跟随链接。
+
+由文件工具和远程执行共用。
 """
 
 from __future__ import annotations
@@ -77,7 +81,10 @@ def snapshot(root: Path, paths: list[str]) -> list[dict[str, Any]]:
 
 
 def stage_result(root: Path, job_id: str, item: dict[str, Any]) -> str:
-    """Write under a generated job directory; never overwrite the live workspace."""
+    """Write under a generated job directory; never overwrite the live workspace.
+
+    写到一个生成出来的任务目录下；绝不覆盖实时的工作区。
+    """
     name = relative_path(str(item["path"]))
     if len(job_id) != 32 or any(c not in "0123456789abcdef" for c in job_id):
         raise ExecutionError("Invalid job identity.")
@@ -126,7 +133,10 @@ def stage_result(root: Path, job_id: str, item: dict[str, Any]) -> str:
 
 
 def remove_staged_result(root: Path, job_id: str, path: str) -> None:
-    """Release a recorded staging copy after durable publication, without following links."""
+    """Release a recorded staging copy after durable publication, without following links.
+
+    持久发布之后，释放一份已记录的暂存副本，不跟随链接。
+    """
     name = relative_path(path)
     if len(job_id) != 32 or any(c not in "0123456789abcdef" for c in job_id):
         raise ExecutionError("Invalid job identity.")

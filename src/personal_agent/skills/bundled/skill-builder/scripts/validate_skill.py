@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Check a draft skill folder: python3 validate_skill.py <folder>. Standard library only."""
+"""Check a draft skill folder: python3 validate_skill.py <folder>. Standard library only.
+
+检查一个技能草稿文件夹：python3 validate_skill.py <文件夹>。只用标准库。
+"""
 
 import re
 import sys

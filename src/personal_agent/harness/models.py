@@ -2,6 +2,11 @@
 
 The harness only knows the `ModelFactory` type (model name -> SDK `Model`), so tests plug in a
 scripted model and users can point `base_url` at any OpenAI-compatible server.
+
+模型端点：用我们的配置构建 SDK 的 `Model` 对象和 `ModelSettings`。
+
+harness 只认识 `ModelFactory` 这个类型（模型名 -> SDK `Model`），所以测试可以接入一个脚本化的模型，
+用户也可以把 `base_url` 指向任何兼容 OpenAI 的服务器。
 """
 
 from __future__ import annotations
@@ -25,7 +30,10 @@ ModelFactory = Callable[[str], Model]
 def make_client(
     cfg: ModelConfig, *, endpoint: Endpoint | None = None, **options: Any
 ) -> AsyncOpenAI:
-    """An OpenAI client for the configured endpoint (`options` are passed on: timeout, retries)."""
+    """An OpenAI client for the configured endpoint (`options` are passed on: timeout, retries).
+
+    为配置好的端点创建一个 OpenAI 客户端（`options` 会传下去：超时、重试）。
+    """
     resolved = endpoint or model_endpoint(cfg)
     if resolved.missing_key:
         raise ModelUnavailable(
@@ -33,11 +41,16 @@ def make_client(
         )
     # Many local OpenAI-compatible servers ignore the key. Passing one explicitly also stops the
     # SDK from falling back to OPENAI_API_KEY when a different credential was selected.
+    # 很多本地的、兼容 OpenAI 的服务器会忽略密钥。明确传一个，还能防止 SDK 在选了另一个凭据时，退回
+    # 去用 OPENAI_API_KEY。
     return AsyncOpenAI(api_key=resolved.key or "not-needed", base_url=resolved.base_url, **options)
 
 
 class OpenAIModels:
-    """Creates models that share one lazily-created `AsyncOpenAI` client."""
+    """Creates models that share one lazily-created `AsyncOpenAI` client.
+
+    创建共用同一个延迟创建的 `AsyncOpenAI` 客户端的模型。
+    """
 
     def __init__(self, cfg: ModelConfig) -> None:
         self.cfg = cfg
@@ -48,12 +61,17 @@ class OpenAIModels:
         if self._client is None:
             # Retries are managed by the SDK runner (ModelSettings.retry); it turns off the
             # client's own retries automatically so the two layers do not multiply.
+            # 重试由 SDK 的 runner 管理（ModelSettings.retry）；它会自动关掉客户端自己的重试，这样两
+            # 层不会相乘。
             self._client = make_client(self.cfg, timeout=self.cfg.timeout_s)
         return self._client
 
     async def aclose(self) -> None:
         """Close the shared client's connections. They belong to the event loop that is ending;
-        asking for a model afterwards opens a new client."""
+        asking for a model afterwards opens a new client.
+
+        关闭共用客户端的连接。它们属于正在结束的那个事件循环；之后再要一个模型，会开一个新客户端。
+        """
         client, self._client = self._client, None
         if client is not None:
             await client.close()
@@ -66,7 +84,11 @@ class OpenAIModels:
 
 def shares_prompt_cache(model: object) -> bool:
     """Whether `model` talks to OpenAI itself, the only endpoint that is known to understand
-    `prompt_cache_key` (the Agents SDK makes the same call before adding a key of its own)."""
+    `prompt_cache_key` (the Agents SDK makes the same call before adding a key of its own).
+
+    `model` 是不是直接和 OpenAI 本身通信，那是唯一已知能理解 `prompt_cache_key` 的端点（Agents SDK
+    在加上它自己的 key 之前，也做同样的判断）。
+    """
     check = getattr(model, "_supports_default_prompt_cache_key", None)
     return bool(check()) if callable(check) else False
 
@@ -76,7 +98,14 @@ def cache_key_for(profile: str) -> str:
 
     OpenAI only reuses a cached prompt start for requests with the same `prompt_cache_key`. The
     SDK's own key is made per conversation, so a timer, a webhook and each chat would all pay in
-    full for the same instructions and tools. Runs of one profile share those, so they share a key."""
+    full for the same instructions and tools. Runs of one profile share those, so they share a key.
+
+    同一类运行共用的一个路由键。
+
+    OpenAI 只会对 `prompt_cache_key` 相同的请求，复用缓存的提示词开头。SDK 自己的 key 是按对话生成的，
+    所以一个定时器、一个 webhook 和每一场聊天，都要为同样的指令和工具全额付费。同一个 profile 的运行
+    共用这些，所以共用一个 key。
+    """
     return f"personal-agent:{profile}"
 
 
@@ -85,7 +114,12 @@ def model_settings(
 ) -> ModelSettings:
     """`hosted_search`: also return the sources of OpenAI's web searches, so the addresses the
     model was shown can be told apart from ones it made up (see `tools/urls.py`).
-    `cache_key`: see `cache_key_for`; `None` leaves the SDK's own per-conversation key in place."""
+    `cache_key`: see `cache_key_for`; `None` leaves the SDK's own per-conversation key in place.
+
+    `hosted_search`：同时返回 OpenAI 网页搜索的来源，这样展示给模型的地址，就能和它自己编出来的地址
+    区分开（见 `tools/urls.py`）。`cache_key`：见 `cache_key_for`；`None` 表示保留 SDK 自己按对话生
+    成的 key。
+    """
     reasoning = Reasoning(effort=cfg.reasoning_effort)
     if cfg.reasoning_context is not None:
         reasoning = Reasoning(effort=cfg.reasoning_effort, context=cfg.reasoning_context)
@@ -98,6 +132,7 @@ def model_settings(
         verbosity=cfg.verbosity,
         store=cfg.store if cfg.api == "responses" else None,
         # Stateless mode: ask for encrypted reasoning so it can be replayed from our own log.
+        # 无状态模式：要求返回加密的推理内容，这样就能从我们自己的日志重放它。
         response_include=include or None,
         extra_args={"prompt_cache_key": cache_key} if cache_key else None,
         prompt_cache_retention=cfg.prompt_cache_retention if cache_key else None,

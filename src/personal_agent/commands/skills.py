@@ -1,4 +1,7 @@
-"""`pa skills`: see, check, install and remove the skills the agent can load."""
+"""`pa skills`: see, check, install and remove the skills the agent can load.
+
+`pa skills`：查看、检查、安装和移除 agent 能加载的技能。
+"""
 
 from __future__ import annotations
 

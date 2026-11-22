@@ -2,6 +2,11 @@
 
 Only the local CLI calls this module. Nothing received from a browser or from the model may
 change listeners, run Tailscale, or issue a pairing link.
+
+手机连接的配置：一个私有的局域网监听，或者一个经过验证的 Tailscale HTTPS 代理。
+
+只有本地 CLI 会调用这个模块。从浏览器或模型收到的任何东西，都不能改监听、运行 Tailscale，或签发配对
+链接。
 """
 
 from __future__ import annotations
@@ -28,7 +33,10 @@ Runner = Callable[[list[str]], str]
 
 
 class ConnectionError(Exception):
-    """Setup stopped without replacing an unrelated service."""
+    """Setup stopped without replacing an unrelated service.
+
+    配置中止了，没有替换掉一个不相干的服务。
+    """
 
 
 @dataclass(frozen=True)
@@ -76,7 +84,10 @@ def is_lan_address(value: str) -> bool:
 
 
 def lan_addresses() -> list[str]:
-    """Discover local IPv4 addresses without sending a packet to an outside server."""
+    """Discover local IPv4 addresses without sending a packet to an outside server.
+
+    找出本地的 IPv4 地址，不向外部服务器发任何包。
+    """
     found: set[str] = set()
     try:
         found.update(
@@ -120,7 +131,10 @@ def lan_connection(host: str | None, port: int) -> Connection:
 
 
 def local_address(host: str) -> None:
-    """A pairing bearer link must never be issued for somebody else's LAN address."""
+    """A pairing bearer link must never be issued for somebody else's LAN address.
+
+    配对用的 bearer 链接，绝不能为别人的局域网地址签发。
+    """
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind((host, 0))
@@ -165,7 +179,10 @@ def _serve_configs(config: dict[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def verify_serve(config: dict[str, Any], name: str, port: int, target: str) -> bool:
-    """Return whether our proxy exists. Refuse Funnel and other services on the same origin."""
+    """Return whether our proxy exists. Refuse Funnel and other services on the same origin.
+
+    返回我们的代理是否存在。拒绝 Funnel，以及同一个来源上的其他服务。
+    """
     endpoint = f"{name}:{port}"
     matched = False
     for item in _serve_configs(config):

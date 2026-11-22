@@ -2,6 +2,10 @@
 
 Capability narrowing beats approval and approval beats prompting: a run that has no business
 touching the network is simply never given a network tool.
+
+工具的元数据。每个工具都声明一个*类别*，以及哪些运行 *profile* 可以用它。
+
+收窄能力，胜过审批；审批，胜过提示：一次本来就不该碰网络的运行，干脆永远拿不到网络工具。
 """
 
 from __future__ import annotations
@@ -21,22 +25,27 @@ longer says so itself (`...[+N more characters]`), and `detail_of` does it for t
 
 
 class Category(StrEnum):
+    # 读取本地或远程的数据，不改变任何东西
     READ = "read"  # reads local or remote data without changing anything
-    MEMORY = "memory"  # reads/writes the agent's own memory
-    NOTIFY = "notify"  # talks to the owner
-    REMIND = "remind"  # sets a one-off reminder for itself
-    SCHEDULE = "schedule"  # creates recurring wake-ups
-    WRITE = "write"  # changes files or external state
-    EXEC = "exec"  # runs commands
-    NET_WRITE = "net_write"  # sends data to the outside world
+    MEMORY = "memory"  # reads/writes the agent's own memory / 读写 agent 自己的记忆
+    NOTIFY = "notify"  # talks to the owner / 和主人说话
+    REMIND = "remind"  # sets a one-off reminder for itself / 给自己设一个一次性的提醒
+    SCHEDULE = "schedule"  # creates recurring wake-ups / 创建周期性的唤醒
+    WRITE = "write"  # changes files or external state / 修改文件或外部状态
+    EXEC = "exec"  # runs commands / 运行命令
+    NET_WRITE = "net_write"  # sends data to the outside world / 把数据发到外部世界
+    # 修改 agent 自己的配置或能力
     CONFIG = "config"  # changes the agent's own configuration or capabilities
 
 
 # Run profiles, from most to least capable.
-FULL = "full"  # the owner is talking to the agent
+# 运行 profile，从能力最强到最弱。
+FULL = "full"  # the owner is talking to the agent / 主人在和 agent 说话
+# 定时器唤醒了 agent；没有人在等
 SCHEDULED = "scheduled"  # a timer woke the agent; no human is waiting
+# 被不是主人写的内容（webhook、第三方邮件）唤醒
 UNTRUSTED = "untrusted"  # woken by content the owner did not write (webhook, third-party mail)
-DREAM = "dream"  # nightly memory maintenance
+DREAM = "dream"  # nightly memory maintenance / 夜间的记忆整理
 
 ALL_PROFILES = frozenset({FULL, SCHEDULED, UNTRUSTED, DREAM})
 
@@ -48,6 +57,12 @@ class ToolResult(str):
     "Error". Those are independent facts. Being a string keeps existing tool callers compatible;
     the guard consumes this metadata before storing or returning the cleaned text to the SDK.
     Plain strings from existing tools keep their previous behavior.
+
+    文本，加上工具与守卫边界上明确的结果和来源。
+
+    一次失败的远程调用，仍然可能返回不可信的文本；一次成功的结果，也可能以 "Error" 开头。这是两件互
+    相独立的事实。保持为字符串，让现有的工具调用方继续兼容；守卫在存储清理后的文本、或把它返回给 SDK
+    之前，会先消费这些元数据。现有工具返回的普通字符串，行为和以前一样。
     """
 
     error: bool
@@ -103,7 +118,10 @@ class ToolDef:
 
     def category_of(self, ctx: Any, args: dict[str, Any]) -> Category:
         """The category of this call. A category function that crashes gives the tool's own
-        (strictest) category, never a lighter one."""
+        (strictest) category, never a lighter one.
+
+        这次调用的类别。一个崩溃的类别函数，给出的是工具自己的（最严的）类别，绝不是更轻的。
+        """
         if self.category_for is not None:
             try:
                 return self.category_for(ctx, args)
@@ -113,7 +131,11 @@ class ToolDef:
 
     def problem_with(self, ctx: Any, args: dict[str, Any]) -> str | None:
         """Why this call cannot work, if the tool can tell in advance. A validator that crashes
-        says nothing: this is a convenience for the owner, never a security check."""
+        says nothing: this is a convenience for the owner, never a security check.
+
+        这次调用为什么行不通，如果工具能提前知道的话。一个崩溃的校验器什么也不说：这是给主人的方便，
+        绝不是安全检查。
+        """
         if self.validate is None:
             return None
         try:
@@ -122,7 +144,10 @@ class ToolDef:
             return None
 
     def floor_of(self, ctx: Any, args: dict[str, Any]) -> str | None:
-        """Why this call is forbidden outright. Fails closed: a broken check blocks the call."""
+        """Why this call is forbidden outright. Fails closed: a broken check blocks the call.
+
+        这次调用为什么被彻底禁止。失败即关闭：一个坏掉的检查会拦下调用。
+        """
         if self.floor is None:
             return None
         try:
@@ -131,7 +156,10 @@ class ToolDef:
             return "this call could not be checked against the safety rules"
 
     def unavailable(self, app: Any) -> str | None:
-        """Why the tool cannot be offered right now. Fails closed: a broken check hides it."""
+        """Why the tool cannot be offered right now. Fails closed: a broken check hides it.
+
+        这个工具现在为什么不能提供。失败即关闭：一个坏掉的检查会把它藏起来。
+        """
         if self.available is None:
             return None
         try:
@@ -150,7 +178,10 @@ class ToolDef:
 
     def detail_of(self, args: dict[str, Any], ctx: Any = None) -> str:
         """The short summary for rules and the audit log: invisible characters removed, and cut
-        with a note when it is long."""
+        with a note when it is long.
+
+        给规则和审计日志用的简短摘要：去掉了不可见字符，太长时截断并加一句说明。
+        """
         if self.detail is None and (self.detail_for is None or ctx is None):
             return ""
         try:
@@ -166,7 +197,10 @@ class ToolDef:
             return ""
 
     def review_of(self, args: dict[str, Any]) -> str:
-        """What the owner is shown to approve this call (see `review`), or "" for the detail."""
+        """What the owner is shown to approve this call (see `review`), or "" for the detail.
+
+        展示给主人、让他批准这次调用的内容（见 `review`），没有就是 ""，用 detail。
+        """
         if self.review is None:
             return ""
         try:
@@ -175,7 +209,10 @@ class ToolDef:
             return ""
 
     def views_of(self, args: dict[str, Any], ctx: Any = None) -> tuple[str, ...]:
-        """The further texts a `deny` or `always_ask` rule is tried on (see `views`)."""
+        """The further texts a `deny` or `always_ask` rule is tried on (see `views`).
+
+        `deny` 或 `always_ask` 规则要拿去试的其他文本（见 `views`）。
+        """
         try:
             views = list(self.views(args)) if self.views is not None else []
             if self.views_for is not None and ctx is not None:

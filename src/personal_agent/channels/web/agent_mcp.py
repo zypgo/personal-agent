@@ -3,6 +3,11 @@
 Each HTTP request uses a stateless SDK session. Authentication and tenant selection happen
 before SDK parsing, and every tool revalidates authorization after that asynchronous boundary.
 There is no protocol session capable of retaining another agent's credentials or workspace.
+
+标准的 MCP 传输，包着和 HTTP 相同的、限定范围的 worker 操作。
+
+每个 HTTP 请求用一个无状态的 SDK 会话。认证和租户选择，发生在 SDK 解析之前；每个工具在跨过那道异步边
+界之后，会再校验一遍授权。不存在能够保留别的 agent 的凭据或工作区的协议会话。
 """
 
 from __future__ import annotations
@@ -231,6 +236,8 @@ class WorkerMCP:
 
         # Host/Origin protection already ran in the outer Guard. Reusing its exact validated
         # values keeps the SDK's second check enabled without guessing a proxy's public port.
+        # Host/Origin 的保护已经在外层 Guard 里跑过了。直接复用它校验过的值，就能让 SDK 的第二道检查
+        # 保持开启，又不用去猜代理的公开端口。
         transport = server.streamable_http_app(
             streamable_http_path=request.url.path,
             json_response=True,

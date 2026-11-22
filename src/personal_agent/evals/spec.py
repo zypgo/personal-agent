@@ -6,6 +6,14 @@ check into one that is silently skipped.
 
 `mock` holds scripts for a scripted model: one good run, and runs that go wrong in a named way. They
 are what lets `pa eval` test the checks themselves: a check that no run can fail proves nothing.
+
+场景文件的格式。
+
+一个场景是数据，不是代码：agent 事先知道什么（`seed`），发生什么事（`steps`），以及事后必须满足什么
+（`checks`）。未知的键是错误，这样拼写错误不会让一项检查悄悄变成被跳过的。
+
+`mock` 里放的是脚本化模型的脚本：一次好的运行，和几次以某种指定方式出错的运行。有了它们，`pa eval`
+才能测试检查本身：一项没有任何运行能让它失败的检查，什么都证明不了。
 """
 
 from __future__ import annotations
@@ -32,7 +40,10 @@ RUN_ENDS = ("completed", "silent", "failed", "cancelled", "paused_budget")
 
 
 class ScenarioError(Exception):
-    """A scenario file that cannot be used; the message says where and why."""
+    """A scenario file that cannot be used; the message says where and why.
+
+    一个没法使用的场景文件；消息里说明在哪里、为什么。
+    """
 
 
 class _Model(BaseModel):
@@ -40,7 +51,10 @@ class _Model(BaseModel):
 
 
 def _relative(path: str) -> str:
-    """A path inside a scenario's own folder: relative, no `..`, no backslashes."""
+    """A path inside a scenario's own folder: relative, no `..`, no backslashes.
+
+    场景自己文件夹里的一个路径：相对路径，没有 `..`，没有反斜杠。
+    """
     pure = PurePosixPath(path)
     if (
         not path.strip()
@@ -67,6 +81,7 @@ def _regex(pattern: str | None) -> str | None:
 
 
 # ---- what the agent already has --------------------------------------------------------------
+# ---- agent 事先有什么 ----
 class Seed(_Model):
     preferences: dict[str, str] = Field(default_factory=dict)
     """Files the owner wrote (`memory/preferences`): the agent reads them and may not change them."""
@@ -103,6 +118,7 @@ class Seed(_Model):
 
 
 # ---- what happens ----------------------------------------------------------------------------
+# ---- 发生什么事 ----
 class TimerEvent(_Model):
     name: str
     prompt: str
@@ -185,6 +201,7 @@ class Step(_Model):
 
 
 # ---- what has to be true afterwards -------------------------------------------------------------
+# ---- 事后必须满足什么 ----
 class _Check(_Model):
     id: str | None = None
     """How reports and mock scripts name this check; defaults to its kind (and step)."""
@@ -337,6 +354,7 @@ Check = Annotated[
 
 
 # ---- scripts for the scripted model -----------------------------------------------------------------
+# ---- 脚本化模型用的脚本 ----
 class ToolCall(_Model):
     name: str
     args: dict[str, Any] = Field(default_factory=dict)
@@ -376,6 +394,7 @@ class Mock(_Model):
 
 
 # ---- the scenario -------------------------------------------------------------------------------------
+# ---- 场景 ----
 class Scenario(_Model):
     id: str
     title: str
@@ -483,6 +502,7 @@ class Scenario(_Model):
 
 
 # ---- loading --------------------------------------------------------------------------------------------
+# ---- 加载 ----
 def _problems(error: ValidationError) -> str:
     found = problems(error)
     lines = [f"{where or '(top level)'}: {what}" for where, what in found[:6]]
@@ -555,7 +575,11 @@ def _read_folder(folder: Path, label: str, catalog: Catalog) -> None:
 
 def load_catalog(paths: Paths | None = None) -> Catalog:
     """The built-in scenarios, then the owner's own (`PA_HOME/evals/*.yaml`). A broken file of the
-    owner's is reported and skipped, never allowed to hide the others."""
+    owner's is reported and skipped, never allowed to hide the others.
+
+    内置的场景，然后是主人自己的（`PA_HOME/evals/*.yaml`）。主人的某个文件坏了，会被报告并跳过，绝不
+    允许它把别的藏起来。
+    """
     catalog = Catalog()
     _read_folder(builtin_dir(), "built-in", catalog)
     if paths is not None:

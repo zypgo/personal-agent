@@ -11,6 +11,17 @@ folder afterwards: a file is reached one folder at a time without following link
 ordinary files are opened, and writes replace the file atomically (a link swapped in at the last
 moment is replaced, not followed). Each call runs in a thread, so a slow disk never holds up the
 agent's other work.
+
+文件工具：`list_files`、`read_file`、`write_file`、`edit_file`，限定在工作区里。
+
+工作区（`PA_HOME/workspace`）是 agent 的草稿区：它也是沙箱里的 shell 唯一能写的地方，所以 shell 产出
+的东西，可以在这里读回来。路径在检查之前先解析（包括符号链接），所以指向外面的链接会被拒绝。技能目录
+里也允许读取，那里放着主人安装的指令和脚本。
+
+这些工具运行在我们自己的进程里，不在沙箱里。这就是它们很严格的原因：不接受 `~`，不接受根目录之外的路
+径，不接受二进制文件，有大小限制，也没法通过事后改文件夹来绕过检查：文件是一次一层文件夹地到达的，不
+跟随链接（`safefs`），只打开普通文件，写入是原子地替换文件（最后一刻换进来的链接会被替换，而不是被跟
+随）。每次调用都在一个线程里运行，所以慢磁盘永远不会拖住 agent 的其他工作。
 """
 
 from __future__ import annotations
@@ -61,7 +72,10 @@ Change an existing workspace file by replacing exact text: old_text must appear 
 
 
 class FileProblem(Exception):
-    """A mistake the model can fix; the message says how."""
+    """A mistake the model can fix; the message says how.
+
+    模型可以修正的错误；消息里说明怎么修正。
+    """
 
 
 def _roots(app: App) -> tuple[Path, Path]:
@@ -73,7 +87,10 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def resolve_path(app: App, raw: str, *, write: bool) -> Path:
-    """The real path a request points at, or FileProblem. Nothing outside the roots gets through."""
+    """The real path a request points at, or FileProblem. Nothing outside the roots gets through.
+
+    一个请求指向的真实路径，或者 FileProblem。根目录之外的任何东西都过不去。
+    """
     text = (raw or "").strip()
     if not text:
         raise FileProblem("give a path inside the workspace.")
@@ -87,6 +104,7 @@ def resolve_path(app: App, raw: str, *, write: bool) -> Path:
         path = workspace / path
     try:
         real = path.resolve()
+    # 符号链接成环、名字太长
     except (OSError, RuntimeError) as exc:  # loops of symlinks, names too long
         raise FileProblem(f"cannot resolve {text!r}: {exc}") from exc
     allowed = [workspace] if write else [workspace, skills]
@@ -117,7 +135,11 @@ def _human(size: int) -> str:
 
 def _anchor(app: App, path: Path) -> tuple[Path, tuple[str, ...]]:
     """The root a resolved path lies in and the names below it: what `safefs` needs to reach the
-    file one folder at a time, without following a link that appears after the check."""
+    file one folder at a time, without following a link that appears after the check.
+
+    一个已解析路径所在的根，以及它下面的各级名字：`safefs` 要一次一层文件夹地到达文件，而不跟随检查
+    之后才出现的链接，需要的就是这些。
+    """
     for root in _roots(app):
         if _inside(path, root):
             return root, path.relative_to(root).parts
@@ -132,7 +154,11 @@ def _changed(path: str) -> FileProblem:
 
 def _open_file(app: App, path: Path, *, missing: str) -> tuple[int, os.stat_result]:
     """An open descriptor for the ordinary file at `path`, or the FileProblem that says why not.
-    `missing` is the message for a file that is not there (`{path}` stands for its name)."""
+    `missing` is the message for a file that is not there (`{path}` stands for its name).
+
+    `path` 处那个普通文件的已打开描述符，或者说明原因的 FileProblem。`missing` 是文件不存在时的消息
+    （`{path}` 代表它的名字）。
+    """
     root, names = _anchor(app, path)
     shown = _show(app, path)
     try:
@@ -191,6 +217,8 @@ def _list(app: App, path: Path, depth: int) -> str:
                     # Directory entries are only a snapshot. Open every descendant from
                     # the trusted root again: a concurrent shell may have replaced this
                     # directory (or an ancestor) with a link after scandir returned it.
+                    # 目录条目只是一份快照。从受信任的根重新打开每个后代：并发的 shell 可能在
+                    # scandir 返回之后，把这个目录（或它的某个祖先）换成了链接。
                     with safefs.below(root, child) as deeper:
                         walk(deeper, child, level + 1)
                 except OSError as exc:
@@ -221,6 +249,7 @@ def _read(app: App, path: Path, start_line: int, num_lines: int) -> str:
     fd, info = _open_file(app, path, missing="{path} does not exist.")
     start = max(1, start_line)
     count = max(1, min(num_lines, 5000))
+    # 给页脚留位置
     budget = max(200, app.config.runtime.tool_output_chars - 600)  # room for the footer
     out: list[str] = []
     used = 0
@@ -238,6 +267,7 @@ def _read(app: App, path: Path, start_line: int, num_lines: int) -> str:
                 continue
             if used + len(line) > budget:
                 cut_by_size = True
+                # 一整行巨大的内容（压缩过的代码）：显示开头，然后继续
                 if not out:  # one enormous line (minified code): show its start, then move on
                     out.append(f"{line[:budget]}\n[line {number} is {len(line)} characters; cut]\n")
                     last = number
@@ -258,8 +288,12 @@ def _read(app: App, path: Path, start_line: int, num_lines: int) -> str:
 
 
 # ---- write and edit --------------------------------------------------------------------------------
+# ---- 写入和编辑 ----
 def _write_atomic(app: App, path: Path, data: bytes) -> None:
-    """Replace the file at `path` with `data` in one step, making its folders if need be."""
+    """Replace the file at `path` with `data` in one step, making its folders if need be.
+
+    一步把 `path` 处的文件替换成 `data`，必要时先创建它的文件夹。
+    """
     root, names = _anchor(app, path)
     try:
         safefs.replace(root, names, data)
@@ -289,7 +323,7 @@ def _edit(app: App, path: Path, old: str, new: str, replace_all: bool) -> str:
     fd, info = _open_file(app, path, missing="{path} does not exist; use write_file to create it.")
     with os.fdopen(
         fd, "r", encoding="utf-8", newline=""
-    ) as handle:  # keep line endings as they are
+    ) as handle:  # keep line endings as they are / 保持换行符原样
         if not old:
             raise FileProblem(
                 "old_text is empty; to create or replace a whole file use write_file."
@@ -304,6 +338,7 @@ def _edit(app: App, path: Path, old: str, new: str, replace_all: bool) -> str:
             before = handle.read()
         except UnicodeDecodeError as exc:
             raise FileProblem(f"{_show(app, path)} is not valid UTF-8 text.") from exc
+    # read_file 把 Windows 的换行显示成 \n
     if "\r\n" in before and "\r\n" not in old:  # read_file shows Windows line endings as \n
         old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
     count = before.count(old)
@@ -340,6 +375,8 @@ def _edit(app: App, path: Path, old: str, new: str, replace_all: bool) -> str:
 # ---- tools -----------------------------------------------------------------------------------------
 # Every tool does its file work in a thread (`asyncio.to_thread`): a slow disk or a huge folder must
 # not stop the agent's other runs, which share this event loop.
+# 每个工具都在线程里（`asyncio.to_thread`）做它的文件工作：慢磁盘或巨大的文件夹，不能让共用这个事件
+# 循环的 agent 的其他运行停下来。
 def _list_request(app: App, path: str, depth: int) -> str:
     return _list(app, resolve_path(app, path, write=False), depth)
 
@@ -427,7 +464,10 @@ def _path_detail(args: dict[str, Any]) -> str:
 
 
 def _review_write(args: dict[str, Any]) -> str:
-    """The path and what goes into it: a write the owner approves should be the write they read."""
+    """The path and what goes into it: a write the owner approves should be the write they read.
+
+    路径，以及写进去的内容：主人批准的写入，应该就是他们读到的那次写入。
+    """
     content = str(args.get("content", ""))
     shown = clipped(content, REVIEW_CONTENT_CHARS)
     return f"{_path_detail(args)} | {len(content)} characters: {shown}"
@@ -445,6 +485,7 @@ def _review_edit(args: dict[str, Any]) -> str:
 
 def register_files(registry: ToolRegistry) -> None:
     # Not offered to untrusted runs (woken by content nobody vetted) or to memory maintenance.
+    # 不提供给不可信的运行（被没人审查过的内容唤醒的），也不提供给记忆整理。
     profiles = frozenset({FULL, SCHEDULED})
     for name, category, tool, write, review in (
         ("list_files", Category.READ, list_files_tool, False, None),

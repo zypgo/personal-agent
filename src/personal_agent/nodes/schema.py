@@ -1,4 +1,4 @@
-"""Append-only migration for the control-plane node directory."""
+"""Append-only migration for the control-plane node directory.  控制面节点目录的只追加迁移。"""
 
 from __future__ import annotations
 

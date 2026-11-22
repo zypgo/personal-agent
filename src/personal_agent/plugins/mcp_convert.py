@@ -3,6 +3,11 @@
 Everything here is text the server wrote, so it is shortened, stripped of control characters and
 (for results) fenced as outside content by the caller. Nothing is trusted because the server
 asserts it.
+
+把 MCP 服务器说的话，变成展示给模型看的内容，以及反过来。
+
+这里的一切都是服务器写的文字，所以要缩短、去掉控制字符，（对结果来说）由调用方围起来当外部内容。没有
+任何东西，会因为服务器自己这么断言就被信任。
 """
 
 from __future__ import annotations
@@ -28,20 +33,28 @@ def safe_part(text: str) -> str:
 
 
 def public_name(server: str, tool: str, taken: set[str]) -> str:
-    """`mcp__<server>__<tool>`: unique, within the 64-character limit, only legal characters."""
+    """`mcp__<server>__<tool>`: unique, within the 64-character limit, only legal characters.
+
+    `mcp__<server>__<tool>`：唯一，不超过 64 个字符的限制，只用合法的字符。
+    """
     name = f"mcp__{server}__{safe_part(tool)}"
     needs_suffix = len(name) > MAX_TOOL_NAME or name in taken or safe_part(tool) != tool
     if not needs_suffix:
         return name
     # A hash of the real name keeps two tools that clean up to the same text apart, and keeps
     # a name stable between runs (approvals and rules refer to it).
+    # 真名的哈希，让清理之后变成同一段文本的两个工具能区分开，也让名字在各次运行之间保持稳定（审批和
+    # 规则都按它来引用）。
     digest = hashlib.sha256(f"{server}\0{tool}".encode()).hexdigest()[:8]
     stem = name[: MAX_TOOL_NAME - 9].rstrip("_-")
     return f"{stem}_{digest}"
 
 
 def clean_text(text: str, limit: int) -> str:
-    """Server text the model will read as a description: nothing the owner cannot see."""
+    """Server text the model will read as a description: nothing the owner cannot see.
+
+    模型会当作描述来读的服务器文本：没有任何主人看不到的东西。
+    """
     text = strip_invisible(text or "", formatting=True).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
@@ -54,7 +67,10 @@ def describe(tool_description: str | None, title: str | None) -> str:
 
 
 def _shorten_schema_text(node: Any) -> Any:
-    """Parameter descriptions are model-visible server text too; keep them short."""
+    """Parameter descriptions are model-visible server text too; keep them short.
+
+    参数描述也是模型看得到的服务器文本；保持简短。
+    """
     if isinstance(node, dict):
         return {
             key: (
@@ -73,7 +89,13 @@ def parameters_schema(input_schema: dict[str, Any] | None) -> dict[str, Any]:
     """A schema the OpenAI API accepts for a function: an object with `properties`.
 
     MCP schemas are used as the server wrote them (not forced into "strict" mode, which would
-    make every optional parameter required and nullable and change what the server receives)."""
+    make every optional parameter required and nullable and change what the server receives).
+
+    一份 OpenAI API 接受的函数 schema：一个带 `properties` 的对象。
+
+    MCP 的 schema 按服务器写的样子使用（不强行改成“strict”模式，那会让每个可选参数都变成必填且可为空，
+    并改变服务器收到的内容）。
+    """
     schema: dict[str, Any] = _shorten_schema_text(dict(input_schema or {}))
     schema.pop("$schema", None)
     if schema.get("type") != "object":
@@ -87,7 +109,12 @@ def model_view(definition: dict[str, Any]) -> list[str]:
     """What the model is told about a tool, line by line, for the owner to read and to compare.
 
     This is built from the same functions that build the tool the model gets, so the review is of
-    the real thing, not of a summary."""
+    the real thing, not of a summary.
+
+    告诉模型的关于一个工具的内容，一行一行地写出来，供主人阅读和对照。
+
+    它由和构建模型所得工具相同的函数构建，所以审阅的是真东西，而不是一份摘要。
+    """
     lines = ["description:"]
     lines += [
         f"  {line}"
@@ -157,7 +184,10 @@ def _item_text(item: Any, omitted: list[str]) -> str | None:
 
 
 def render_result(result: Any, *, room: int) -> Rendered:
-    """A tool result as plain text of at most about `room` characters."""
+    """A tool result as plain text of at most about `room` characters.
+
+    一个工具结果，转成纯文本，最多约 `room` 个字符。
+    """
     omitted: list[str] = []
     parts = [t for item in (result.content or []) if (t := _item_text(item, omitted)) is not None]
     structured = getattr(result, "structured_content", None)

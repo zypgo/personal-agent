@@ -3,6 +3,11 @@
 A store works on one space's database only. Whoever calls it (an API route or a tool) must first
 check the person's current membership or the node's resource grants, then pass in the verified
 person or node.
+
+保存下来的任务和执行回执。网络故障永远不构成再次运行一个任务的许可。
+
+一个 store 只在一个空间的数据库上工作。无论谁调用它（一个 API 路由或一个工具），都必须先检查这个人当
+前的成员关系，或者节点的资源授权，再把核实过的人或节点传进来。
 """
 
 from __future__ import annotations
@@ -43,7 +48,10 @@ def _identifier() -> str:
 
 
 def _finished(title: str, status: str) -> str:
-    """The reminder when a computer task ends: what happened, and where the details are."""
+    """The reminder when a computer task ends: what happened, and where the details are.
+
+    一个电脑任务结束时的提醒：发生了什么，详情在哪里。
+    """
     if status == "succeeded":
         return f"「{title}」做完了，结果和日志在「任务」里。"
     if status == "cancelled":
@@ -53,6 +61,7 @@ def _finished(title: str, status: str) -> str:
 
 def _safe(value: str, limit: int = MAX_LOG_CHARS) -> str:
     # Do not expose a credential prefix when truncating a final or live snapshot.
+    # 截断最终的或实时的快照时，不要暴露凭据的前缀。
     if not isinstance(value, str):
         raise ExecutionError("Execution output must be text.")
     return preview_text(value[:limit], settled=len(value) <= limit)
@@ -121,7 +130,10 @@ class ExecutionStore:
         return row
 
     def authorized(self, task_id: str) -> bool:
-        """A rejoined member cannot revive work approved under their former membership."""
+        """A rejoined member cannot revive work approved under their former membership.
+
+        重新加入的成员，不能让在他以前的成员身份下批准的工作复活。
+        """
         task = self._task(task_id)
         saved = loads(task["authorization"], {})
         if self.authorization_snapshot is None:
@@ -138,7 +150,10 @@ class ExecutionStore:
         return row
 
     def _stop_successors(self, job: sqlite3.Row) -> None:
-        """A failed dependency never leaves approved later steps waiting indefinitely."""
+        """A failed dependency never leaves approved later steps waiting indefinitely.
+
+        一个失败的依赖，绝不会让已批准的后续步骤无限期地等下去。
+        """
         self.db.execute(
             "UPDATE execution_jobs SET state='cancelled',desired_state='cancel',updated_at=? WHERE task_id=? AND task_revision=? AND CAST(step_id AS INTEGER)>? AND state IN ('queued','awaiting_approval')",
             (self.clock.now(), job["task_id"], job["task_revision"], int(job["step_id"])),
@@ -216,6 +231,7 @@ class ExecutionStore:
         data = dict(row)
         data["plan"] = loads(data["plan"], {})
         # The UI can inspect approved file names/hashes without downloading all input bytes.
+        # 界面可以查看已批准的文件名和哈希，而不用下载所有输入文件的字节。
         data["plan"]["input_manifest"] = [
             {k: v for k, v in item.items() if k != "content_base64"}
             for item in data["plan"].get("input_manifest", [])
@@ -258,7 +274,10 @@ class ExecutionStore:
         request_id: str,
         authorized: bool = False,
     ) -> dict[str, Any]:
-        """Pause dispatch, never interrupt an already admitted or uncertain resource."""
+        """Pause dispatch, never interrupt an already admitted or uncertain resource.
+
+        暂停派发，但绝不打断一个已经被接纳的、或者状态不确定的资源。
+        """
         if not isinstance(question, str) or not question.strip() or len(question) > 1000:
             raise ExecutionError("Give a question of 1 to 1000 characters.")
         if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
@@ -347,7 +366,10 @@ class ExecutionStore:
         answer: str,
         authorized: bool = False,
     ) -> dict[str, Any]:
-        """A single-use answer is evidence; it cannot edit an approved command or grant."""
+        """A single-use answer is evidence; it cannot edit an approved command or grant.
+
+        一次性的回答只是证据；它改不了已批准的命令或授权。
+        """
         if not isinstance(answer, str) or not answer.strip() or len(answer) > 4000:
             raise ExecutionError("Give an answer of 1 to 4000 characters.")
         with self.db.tx():
@@ -593,6 +615,7 @@ class ExecutionStore:
             return None
         with self.db.tx():
             # A lost claim response returns the same attempt; no lease timeout creates a new one.
+            # 丢了领取的响应，会返回同一次尝试；不会因为租约超时就创建一个新的。
             current = self.db.one(
                 "SELECT * FROM execution_attempts WHERE node_id=? AND state IN ('submitting','admitted','running','collecting','uncertain') ORDER BY last_seen_at LIMIT 1",
                 (node_id,),
@@ -633,6 +656,7 @@ class ExecutionStore:
                 if job["current_revision"] != job["task_revision"]:
                     continue
                 # A tiny deterministic workflow: step n+1 waits for the previous persisted job.
+                # 一个极小的确定性工作流：第 n+1 步等前一个已持久化的任务。
                 previous = self.db.one(
                     "SELECT state FROM execution_jobs WHERE task_id=? AND task_revision=? AND step_id=?",
                     (job["task_id"], job["task_revision"], str(int(job["step_id"]) - 1)),
@@ -721,6 +745,7 @@ class ExecutionStore:
                 )
             ranks = {"submitting": 0, "admitted": 1, "running": 2, "collecting": 3, "uncertain": -1}
             # A late heartbeat may refresh liveness, but cannot move collecting back to running.
+            # 迟到的心跳可以刷新存活状态，但不能把 collecting 退回到 running。
             next_state = (
                 state
                 if state == "uncertain" or ranks[state] >= ranks[attempt["state"]]
@@ -737,6 +762,7 @@ class ExecutionStore:
             )
             if sequence is not None:
                 # Reports are bounded cumulative snapshots, not independently redacted deltas.
+                # 报告是有界的累计快照，不是各自独立打码的增量。
                 self.db.execute(
                     "UPDATE execution_attempts SET log_sequence=?,log_hash=? WHERE id=?",
                     (sequence, log_hash, attempt_id),
@@ -830,6 +856,7 @@ class ExecutionStore:
                     ):
                         raise ExecutionConflict("The staged artifact changed during publication.")
                     # Do not leak a revoked/stale result through the publication side effect.
+                    # 不要通过发布这个副作用，泄露一个已撤销的或过期的结果。
                     if (not deliver or stale) and publication.artifact.outbox_id is not None:
                         self.db.execute(
                             "UPDATE outbox SET status='cancelled' WHERE id=? AND status='pending'",
@@ -1068,7 +1095,10 @@ class ExecutionStore:
         return self.get_attempt(attempt_id)
 
     def reconcile(self, *, stale_after_s: float = 90) -> dict[str, int]:
-        """Observe stale attempts; never create replacements or infer that they stopped."""
+        """Observe stale attempts; never create replacements or infer that they stopped.
+
+        观察过期的尝试；绝不创建替代的，也绝不推断它们已经停了。
+        """
         now = self.clock.now()
         with self.db.tx():
             affected: set[str] = set()

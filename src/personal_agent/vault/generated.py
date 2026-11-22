@@ -78,7 +78,10 @@ class Thread:
 
 
 def label(text: str) -> str:
-    """A title that is safe inside `[[path|title]]`."""
+    """A title that is safe inside `[[path|title]]`.
+
+    一个可以安全放在 `[[path|title]]` 里面的标题。
+    """
     return " ".join(_LABEL_UNSAFE.sub(" ", text).split())[:80] or "无题"
 
 
@@ -106,6 +109,7 @@ def _clock(at: float, tz: tzinfo, *, day: date | None = None) -> str:
 
 
 # ---- one note for each task --------------------------------------------------------------
+# ---- 每个任务一条笔记 ----
 def thread_path(thread: Thread, tz: tzinfo) -> str:
     day = datetime.fromtimestamp(thread.created_at, tz).strftime("%Y-%m-%d")
     short = re.sub(r"[^A-Za-z0-9]", "", thread.task_id)[-8:] or "task"
@@ -128,7 +132,10 @@ def thread_front(thread: Thread, tz: tzinfo) -> dict[str, object]:
 
 
 def thread_sections(thread: Thread, tz: tzinfo) -> dict[str, str]:
-    """The parts of the note that follow the task. Each is written whole every time."""
+    """The parts of the note that follow the task. Each is written whole every time.
+
+    笔记里跟在任务后面的各个部分。每一部分每次都整体重写。
+    """
     created = datetime.fromtimestamp(thread.created_at, tz).date()
     todo: list[str] = []
     for step in thread.steps:
@@ -166,6 +173,7 @@ def thread_text(thread: Thread, tz: tzinfo) -> str:
 
 
 # ---- a day ------------------------------------------------------------------------------
+# ---- 一天 ----
 _WEEKDAYS = "一二三四五六日"
 
 
@@ -188,12 +196,16 @@ def daily_text(day: date, tz: tzinfo, now: float) -> str:
 def daily_line(
     at: float, tz: tzinfo, *, path: str, title: str, text: str, event: int
 ) -> tuple[str, str]:
-    """One line for a day, and the hidden mark that says it was already written."""
+    """One line for a day, and the hidden mark that says it was already written.
+
+    一天的一行内容，以及说明它已经写过的隐藏标记。
+    """
     mark = f"ev:{event}"
     return f"- {_clock(at, tz)} {link(path, title)}：{text} <!-- {mark} -->", mark
 
 
 # ---- the contents -----------------------------------------------------------------------
+# ---- 目录 ----
 def _wiki_line(entry: Entry) -> str:
     text = f"- {link(entry.path, entry.title)}"
     return f"{text} — {_clip(entry.summary, 60)}" if entry.summary else text
@@ -271,7 +283,10 @@ def index_text(
 
 
 def refresh_index(vault: Vault, now: float, tz: tzinfo) -> None:
-    """Write the contents note again from what is in the folder now."""
+    """Write the contents note again from what is in the folder now.
+
+    根据文件夹里现在有的东西，重新写一遍目录笔记。
+    """
     from personal_agent.vault.store import INDEX_NOTE
 
     vault.put(INDEX_NOTE, index_text(vault.entries().values(), vault.backlog(limit=50), now, tz))

@@ -17,6 +17,23 @@ Backends, all behind `Sandbox.execute(command) -> ExecResult`:
 
 The child gets a tiny fixed environment. API keys and the rest of your environment are never
 passed on.
+
+命令在哪里运行。
+
+策略决定一条命令*能不能*运行；沙箱则限制它运行时能做什么。两者都需要，谁也不能替代谁：一个读命令文本
+的守卫，很容易被一条拼出另一条命令的命令绕过，但一个不被允许读你的密钥、不被允许写工作区之外、也不被
+允许建立网络连接的进程，不管它是怎么被说服去运行的，都做不了这些事。
+
+后端，全都在 `Sandbox.execute(command) -> ExecResult` 后面：
+
+- `seatbelt`（macOS）：带 `(deny default)` profile 的 `sandbox-exec`。读取限定在系统和工具目录加工作
+  区，
+写入限定在工作区和两个临时目录，完全没有网络。
+- `docker`：一个用完即弃的容器，没有网络，根文件系统只读，没有任何 capability，只挂载工作区。镜像由
+  你提供（我们从不替你拉取）。
+- `none`：没有隔离；命令以你的身份运行。
+
+子进程拿到的是一个很小的固定环境。API 密钥和你环境里的其余东西，绝不会传下去。
 """
 
 from __future__ import annotations
@@ -40,11 +57,12 @@ from personal_agent.config import SandboxConfig
 from personal_agent.paths import Paths
 
 DEFAULT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
-_CS_DARWIN_USER_TEMP_DIR = 65537  # not exported by Python's os module
+_CS_DARWIN_USER_TEMP_DIR = 65537  # not exported by Python's os module / Python 的 os 模块没有导出它
 STREAM_CAP = 256_000
 """Bytes kept per stream; the rest is read and thrown away so the process never blocks on a full pipe."""
 SHELL = "/bin/sh"
 # ulimit -f counts 512-byte blocks: refuse to create files bigger than 256 MB; no core dumps.
+# ulimit -f 按 512 字节的块计数：拒绝创建大于 256 MB 的文件；不产生 core dump。
 LIMITS = "ulimit -c 0; ulimit -f 524288 2>/dev/null; "
 
 
@@ -73,17 +91,27 @@ class Sandbox(Protocol):
     async def execute(self, command: str, *, timeout_s: float) -> ExecResult: ...
 
     def probe(self) -> Probe:
-        """Run a trivial command inside the sandbox: does isolation actually work here?"""
+        """Run a trivial command inside the sandbox: does isolation actually work here?
+
+        在沙箱里运行一条很简单的命令：隔离在这里真的有效吗？
+        """
         ...
 
     def describe(self) -> str:
-        """One line for `pa doctor`: what this sandbox allows."""
+        """One line for `pa doctor`: what this sandbox allows.
+
+        给 `pa doctor` 的一行：这个沙箱允许什么。
+        """
         ...
 
 
 # ---- shared plumbing ---------------------------------------------------------------------
+# ---- 共用的管道 ----
 def child_env(home: Path, tmp: Path) -> dict[str, str]:
-    """The only environment a sandboxed command sees. Never a copy of ours."""
+    """The only environment a sandboxed command sees. Never a copy of ours.
+
+    沙箱里的命令能看到的唯一环境。绝不是我们环境的副本。
+    """
     return {
         "PATH": DEFAULT_PATH,
         "HOME": str(home),
@@ -99,7 +127,10 @@ def child_env(home: Path, tmp: Path) -> dict[str, str]:
 
 
 class _Sink:
-    """Collects a stream up to a cap. What was read stays available even if we stop waiting."""
+    """Collects a stream up to a cap. What was read stays available even if we stop waiting.
+
+    把一个流收集起来，直到上限。读到的部分，即使我们不再等了，也仍然保留。
+    """
 
     def __init__(self, cap: int) -> None:
         self.cap = cap
@@ -136,6 +167,12 @@ async def _exited(proc: asyncio.subprocess.Process) -> None:
     `proc.wait()` is not that before Python 3.12: it also waits for the pipes to close, so a
     command that leaves a background job behind (`(sleep 60 &); echo started`) would be waited
     for until the timeout. The exit status is known as soon as the child is reaped, so ask for it.
+
+    进程本身结束之后就返回，不管它的输出管道是不是还开着。
+
+    在 Python 3.12 之前，`proc.wait()` 不是这样：它还会等管道关闭，所以一条留下后台任务的命令
+    （`(sleep 60 &); echo started`），会一直被等到超时。子进程一旦被回收，退出状态就知道了，所以直接
+    去要它。
     """
     pause = 0.001
     while proc.returncode is None:
@@ -148,10 +185,14 @@ async def _finish_process(
     readers: list[asyncio.Task[None]],
     on_stop: Callable[[], Awaitable[None]] | None,
 ) -> None:
-    """Stop the whole job and reap it on every exit path, including a cancelled caller."""
+    """Stop the whole job and reap it on every exit path, including a cancelled caller.
+
+    停掉整个任务并回收它，每条退出路径上都这样做，包括被取消的调用方。
+    """
     _kill_group(proc)
     try:
         if on_stop is not None:
+            # 比如销毁容器，而不只是它本地的 Docker 客户端
             await on_stop()  # e.g. destroy the container, not just its local Docker client
     finally:
         _, pending = await asyncio.wait(readers, timeout=PIPE_GRACE_S)
@@ -173,6 +214,11 @@ async def run_process(
 
     `on_stop`, when provided, also destroys resources beyond the local process group (a Docker
     container). Cleanup finishes before cancellation is propagated to the caller.
+
+    运行 `argv`，限制它的输出，并在退出、超时或取消之后停掉它的进程组。
+
+    提供了 `on_stop` 时，还会销毁本地进程组之外的资源（一个 Docker 容器）。清理在取消传播给调用方之
+    前就做完。
     """
     started = time.monotonic()
     try:
@@ -201,12 +247,15 @@ async def run_process(
     finally:
         # A background child may close both pipes and keep working. The group must be stopped
         # regardless, and cancelling the tool must not leave cleanup running in the background.
+        # 一个后台子进程可能关掉两个管道却继续工作。进程组必须无论如何都被停掉，而且取消这个工具，不
+        # 能让清理还在后台继续运行。
         cleanup = asyncio.create_task(_finish_process(proc, readers, on_stop))
         interrupted = False
         while not cleanup.done():
             try:
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:
+                # 第二次取消，不能取消后端的清理
                 interrupted = True  # a second cancellation must not cancel backend cleanup
         cleanup.result()
         if interrupted:
@@ -226,17 +275,21 @@ def _real(path: str | Path) -> Path:
 
 
 def _is_macos() -> bool:
-    """Runtime platform check: this module is type-checked on every supported host."""
+    """Runtime platform check: this module is type-checked on every supported host.
+
+    运行时的平台检查：这个模块在每个受支持的主机上都要做类型检查。
+    """
     return sys.platform == "darwin"
 
 
 def _sbpl(path: Path | str) -> str:
-    """A path as an SBPL string literal."""
+    """A path as an SBPL string literal.  一个路径，写成 SBPL 的字符串字面量。"""
     text = str(path).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{text}"'
 
 
 # ---- seatbelt (macOS) ------------------------------------------------------------------------
+# ---- seatbelt（macOS） ----
 SYSTEM_READ = (
     "/usr",
     "/bin",
@@ -265,7 +318,10 @@ TOOL_ROOTS = ("bin", "lib", "opt", "Cellar", "share", "include", "Frameworks")
 
 
 def developer_dir() -> Path | None:
-    """The active Xcode / Command Line Tools directory (git and python are shims into it)."""
+    """The active Xcode / Command Line Tools directory (git and python are shims into it).
+
+    当前的 Xcode / Command Line Tools 目录（git 和 python 都是指向它的垫片）。
+    """
     try:
         out = subprocess.run(
             ["/usr/bin/xcode-select", "-p"], capture_output=True, text=True, timeout=5, check=False
@@ -298,6 +354,7 @@ class SeatbeltSandbox:
         self.profile = self.build_profile()
 
     # The profile -------------------------------------------------------------------------
+    # profile（配置文件）
     def read_roots(self) -> list[Path]:
         roots = [Path(p) for p in SYSTEM_READ]
         for prefix in ("/opt/homebrew", "/usr/local"):
@@ -342,6 +399,9 @@ class SeatbeltSandbox:
             # Defense in depth: system services through which a process could reach beyond its
             # files, network and environment (other apps via Apple events, the clipboard, the
             # keychain). Later rules win in a seatbelt profile, so these override anything above.
+            # 纵深防御：一些系统服务，进程可以通过它们够到自己的文件、网络和环境之外的东西（通过
+            # Apple 事件控制别的应用、剪贴板、钥匙串）。在 seatbelt 的 profile 里，后面的规则优先，
+            # 所以这些会覆盖上面的任何东西。
             "(deny mach-lookup",
             *(f"  (global-name {_sbpl(name)})" for name in DENIED_SERVICES),
             ")",
@@ -352,12 +412,16 @@ class SeatbeltSandbox:
     def xcrun_cache_rule() -> list[str]:
         """`/usr/bin/python3` and `/usr/bin/git` are shims that run `xcrun`, which wants to write
         a small cache file into the per-user temp directory. Allow exactly those files (and
-        nothing else there) so the tools work without printing errors."""
+        nothing else there) so the tools work without printing errors.
+
+        `/usr/bin/python3` 和 `/usr/bin/git` 是运行 `xcrun` 的垫片，它想往每个用户的临时目录里写一个
+        小缓存文件。恰好允许这些文件（那里别的都不允许），这样工具就能正常工作，也不打印错误。
+        """
         try:
             value = os.confstr(_CS_DARWIN_USER_TEMP_DIR)
         except (AttributeError, ValueError, OSError):
             return []
-        if not value:  # defined but empty: nothing to allow
+        if not value:  # defined but empty: nothing to allow / 定义了但是空的：没有什么要放行的
             return []
         user_tmp = _real(value)
         text = str(user_tmp)
@@ -369,6 +433,7 @@ class SeatbeltSandbox:
         ]
 
     # Running ------------------------------------------------------------------------------
+    # 运行
     def argv(self, command: str) -> list[str]:
         return ["/usr/bin/sandbox-exec", "-p", self.profile, SHELL, "-c", LIMITS + command]
 
@@ -444,6 +509,7 @@ class DockerSandbox:
         container = f"pa-{uuid.uuid4().hex[:12]}"
         env = {"PATH": os.environ.get("PATH", DEFAULT_PATH), "HOME": os.environ.get("HOME", "/")}
         # The Docker client needs a few variables (DOCKER_HOST, DOCKER_CONFIG) to find the daemon.
+        # Docker 客户端需要几个变量（DOCKER_HOST、DOCKER_CONFIG）才能找到守护进程。
         env.update({k: v for k, v in os.environ.items() if k.startswith("DOCKER_")})
 
         async def stop_container() -> None:
@@ -502,7 +568,10 @@ class DockerSandbox:
 
 # ---- none ------------------------------------------------------------------------------------------
 class NoSandbox:
-    """Commands run directly as you. Only available when the owner explicitly asks for it."""
+    """Commands run directly as you. Only available when the owner explicitly asks for it.
+
+    命令直接以你的身份运行。只有在主人明确要求时才可用。
+    """
 
     name = "none"
 
@@ -534,7 +603,10 @@ class NoSandbox:
 # ---- choosing -----------------------------------------------------------------------------------------
 def select_sandbox(paths: Paths, cfg: SandboxConfig) -> tuple[Sandbox | None, str]:
     """The sandbox to use, or None with the reason there is none (the shell tool is then not
-    offered)."""
+    offered).
+
+    要用的沙箱，如果没有，则返回 None 和没有的原因（这时不提供 shell 工具）。
+    """
     backend = cfg.backend
     if backend == "none":
         return NoSandbox(paths, cfg), "no isolation (by your choice)"
@@ -566,7 +638,11 @@ Chooser = Callable[[Paths, SandboxConfig], tuple[Sandbox | None, str]]
 
 class SandboxProvider:
     """Picks the sandbox the first time somebody needs one. Choosing means probing (starting a
-    process, asking Docker), which is not something every `pa status` should pay for."""
+    process, asking Docker), which is not something every `pa status` should pay for.
+
+    第一次有人需要沙箱时，才选一个。选择就意味着探测（启动一个进程、问 Docker），这不是每次
+    `pa status` 都该付出的代价。
+    """
 
     def __init__(
         self, paths: Paths, cfg: SandboxConfig, *, chooser: Chooser = select_sandbox
@@ -578,7 +654,10 @@ class SandboxProvider:
 
     @classmethod
     def fixed(cls, sandbox: Sandbox | None, reason: str = "fixed") -> SandboxProvider:
-        """A provider that always answers the same (tests, embedding)."""
+        """A provider that always answers the same (tests, embedding).
+
+        一个总是给出同样答案的提供者（测试、嵌入用）。
+        """
         provider = cls.__new__(cls)
         provider._chosen = (sandbox, reason)
         return provider

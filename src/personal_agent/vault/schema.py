@@ -1,4 +1,7 @@
-"""What the product remembers about changes it made to notes: enough to undo them."""
+"""What the product remembers about changes it made to notes: enough to undo them.
+
+产品对它改动过的笔记记住了什么：足够把改动撤销。
+"""
 
 from __future__ import annotations
 

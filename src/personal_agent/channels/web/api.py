@@ -8,6 +8,16 @@ Messages the owner writes go through `Ingress`, the same door Telegram uses; the
 through the outbox like any other channel's, and reach the page as events on `/api/stream`. The
 page replays durable history on reconnect. In-progress answer previews are separate, bounded
 in-memory snapshots; they never advance the durable history cursor.
+
+网页的服务端：Starlette 上的几条路由，挡在 `Guard` 后面。
+
+`/api/` 下面除了配对和一个只回应挑战的健康证明之外，其余都需要会话 cookie，而且在碰请求体之前，就先
+查会话。页面本身和它的文件是公开的（里面没有任何私人的东西：agent 的名字、它的消息和它的状态，都只通
+过 `/api/` 发送）。
+
+主人写的消息走 `Ingress`，和 Telegram 用的是同一道门；回答和其他渠道一样，经过发件箱回来，作为
+`/api/stream` 上的事件到达页面。页面在重连时重放持久的历史。进行中的回答预览是另外的、有上限的内存快
+照；它们绝不会推进持久历史的游标。
 """
 
 from __future__ import annotations
@@ -87,7 +97,7 @@ class Asset:
 
 @dataclass(frozen=True)
 class Sent:
-    """A message as the page's form carried it."""
+    """A message as the page's form carried it.  页面的表单带来的一条消息。"""
 
     text: str
     client_id: str
@@ -99,7 +109,10 @@ PRODUCT_NAME = "栖序"
 
 
 def page_title(agent: str) -> str:
-    """The tab's title: the product, with the agent's own name in front when it has one."""
+    """The tab's title: the product, with the agent's own name in front when it has one.
+
+    标签页的标题：产品名，agent 有自己的名字时，名字放在前面。
+    """
     return f"{agent} · {PRODUCT_NAME}" if agent and agent != PRODUCT_NAME else PRODUCT_NAME
 
 
@@ -110,7 +123,13 @@ def load_assets(
 
     `{{version}}` in the page, its manifest and its service worker is filled in here, and
     `{{title}}` in the page: the agent's name is the one thing a person types, so it goes in last
-    and escaped, and is never read as a placeholder itself."""
+    and escaped, and is never read as a placeholder itself.
+
+    页面的每个文件，只读一次，再加一个版本号：其中任何一个文件变了，版本号就变。
+
+    页面、它的 manifest 和它的 service worker 里的 `{{version}}` 在这里填上，页面里的 `{{title}}` 也
+    一样： agent 的名字是唯一由人输入的东西，所以最后才填，而且要转义，它本身也绝不会被当成占位符。
+    """
     found: dict[str, bytes] = {}
     for path in sorted(directory.iterdir()):
         if path.is_file() and path.suffix in _TYPES and not path.name.startswith("."):
@@ -134,7 +153,10 @@ def load_assets(
 
 
 def sse(event: str, data: Any, event_id: int | None = None) -> bytes:
-    """One server-sent event. JSON never contains a raw newline, so one `data:` line is enough."""
+    """One server-sent event. JSON never contains a raw newline, so one `data:` line is enough.
+
+    一个 server-sent event。JSON 里不会有裸换行，所以一行 `data:` 就够了。
+    """
     lines = [f"id: {event_id}"] if event_id is not None else []
     lines.append(f"event: {event}")
     lines.append("data: " + json.dumps(data, ensure_ascii=False, separators=(",", ":")))
@@ -142,7 +164,7 @@ def sse(event: str, data: Any, event_id: int | None = None) -> bytes:
 
 
 class Window:
-    """At most `count` hits in any `seconds`."""
+    """At most `count` hits in any `seconds`.  任意 `seconds` 秒内最多 `count` 次。"""
 
     def __init__(self, count: int, seconds: float) -> None:
         self.count = count
@@ -150,7 +172,10 @@ class Window:
         self._hits: deque[float] = deque()
 
     def blocked(self, now: float) -> float | None:
-        """How long until a hit would be allowed, or None if one would be. Counts nothing."""
+        """How long until a hit would be allowed, or None if one would be. Counts nothing.
+
+        还要多久才允许下一次；如果现在就允许，返回 None。不计数。
+        """
         while self._hits and self._hits[0] <= now - self.seconds:
             self._hits.popleft()
         if len(self._hits) >= self.count:
@@ -158,7 +183,10 @@ class Window:
         return None
 
     def hit(self, now: float) -> float | None:
-        """None if this hit is allowed (and counted), else how long until one would be."""
+        """None if this hit is allowed (and counted), else how long until one would be.
+
+        如果这一次被允许（并计数），返回 None；否则返回还要等多久。
+        """
         wait = self.blocked(now)
         if wait is None:
             self._hits.append(now)
@@ -166,7 +194,10 @@ class Window:
 
 
 class Strikes:
-    """Failed attempts counted per source: `count` in any `seconds`, then that source waits."""
+    """Failed attempts counted per source: `count` in any `seconds`, then that source waits.
+
+    按来源统计失败的尝试：任意 `seconds` 秒内 `count` 次，之后这个来源就要等。
+    """
 
     def __init__(self, count: int, seconds: float, *, remember: int = PAIR_SOURCES) -> None:
         self.count = count
@@ -175,7 +206,10 @@ class Strikes:
         self._windows: dict[str, Window] = {}
 
     def wait(self, source: str, now: float) -> float | None:
-        """How long until `source` may try again, or None if it may now."""
+        """How long until `source` may try again, or None if it may now.
+
+        `source` 还要等多久才能再试；现在就能试，返回 None。
+        """
         window = self._windows.get(source)
         return window.blocked(now) if window is not None else None
 
@@ -189,7 +223,10 @@ class Strikes:
 
     def _forget(self, now: float) -> None:
         """Make room: drop the sources that have nothing recent against them, and if there are
-        none, the one that has been here longest."""
+        none, the one that has been here longest.
+
+        腾地方：丢掉近期没有任何记录的来源；如果一个都没有，就丢掉在这里待得最久的那个。
+        """
         for source in [s for s, w in self._windows.items() if w.blocked(now) is None]:
             del self._windows[source]
         if len(self._windows) >= self.remember:
@@ -226,10 +263,13 @@ class WebApi:
         self.auth = app.web_auth
         # A project's chat belongs to the page the browser already has, so it is handed that
         # page's files and version: its own assistant name must not make them differ.
+        # 项目的聊天属于浏览器已经有的那个页面，所以交给它的是那个页面的文件和版本：它自己的助手名字
+        # 不能让它们变得不同。
         self.assets, self.version = assets or load_assets(agent=app.config.agent.name)
         self._pairing = Strikes(*PAIR_ATTEMPTS)
 
     # ---- who is asking -----------------------------------------------------------------
+    # ---- 谁在请求 ----
     def _token(self, request: Request) -> str:
         return request.cookies.get(COOKIE, "")
 
@@ -248,6 +288,7 @@ class WebApi:
         return JSONResponse(data, status_code=status, headers={"Cache-Control": "no-store"})
 
     # ---- the page and its files ---------------------------------------------------------
+    # ---- 页面和它的文件 ----
     def _asset(self, request: Request, name: str, *, cache: str = "no-cache") -> Response:
         asset = self.assets.get(name)
         if asset is None:
@@ -270,6 +311,7 @@ class WebApi:
         return self._asset(request, request.path_params["name"])
 
     # ---- signing in -------------------------------------------------------------------
+    # ---- 登录 ----
     async def pair(self, request: Request) -> Response:
         now = self.app.clock.now()
         source = request.client.host if request.client else ""
@@ -345,6 +387,7 @@ class WebApi:
         )
 
     # ---- the conversation --------------------------------------------------------------
+    # ---- 对话 ----
     def turn_json(self, turn: Turn) -> dict[str, Any]:
         data = turn.to_json()
         ids = turn.meta.get("approval_ids")
@@ -370,6 +413,11 @@ class WebApi:
 
         Uploads arrive as temporary files; leaving the form open would keep them (and any disk
         they spilled onto) until the garbage collector got round to them.
+
+        页面的表单里有什么，完整读出来，再关上。
+
+        上传的文件是以临时文件的形式到达的；表单一直开着，就会一直占着它们（以及它们溢出去占用的磁盘），
+        直到垃圾回收想起它们。
         """
         async with request.form(max_files=MAX_IMAGES + 2, max_fields=12) as form:
 
@@ -398,7 +446,7 @@ class WebApi:
             return Sent(text_field("text"), client_id, images, voice)
 
     async def messages(self, request: Request) -> Response:
-        session = self._need(request)  # before parsing uploads
+        session = self._need(request)  # before parsing uploads / 在解析上传文件之前
         try:
             authority = self.app.actor_snapshot(session.principal_id)
         except AccessDenied as exc:
@@ -406,6 +454,7 @@ class WebApi:
         if not request.headers.get("content-type", "").startswith("multipart/form-data"):
             raise HTTPException(415, "Send the message as a form.")
         sent = await self._read_message(request)
+        # 读取上传文件的时候，可能正好撞上设备或成员被撤销
         self._need(request)  # Upload reading can overlap device or membership revocation.
         try:
             accepted = await self.ingress.owner_message(
@@ -443,11 +492,13 @@ class WebApi:
                 "Cache-Control": "private, no-store",
                 "Content-Disposition": "inline",
                 # Whatever the bytes turn out to be, they may not run anything or load anything.
+                # 不管这些字节到底是什么，它们都不能运行任何东西，也不能加载任何东西。
                 "Content-Security-Policy": "default-src 'none'; sandbox",
             },
         )
 
     # ---- approvals and status ---------------------------------------------------------
+    # ---- 审批和状态 ----
     async def approvals(self, request: Request) -> Response:
         self._need(request)
         return self._json({"pending": [approval_json(a) for a in self.app.approvals.pending()]})
@@ -521,12 +572,15 @@ class WebApi:
     async def health(self, request: Request) -> Response:
         # A local setup command proves the listener belongs to its home before configuring a
         # proxy. This response contains only a signature of caller-supplied random bytes.
+        # 本地的配置命令用来证明：监听的服务确实属于它的家目录，之后才去配置代理。这个响应里只有调用
+        # 方给的随机字节的签名。
         challenge = request.query_params.get("challenge", "")
         if not re.fullmatch(r"[0-9a-f]{32}", challenge):
             raise HTTPException(400, "A fresh probe challenge is required.")
         return self._json({"proof": probe_signature(self.app.db, challenge)})
 
     # ---- live updates -------------------------------------------------------------------
+    # ---- 实时更新 ----
     def _recent_approvals(self) -> list[dict[str, Any]]:
         return [approval_json(a) for a in self.app.approvals.recent(20)]
 
@@ -548,6 +602,7 @@ class WebApi:
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-store",
+                # 反向代理不能把事件扣住不发
                 "X-Accel-Buffering": "no",  # a reverse proxy must not hold the events back
             },
         )
@@ -578,6 +633,8 @@ class WebApi:
         def event_frame(event: str, data: Any, event_id: int | None = None) -> bytes:
             # Every yield may wait on a slow browser. Recheck each frame, including frames
             # already collected in this batch, before any more private content leaves.
+            # 每一次 yield 都可能在等一个很慢的浏览器。在更多私人内容离开之前，要对每一帧（包括这一
+            # 批里已经收集好的帧）再检查一遍。
             authorize()
             return sse(event, data, event_id)
 
@@ -605,6 +662,7 @@ class WebApi:
                 event = await sub.next(TICK_S)
                 if self.stop.is_set():
                     break
+                # 安静的流在撤销之后，也会很快关闭。
                 authorize()  # Quiet streams also close promptly after revocation.
                 spoke = False
                 for turn in app.transcript.after(last_sent):
@@ -630,10 +688,14 @@ class WebApi:
                 if assistant_changed:
                     # A nudge carries no proposal, credential or task content. The browser
                     # reloads its own authorized cards; durable state survives missed nudges.
+                    # 提醒本身不带任何提议、凭据或任务内容。浏览器自己重新加载它有权看的卡片；持久的
+                    # 状态不会因为漏掉提醒而丢失。
                     yield event_frame("assistant_changed", {})
                     spoke = True
                 # Snapshot replacement tolerates missed nudges and a sleeping phone. Previews
                 # have no SSE id: only committed transcript turns advance Last-Event-ID.
+                # 整体替换快照，能容忍漏掉的提醒，也能容忍休眠的手机。预览没有 SSE id：只有已提交的
+                # 对话回合，才会推进 Last-Event-ID。
                 current_drafts = app.live.response_drafts()
                 if current_drafts != drafts:
                     drafts = current_drafts
@@ -641,6 +703,8 @@ class WebApi:
                     spoke = True
                 # Approvals are decided from other places too (Telegram, the terminal, which is
                 # another process): compare with the database rather than wait for a nudge.
+                # 审批也会在别的地方决定（Telegram、终端，那是另一个进程）：直接和数据库对比，不要等
+                # 提醒。
                 current = self._recent_approvals()
                 if current != approvals:
                     approvals = current
@@ -659,6 +723,7 @@ class WebApi:
             sub.close()
 
     # ---- wiring -----------------------------------------------------------------------
+    # ---- 接线 ----
     def routes(self) -> list[Route]:
         return [
             Route("/", self.index),
@@ -685,7 +750,10 @@ class WebApi:
 
 def body_limit_for(app: App) -> Callable[[str, str], int]:
     """How much body each route may receive: a message may carry pictures and a recording; nothing
-    else sends more than a few lines of JSON."""
+    else sends more than a few lines of JSON.
+
+    每条路由最多接收多大的请求体：一条消息可以带图片和录音；其他的只发几行 JSON。
+    """
     media = app.config.media
     message = MAX_IMAGES * media.max_image_bytes + media.max_voice_bytes + 256 * 1024
 
@@ -727,7 +795,10 @@ def build_web_app(
     secure: bool,
     wake: Callable[[], None] = lambda: None,
 ) -> Any:
-    """The ASGI application: routes, behind the request checks."""
+    """The ASGI application: routes, behind the request checks.
+
+    ASGI 应用：路由，挡在各项请求检查后面。
+    """
     api = WebApi(app, ingress, stop=stop, secure=secure, wake=wake)
     inner = Starlette(
         routes=api.routes(),

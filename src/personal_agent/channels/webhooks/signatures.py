@@ -16,6 +16,24 @@ Every comparison takes the same time whatever the input. The body is read exactl
 parsing JSON and writing it again changes bytes, and a signature is over bytes.
 
 Nothing in a `Rejected` message comes from the request, so it is safe to log.
+
+webhook 发送方如何证明自己的身份。
+
+一条路由在 config.toml 里固定使用一种方案。方案绝不从请求里推断：谁能选择怎么检查一次投递，谁就会选
+最弱的那种。
+
+- github：签的是请求体；重放的投递由它的投递 id 拦下（收件箱记着见过的那些）。
+- gitlab：什么都不签，只有一个明文传输的共享 token；重放由投递 id 拦下。GitLab 提供签名 token 时，
+用 `standard`，它是两者中更强的。
+- standard：签的是 id + 时间戳 + 请求体；重放由时间戳窗口和 id 拦下（Standard Webhooks，
+Svix 和较新的 GitLab 用的方案）。
+- generic：签的是时间戳 + 请求体；重放由时间戳窗口和签名本身拦下（给脚本用：`pa webhooks send`，
+或者 curl 加 openssl）。
+
+每次比较花的时间都一样，不管输入是什么。请求体按到达时的样子原样读取：解析 JSON 再写回去会改变字节，
+而签名是对字节做的。
+
+`Rejected` 的消息里，没有任何东西来自请求，所以可以放心写进日志。
 """
 
 from __future__ import annotations
@@ -46,11 +64,17 @@ _NOT_NAME = re.compile(r"[^a-z0-9.]+")
 
 class Rejected(Exception):
     """The delivery is not proven to come from the sender. The text is for the owner's log; the
-    sender is told nothing."""
+    sender is told nothing.
+
+    这次投递没能证明来自发送方。文字是写给主人的日志看的；发送方什么也不会被告知。
+    """
 
 
 class SecretProblem(ValueError):
-    """A route's secret cannot be used. The text says what is wrong and what to do."""
+    """A route's secret cannot be used. The text says what is wrong and what to do.
+
+    一条路由的密钥用不了。文字里说明哪里不对，以及该怎么办。
+    """
 
 
 @dataclass(frozen=True)
@@ -62,8 +86,12 @@ class Verified:
 
 
 # ---- secrets -------------------------------------------------------------------------------
+# ---- 密钥 ----
 def secret_key(scheme: str, secret: str) -> bytes:
-    """The bytes a route's secret stands for under its scheme, or `SecretProblem`."""
+    """The bytes a route's secret stands for under its scheme, or `SecretProblem`.
+
+    一条路由的密钥在它的方案下代表的字节，或者 `SecretProblem`。
+    """
     if scheme not in SCHEMES:
         raise SecretProblem(f"unknown scheme {scheme!r}")
     if not secret.strip():
@@ -86,7 +114,7 @@ def secret_key(scheme: str, secret: str) -> bytes:
 
 
 def new_secret(scheme: str) -> str:
-    """A fresh secret in the shape `scheme` expects."""
+    """A fresh secret in the shape `scheme` expects.  一个新的密钥，形状是 `scheme` 所期望的。"""
     raw = secrets.token_bytes(32)
     if scheme == "standard":
         return _WHSEC + base64.b64encode(raw).decode("ascii")
@@ -94,6 +122,7 @@ def new_secret(scheme: str) -> str:
 
 
 # ---- checking ------------------------------------------------------------------------------
+# ---- 检查 ----
 def verify(
     scheme: str,
     key: bytes,
@@ -106,7 +135,12 @@ def verify(
     """Proof that `body` came from whoever holds the secret, or `Rejected`.
 
     `headers` may be spelled any way; a header sent twice must already be joined with ", " (that
-    can never verify, which is the point)."""
+    can never verify, which is the point).
+
+    证明 `body` 来自持有密钥的人，否则返回 `Rejected`。
+
+    `headers` 的写法不限；一个头发了两次的话，必须已经用 ", " 连起来了（那样永远验证不过，这正是目的）。
+    """
     h = {name.lower(): value for name, value in headers.items()}
     if scheme == "github":
         return _github(key, h, body)
@@ -121,6 +155,7 @@ def verify(
 
 def _github(key: bytes, h: dict[str, str], body: bytes) -> Verified:
     given = h.get("x-hub-signature-256", "")
+    # 旧的 sha1 头不接受
     if not given.startswith("sha256="):  # the sha1 header of old is not accepted
         raise Rejected("no X-Hub-Signature-256 header")
     if not _same(given[7:].lower(), _hmac_hex(key, body)):
@@ -141,6 +176,7 @@ def _gitlab(key: bytes, h: dict[str, str]) -> Verified:
 
 
 def _standard(key: bytes, h: dict[str, str], body: bytes, now: float, tolerance_s: int) -> Verified:
+    # Svix 自己的头，算法相同
     prefix = "webhook" if "webhook-signature" in h else "svix"  # Svix's own headers, same maths
     message_id = h.get(f"{prefix}-id", "")
     stamp = h.get(f"{prefix}-timestamp", "")
@@ -151,9 +187,12 @@ def _standard(key: bytes, h: dict[str, str], body: bytes, now: float, tolerance_
     signed = f"{message_id}.{stamp}.".encode("latin-1", "replace") + body
     expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode("ascii")
     found = False
+    # 发送方轮换密钥期间，可能有好几个
     for candidate in signatures.split():  # several while the sender rotates its secret
         version, _, value = candidate.partition(",")
+        # `v1a` 是非对称的：不支持
         if version == "v1" and _same(value, expected):  # `v1a` is asymmetric: not supported
+            # 不提前退出：试了多少个，也不能成为一个信号
             found = True  # no early exit: how many were tried is not a signal
     if not found:
         raise Rejected("the signature does not match")
@@ -171,10 +210,13 @@ def _generic(key: bytes, h: dict[str, str], body: bytes, now: float, tolerance_s
         raise Rejected("the signature does not match")
     # Nothing else in this scheme is signed, so the signature is the delivery's identity: a
     # captured request replayed with another header is still the same delivery.
+    # 这个方案里没有别的东西被签名，所以签名就是这次投递的身份：把捕获到的请求换个头再重放，仍然是同
+    # 一次投递。
     return Verified(delivery=signature[:40])
 
 
 # ---- helpers -------------------------------------------------------------------------------
+# ---- 辅助函数 ----
 def _hmac_hex(key: bytes, message: bytes) -> str:
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
@@ -198,7 +240,12 @@ def norm_event(value: object) -> str:
     """An event's name in one spelling. GitHub's `pull_request`, GitLab's "Merge Request Hook" and
     what the owner wrote in `events` all come out alike. Only lower-case letters, digits, `_` and
     `.` survive, and at most 48 of them: a name is short and has no spaces or punctuation, which
-    is all that can be said for a word from the sender that is shown outside the data fence."""
+    is all that can be said for a word from the sender that is shown outside the data fence.
+
+    把一个事件的名字统一成一种写法。GitHub 的 `pull_request`、GitLab 的 "Merge Request Hook"，以及主
+    人在 `events` 里写的，最后都一样。只留下小写字母、数字、`_` 和 `.`，最多 48 个：名字应该短，没有
+    空格和标点；对一个出自发送方、又显示在数据围栏之外的词来说，也只能保证这么多。
+    """
     if not isinstance(value, str):
         return ""
     text = _NOT_NAME.sub("_", value.lower()).strip("_.")
@@ -211,12 +258,17 @@ def _id(value: str | None) -> str:
 
 def fallback_id(body: bytes, now: float) -> str:
     """An id for a delivery whose sender sent none: the same body on the same (UTC) day counts as
-    the same delivery, so a sender that retries is not heard twice."""
+    the same delivery, so a sender that retries is not heard twice.
+
+    给没有带 id 的发送方生成的投递 id：同一天（UTC）里相同的请求体，算同一次投递，所以重试的发送方不
+    会被听到两次。
+    """
     day = datetime.fromtimestamp(now, UTC).strftime("%Y%m%d")
     return f"sha256:{hashlib.sha256(body).hexdigest()[:32]}:{day}"
 
 
 # ---- the sending side ----------------------------------------------------------------------
+# ---- 发送方这一边 ----
 def sign(
     scheme: str,
     secret: str,
@@ -227,7 +279,11 @@ def sign(
     delivery: str = "",
 ) -> dict[str, str]:
     """The headers a sender of `scheme` would add to `body`: for `pa webhooks send` (a way to try a
-    route) and for the tests, which check every scheme against what its own documentation says."""
+    route) and for the tests, which check every scheme against what its own documentation says.
+
+    `scheme` 的发送方会给 `body` 加上的那些头：给 `pa webhooks send`（试一条路由的办法）用，也给测试
+    用，测试会拿每种方案去对照它自己文档里写的。
+    """
     key = secret_key(scheme, secret)
     stamp = str(int(now))
     delivery = delivery or uuid.uuid4().hex

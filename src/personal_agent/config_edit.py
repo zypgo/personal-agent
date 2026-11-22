@@ -1,4 +1,7 @@
-"""Small, validated edits to the owner's configuration, preserving comments and permissions."""
+"""Small, validated edits to the owner's configuration, preserving comments and permissions.
+
+对主人配置的小改动，经过校验，并保留注释和权限。
+"""
 
 from __future__ import annotations
 
@@ -16,11 +19,14 @@ from personal_agent.validation import problems
 
 
 class ConfigEditError(Exception):
-    """The configuration was not changed."""
+    """The configuration was not changed.  配置没有被改动。"""
 
 
 def set_section(path: Path, name: str, values: dict[str, Any]) -> None:
-    """Validate the whole resulting document before atomically replacing the file."""
+    """Validate the whole resulting document before atomically replacing the file.
+
+    先校验改完之后的整份文档，再原子地替换文件。
+    """
     temporary: str | None = None
     try:
         before = path.read_bytes() if path.exists() else None

@@ -5,6 +5,13 @@ It says so by holding a lock, and the daemon also writes a heartbeat. Everything
 (a command deciding whether to run the agent itself or hand over to the daemon, `pa status`,
 `pa service`) reads them here. This module is small and imports nothing heavy, so a command that
 only wants to know does not load the model SDK to find out.
+
+现在是谁在运行 agent。
+
+同一时间只有一个进程在运行 agent：后台守护进程，或者单独的一次 `pa chat` 或 `pa ask`。它通过持有一把
+锁来表明这一点，守护进程还会写一个心跳。所有需要知道的东西（一个命令要决定自己运行 agent 还是交给守
+护进程，`pa status`，`pa service`），都在这里读它们。这个模块很小，不导入任何重的东西，所以一个只想
+知道这件事的命令，不用为此加载模型 SDK。
 """
 
 from __future__ import annotations
@@ -34,6 +41,10 @@ class EngineLock:
     """Exclusive "I run the agent" lock. Held by the daemon, or by a lone CLI session.
 
     An advisory `flock`: the kernel releases it when the process dies, so it can never go stale.
+
+    排他的“我在运行 agent”锁。由守护进程持有，或者由单独的一次 CLI 会话持有。
+
+    一把建议性的 `flock`：进程死掉时由内核释放，所以它永远不会过期失效。
     """
 
     def __init__(self, path: Path) -> None:
@@ -67,7 +78,10 @@ class EngineLock:
         return self._fd is not None
 
     def holder_pid(self) -> int | None:
-        """The pid written by whoever holds the lock (only meaningful while it is held)."""
+        """The pid written by whoever holds the lock (only meaningful while it is held).
+
+        持有这把锁的人写下的 pid（只有在锁被持有时才有意义）。
+        """
         try:
             return int(self.path.read_text().strip())
         except (OSError, ValueError):
@@ -75,7 +89,7 @@ class EngineLock:
 
     @classmethod
     def is_taken(cls, path: Path) -> bool:
-        """True if some process currently holds the lock."""
+        """True if some process currently holds the lock.  现在有进程持有这把锁就返回 True。"""
         probe = cls(path)
         if probe.acquire():
             probe.release()

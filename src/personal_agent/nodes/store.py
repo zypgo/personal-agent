@@ -1,4 +1,7 @@
-"""The node's own saved receipts. If it is handed the same claim twice, the job starts only once."""
+"""The node's own saved receipts. If it is handed the same claim twice, the job starts only once.
+
+节点自己保存的回执。如果同一个领取被交给它两次，任务只会启动一次。
+"""
 
 from __future__ import annotations
 
@@ -137,6 +140,7 @@ class NodeStore:
         )
         timeout = float(payload.get("timeout_s", 900))
         # A server clock discrepancy may shorten work, but can never extend the local limit.
+        # 服务器的时钟偏差可能让工作变短，但绝不会延长本地的限制。
         remote_deadline = payload.get("deadline_at", now + timeout)
         if (
             not isinstance(remote_deadline, (int, float))

@@ -4,6 +4,12 @@
 `status` says what launchd and the agent itself report; `restart` starts it afresh; `logs` shows
 what it has been saying. Nothing here needs root, and nothing secret goes into the job file: the
 daemon reads `PA_HOME/.env` itself.
+
+`pa service`：让 agent 在后台持续运行，登录时启动（macOS）。
+
+`install` 为这个家目录写一个 LaunchAgent 并加载它；`uninstall` 把它停掉并移除；`status` 说明 launchd
+和 agent 自己报告了什么；`restart` 重新启动；`logs` 显示它一直在说什么。这里的任何东西都不需要 root，
+任务文件里也不会放任何秘密：守护进程自己读取 `PA_HOME/.env`。
 """
 
 from __future__ import annotations
@@ -39,12 +45,15 @@ app = typer.Typer(
 
 
 def manager_for(paths: Paths, *, python: str | None = None) -> ServiceManager:
-    """Where tests put a manager that does not touch the machine's launchd."""
+    """Where tests put a manager that does not touch the machine's launchd.
+
+    测试用的位置，放一个不碰这台机器 launchd 的管理器。
+    """
     return ServiceManager(paths, python=python)
 
 
 def pause(seconds: float) -> None:
-    """Where tests skip the waiting."""
+    """Where tests skip the waiting.  测试用的位置，跳过等待。"""
     time.sleep(seconds)
 
 
@@ -72,9 +81,14 @@ def follow(
 ) -> None:
     """Print what is added to `path` from now on, until `stop()` says so: a log that is rotated
     (a new file under the same name) is followed into its new file, one that is cut short is read
-    again from its start, and a line is only shown once it is complete."""
+    again from its start, and a line is only shown once it is complete.
+
+    从现在起，把 `path` 里新增的内容打印出来，直到 `stop()` 说停：日志被轮转（同名下换了新文件）时，
+    会跟着转到新文件里；被截短的，从头重新读；一行只有完整了才会显示。
+    """
     handle = None
     inode = None
+    # 还不存在的日志，从第一行开始读
     skip_existing = path.exists()  # a log that is not there yet is read from its first line
     try:
         while not stop():
@@ -100,6 +114,7 @@ def follow(
                 emit(line.decode("utf-8", "replace").rstrip("\n"))
                 continue
             if line:
+                # 只有半行：等剩下的
                 handle.seek(-len(line), os.SEEK_CUR)  # half a line: wait for the rest
             sleep(poll_s)
     finally:
@@ -108,8 +123,10 @@ def follow(
 
 
 # ---- status -------------------------------------------------------------------------------
+# ---- 状态 ----
 @app.callback()
 def _bare(ctx: typer.Context) -> None:
+    # 单独的 `pa service` 等同于 `pa service status`
     if ctx.invoked_subcommand is None:  # `pa service` alone is the same as `pa service status`
         status()
 
@@ -164,6 +181,7 @@ def status() -> None:
     try:
         with opened() as agent:
             state = daemon_state(agent)
+    # 配置坏了：已经说过了，这不是这个命令的事
     except typer.Exit:  # the config is broken: said already, and not this command's business
         return
     if state.kind == "daemon":
@@ -178,6 +196,7 @@ def status() -> None:
 
 
 # ---- install ------------------------------------------------------------------------------
+# ---- 安装 ----
 @app.command("install")
 def install(
     dry_run: Annotated[
@@ -289,12 +308,16 @@ def install(
 
 
 def _came_up(paths: Paths) -> bool:
-    """Wait for the agent itself to report in after launchd started its program."""
+    """Wait for the agent itself to report in after launchd started its program.
+
+    等 agent 自己在 launchd 启动它的程序之后报到。
+    """
     with console.status("Waiting for the agent to come up..."):
         return wait_for_agent(paths)
 
 
 # ---- uninstall, restart, logs -------------------------------------------------------------
+# ---- 卸载、重启和查看日志 ----
 @app.command("uninstall")
 def uninstall() -> None:
     """Stop the background service and remove its job file. Your data and logs stay."""

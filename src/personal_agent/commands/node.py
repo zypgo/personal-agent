@@ -1,4 +1,7 @@
-"""Register and run an owned computer, without provisioning cloud resources."""
+"""Register and run an owned computer, without provisioning cloud resources.
+
+注册并运行一台自己拥有的电脑，不去配置云资源。
+"""
 
 from __future__ import annotations
 

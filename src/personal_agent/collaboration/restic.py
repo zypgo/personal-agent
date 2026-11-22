@@ -4,6 +4,12 @@ This module never snapshots a live agent home. The existing snapshot/restore cod
 responsible for consistency, checksums and revoking authority restored from an old backup.
 Only local and SFTP repositories are accepted; credentials travel through a minimal child
 environment, never command arguments or diagnostic output.
+
+用 restic CLI 给经过校验的整个实例快照做加密存储。
+
+这个模块从不给一个运行中的 agent 家目录做快照。一致性、校验和，以及撤销从旧备份里还原出来的授权，仍
+由现有的快照/还原代码负责。只接受本地和 SFTP 的仓库；凭据通过一个最小化的子进程环境传递，绝不放在命
+令参数或诊断输出里。
 """
 
 from __future__ import annotations
@@ -168,7 +174,10 @@ class ResticArchive:
         return result.stdout
 
     def initialize(self) -> None:
-        """Explicitly create a new encrypted repository; restic refuses an existing one."""
+        """Explicitly create a new encrypted repository; restic refuses an existing one.
+
+        明确地新建一个加密仓库；restic 会拒绝已经存在的仓库。
+        """
         asyncio.run(self._run(["init"], cwd=Path.cwd()))
 
     def backup(self, snapshot: Path) -> str:
@@ -184,6 +193,7 @@ class ResticArchive:
             raise ResticError("Keep the restic repository outside the snapshot directory.")
         # Only manifest-listed files are uploaded: arbitrary extra files in a snapshot
         # directory must not silently become part of the encrypted backup.
+        # 只上传清单里列出的文件：快照目录里任意多出来的文件，不能悄悄变成加密备份的一部分。
         with tempfile.TemporaryDirectory(prefix="pa-restic-input-") as temp:
             listing = Path(temp) / "files"
             listing.write_bytes(
@@ -210,6 +220,8 @@ class ResticArchive:
             )
         # A caller must leave this offline snapshot untouched during upload. Report a
         # changed source as unconfirmed even if restic managed to store a snapshot ID.
+        # 调用方在上传期间，必须保持这份离线快照不动。如果源头变了，即使 restic 已经存下了一个快照
+        # ID，也要报告为未确认。
         if verify_snapshot(snapshot) != manifest:
             raise ResticError("The snapshot changed during backup; inspect the repository.")
         try:
@@ -292,13 +304,18 @@ class ResticArchive:
             verify_snapshot(downloaded)
             # Never start the restored files directly: this path revokes old sessions,
             # invitations/nodes/channel bindings and holds old timers/side effects.
+            # 绝不要直接启动还原出来的文件：这条路径会撤销旧的会话、邀请、节点和渠道绑定，并搁置旧的
+            # 定时任务和副作用。
             return restore_snapshot(downloaded, target)
 
     def check(self) -> None:
         asyncio.run(self._run(["check", "--read-data"], cwd=Path.cwd()))
 
     def forget(self, *, keep_last: int, apply: bool = False) -> int:
-        """Preview by default. Explicit application never runs unscoped prune or forget."""
+        """Preview by default. Explicit application never runs unscoped prune or forget.
+
+        默认只预览。明确地应用，也绝不会运行不限定范围的 prune 或 forget。
+        """
         if type(keep_last) is not int or not 1 <= keep_last <= 10000:
             raise ResticError("Keep between 1 and 10000 snapshots.")
         args = ["forget", "--tag", self.tag, "--group-by", "tags", "--keep-last", str(keep_last)]
@@ -306,6 +323,7 @@ class ResticArchive:
             args.append("--dry-run")
         output = asyncio.run(self._run(args, cwd=Path.cwd()))
         # restic emits no JSON groups when this namespace contains no snapshots.
+        # 这个命名空间里没有快照时，restic 不会输出任何 JSON 分组。
         if not output.strip():
             return 0
         try:

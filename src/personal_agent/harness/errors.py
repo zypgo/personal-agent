@@ -3,6 +3,11 @@
 The inbox needs to know whether a failure is the *event's* fault (a bug triggered by this
 input: counts toward the poison-pill limit) or the *environment's* (network down, rate limit,
 bad or missing API key: retry later, never kill the event).
+
+运行失败的分类。
+
+收件箱需要知道，一次失败是*事件*的错（这个输入触发的 bug：计入毒丸上限），还是*环境*的错（断网、限流、
+API 密钥不对或缺失：稍后重试，绝不杀掉事件）。
 """
 
 from __future__ import annotations
@@ -26,15 +31,24 @@ __all__ = [
 
 
 class ModelUnavailable(Exception):
-    """The model endpoint cannot be used at all (for example, no API key configured)."""
+    """The model endpoint cannot be used at all (for example, no API key configured).
+
+    模型端点完全用不了（比如没有配置 API 密钥）。
+    """
 
 
 class PreferencesProblem(Exception):
-    """The owner's preferences could not be read; the run was stopped on purpose."""
+    """The owner's preferences could not be read; the run was stopped on purpose.
+
+    主人的偏好读不出来；这次运行是有意停掉的。
+    """
 
 
 class RunTimedOut(Exception):
-    """A run took longer than `runtime.run_timeout_s` and was stopped."""
+    """A run took longer than `runtime.run_timeout_s` and was stopped.
+
+    一次运行超过了 `runtime.run_timeout_s`，被停掉了。
+    """
 
 
 @dataclass(frozen=True)
@@ -113,4 +127,6 @@ def classify(exc: BaseException) -> Failure:
         return Failure(True, 30.0, text)
     # Everything else (including MaxTurnsExceeded, ModelBehaviorError, UserError and 4xx request
     # errors) is attributable to this event or to our own code: it counts toward the attempt limit.
+    # 其他一切（包括 MaxTurnsExceeded、ModelBehaviorError、UserError 和 4xx 请求错误），都可归因于这
+    # 个事件，或者我们自己的代码：它计入尝试次数的上限。
     return Failure(False, 0.0, text)

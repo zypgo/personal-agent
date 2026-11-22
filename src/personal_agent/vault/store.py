@@ -9,6 +9,18 @@ assistant reads next. The product keeps to its own corners of it and leaves the 
     daily/     a line or two for each day
 
 Every change the assistant makes is remembered, so it can be undone.
+
+知识库：一个 Markdown 笔记的文件夹，可以读、写、搜索和撤销。
+
+这个文件夹就是 Obsidian 打开的，所以它是真相：你在 Obsidian 里改的笔记，就是助手接下来读到的。产品只
+待在它自己的那几个角落里，其余的不碰。
+
+    wiki/ 学到的东西，写成互相链接的笔记（助手写在这里）
+    raw/ 从外部进来的东西，保持原样，之后绝不改动
+    threads/ 交给另一个助手的每个任务各一条笔记
+    daily/ 每天一两行
+
+助手做的每个改动都会被记住，所以可以撤销。
 """
 
 from __future__ import annotations
@@ -59,15 +71,18 @@ NOTES_HEADING = "笔记"
 
 
 class VaultError(ValueError):
-    """The message is for the person (or the model) who asked, in plain words."""
+    """The message is for the person (or the model) who asked, in plain words.
+
+    消息是写给提出请求的人（或模型）看的，用平实的话。
+    """
 
 
 class VaultConflict(VaultError):
-    """The note changed after it was read."""
+    """The note changed after it was read.  这条笔记在被读取之后又变了。"""
 
 
 class VaultMissing(VaultError):
-    """There is no such note."""
+    """There is no such note.  没有这样的笔记。"""
 
 
 @dataclass(frozen=True)
@@ -92,7 +107,10 @@ class Note:
 
     @property
     def outside(self) -> bool:
-        """The words were not written by the owner or by this assistant: they are data."""
+        """The words were not written by the owner or by this assistant: they are data.
+
+        这些话不是主人或这个助手写的：它们是数据。
+        """
         return self.origin in ("agent", "web", "tainted") or self.path.startswith("raw/")
 
 
@@ -117,7 +135,10 @@ def revision(text: str) -> str:
 
 
 def clean_path(rel: str, *, strict: bool = False) -> str:
-    """A note's path inside the vault, in one form: `folder/name.md`, Unicode-normalised."""
+    """A note's path inside the vault, in one form: `folder/name.md`, Unicode-normalised.
+
+    一条笔记在知识库里的路径，统一成一种形式：`folder/name.md`，做了 Unicode 规范化。
+    """
     if not isinstance(rel, str):
         raise VaultError("路径要写成文字。")
     raw = unicodedata.normalize("NFC", scrub_surrogates(rel)).strip().replace("\\", "/")
@@ -168,7 +189,10 @@ class Vault:
         return self.root.is_dir()
 
     def _full(self, rel: str) -> Path:
-        """The file for a clean path, refusing to pass through a link out of the folder."""
+        """The file for a clean path, refusing to pass through a link out of the folder.
+
+        一个干净路径对应的文件，拒绝穿过一个通往文件夹之外的链接。
+        """
         here = self.root
         for part in rel.split("/"):
             here = here / part
@@ -183,7 +207,11 @@ class Vault:
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
         """One writer at a time, across threads and across processes (the page, the daemon and a
-        command may all write). Taking it again from inside is fine."""
+        command may all write). Taking it again from inside is fine.
+
+        同一时间只有一个写入者，跨线程也跨进程（页面、守护进程和一个命令都可能写）。从里面再次获取它
+        是可以的。
+        """
         with self._mutex:
             fd: int | None = None
             if self._depth == 0 and self._lock_path is not None:
@@ -284,7 +312,10 @@ class Vault:
         return self.index.refresh()
 
     def listing(self, folder: str = "", *, actor: Actor = Actor.USER) -> dict[str, Any]:
-        """The folders and notes directly inside `folder`, for browsing."""
+        """The folders and notes directly inside `folder`, for browsing.
+
+        `folder` 里直接包含的文件夹和笔记，用于浏览。
+        """
         entries = self.index.refresh()
         base = unicodedata.normalize("NFC", folder).strip("/")
         prefix = base + "/" if base else ""
@@ -344,7 +375,10 @@ class Vault:
     # ---- writing ---------------------------------------------------------------------
     def _allowed(self, path: str, action: str, actor: Actor) -> None:
         """What the assistant may do where. The owner (the web page) and the product itself may
-        write anywhere inside the folder."""
+        write anywhere inside the folder.
+
+        助手在哪里可以做什么。主人（网页）和产品自己，可以写文件夹里的任何位置。
+        """
         if actor in (Actor.USER, Actor.SYSTEM):
             return
         top = path.split("/")[0]
@@ -440,6 +474,7 @@ class Vault:
         history: bool,
     ) -> Written:
         full = self._full(path)
+        # 不管进来的是什么，它都可以写成 UTF-8
         new = scrub_surrogates(new)  # whatever came in, it can be written as UTF-8
         version = self._record(path, action, actor, run_id, old, new) if history else None
         try:
@@ -467,7 +502,14 @@ class Vault:
         `create` fails if the note exists. `append` adds to the end (or to the end of the section
         called `heading`). `section` replaces that section. `replace` rewrites the whole note and
         needs `rev`, the revision that was read, so that a change made in Obsidian meanwhile is
-        never lost silently."""
+        never lost silently.
+
+        创建或修改一条笔记。
+
+        `create` 在笔记已存在时失败。`append` 加到末尾（或者加到叫 `heading` 的那一节的末尾）。
+        `section` 替换那一节。`replace` 重写整条笔记，并且需要 `rev`，也就是读到的那个修订版本，这样
+        期间在 Obsidian 里做的改动，绝不会悄悄丢失。
+        """
         if mode not in ("create", "append", "section", "replace"):
             raise VaultError("mode 只能是 create、append、section 或 replace。")
         path = clean_path(rel, strict=True)
@@ -517,20 +559,28 @@ class Vault:
                 except (VaultError, OSError):
                     # The note is saved; a line that could not be added to the log must not make
                     # the caller think it was not (and write it a second time).
+                    # 笔记已经保存了；一行没能加进日志，不能让调用方以为没保存（然后又写一遍）。
                     log.warning("could not add %s to the log", path, exc_info=True)
         return Written(result.path, result.rev, result.created, result.version, notice)
 
     @staticmethod
     def _keep_properties(old: str, text: str) -> str:
         """A rewrite that carries no properties of its own keeps the note's (tags, aliases, status
-        are the owner's work, and a model that left them out did not mean to delete them)."""
+        are the owner's work, and a model that left them out did not mean to delete them).
+
+        一次不带自己属性的重写，会保留这条笔记原有的属性（标签、别名、状态是主人的工作，漏掉它们的模
+        型并不是想删掉它们）。
+        """
         before, after = md.parse(old), md.parse(text)
         if before.front_raw is None or after.front_raw is not None:
             return text
         return f"---\n{before.front_raw}\n---\n{text.lstrip(chr(10))}"
 
     def _label(self, text: str, origin: str) -> str:
-        """Add `origin` to a new note's properties when it does not say whose words it holds."""
+        """Add `origin` to a new note's properties when it does not say whose words it holds.
+
+        一条新笔记的属性里没有说明它是谁的话时，加上 `origin`。
+        """
         parsed = md.parse(text)
         if parsed.front_error is not None or "origin" in parsed.front:
             return text
@@ -542,7 +592,12 @@ class Vault:
         """Settle whose words a note holds, for what the assistant writes. It cannot do that by
         writing it into the properties: a new note is the assistant's (a raw note is data from
         outside), an old note keeps whose it was, and a note that now holds words from outside (the
-        run had read a web page or an agent's report) says so, even when it was the owner's."""
+        run had read a web page or an agent's report) says so, even when it was the owner's.
+
+        为助手写的内容，确定一条笔记里是谁的话。它不能靠写进属性来做到这一点：新笔记是助手的（raw 笔
+        记是来自外部的数据），旧笔记保持它原来是谁的，而一条现在含有外部的话（这次运行读过一个网页或
+        一个 agent 的报告）的笔记，会这么说明，即使它原来是主人的。
+        """
         parsed = md.parse(new)
         if parsed.front_error is not None:
             raise VaultError("文件开头 --- 之间的属性写得不对，请改好再写。")
@@ -581,8 +636,12 @@ class Vault:
         return f"---\n{parsed.front_raw}\n---\n{body}"
 
     # ---- system writes: notes the product keeps up to date ---------------------------
+    # ---- 系统写入：产品保持更新的笔记 ----
     def put(self, rel: str, text: str, *, history: bool = False) -> Written:
-        """Write a note the product generates (index, thread, day). No area rules, no undo history."""
+        """Write a note the product generates (index, thread, day). No area rules, no undo history.
+
+        写一条产品生成的笔记（索引、线索、日期）。没有区域规则，没有撤销历史。
+        """
         path = clean_path(rel)
         text = scrub_surrogates(text)
         with self._locked():
@@ -600,7 +659,11 @@ class Vault:
         append: dict[str, str] | None = None,
     ) -> Written | None:
         """Keep the parts of a note that the product owns up to date and leave the rest as it is:
-        properties, and sections by heading. Returns None when the note is missing."""
+        properties, and sections by heading. Returns None when the note is missing.
+
+        让产品拥有的那部分笔记保持更新，其余的保持原样：属性，以及按标题划分的各节。笔记不存在时返回
+        None。
+        """
         path = clean_path(rel)
         with self._locked():
             old = self._read_file(path)
@@ -634,7 +697,13 @@ class Vault:
         """Keep something that came from outside, as it came: `raw/<folder>/<day>-<title>-<key>.md`.
 
         The same `key` always names the same note, so saving twice saves once. Credentials in the
-        text are cut out. Returns the note's path and whether it was new."""
+        text are cut out. Returns the note's path and whether it was new.
+
+        保留来自外部的东西，保持原样：`raw/<folder>/<day>-<title>-<key>.md`。
+
+        同一个 `key` 总是指同一条笔记，所以保存两次等于只保存一次。文本里的凭据会被剪掉。返回这条笔
+        记的路径，以及它是不是新的。
+        """
         title, body = scrub_surrogates(title), scrub_surrogates(body)
         slug = md.slugify(title, limit=36)
         short = re.sub(r"[^A-Za-z0-9]", "", key)[-8:] or revision(key)[:8]
@@ -654,15 +723,19 @@ class Vault:
         return path, True
 
     # ---- the log and the notes that follow along -------------------------------------
+    # ---- 日志，以及跟着变的笔记 ----
     def note_change(self, path: str, what: str, actor: Actor) -> None:
-        """One line in `wiki/log.md` for a change someone made, newest at the bottom."""
+        """One line in `wiki/log.md` for a change someone made, newest at the bottom.
+
+        `wiki/log.md` 里为某人做的一次改动写的一行，最新的在最下面。
+        """
         if path in GENERATED:
             return
         who = {Actor.USER: "你", Actor.DREAM: "夜里整理"}.get(actor, "栖序")
         self.log_line(what, f"[[{path.removesuffix('.md')}]] ({who})")
 
     def log_line(self, what: str, detail: str) -> None:
-        """One dated line in `wiki/log.md`."""
+        """One dated line in `wiki/log.md`.  `wiki/log.md` 里一行带日期的内容。"""
         self.append_log(f"## [{self._stamp()}] {what} | {detail}")
 
     def append_log(self, line: str) -> None:
@@ -683,6 +756,7 @@ class Vault:
             self._save(LOG_NOTE, "generate", Actor.SYSTEM, None, None, new, history=False)
 
     # ---- history and undo ------------------------------------------------------------
+    # ---- 历史和撤销 ----
     def history(self, rel: str, *, limit: int = 20) -> list[dict[str, Any]]:
         path = clean_path(rel)
         rows = self.db.query(
@@ -704,7 +778,11 @@ class Vault:
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         """The latest changes to notes, newest first, each with the run that made it (so that a
-        whole run can be undone with `revert_run`)."""
+        whole run can be undone with `revert_run`).
+
+        最近对笔记的改动，最新的在前，每条都带着做出它的那次运行（这样整次运行可以用 `revert_run` 撤
+        销）。
+        """
         rows = self.db.query(
             """SELECT id, path, action, actor, run_id, created_at FROM vault_versions
                WHERE action != 'generate' ORDER BY id DESC LIMIT ?""",
@@ -713,7 +791,7 @@ class Vault:
         return [dict(row) for row in rows]
 
     def restore(self, version_id: int, *, actor: Actor = Actor.USER) -> str:
-        """Put a note back the way it was before one change."""
+        """Put a note back the way it was before one change.  让一条笔记回到某次改动之前的样子。"""
         row = self.db.one("SELECT * FROM vault_versions WHERE id=?", (version_id,))
         if row is None:
             raise VaultError("没有这个版本。")
@@ -727,7 +805,11 @@ class Vault:
 
     def revert_run(self, run_id: str) -> tuple[list[str], list[str]]:
         """Undo everything one run changed. A note someone edited since is left as it is and
-        reported. Returns `(undone, left alone)`."""
+        reported. Returns `(undone, left alone)`.
+
+        撤销一次运行改动的全部内容。之后有人编辑过的笔记保持原样，并报告出来。返回
+        `(撤销了的, 没动的)`。
+        """
         rows = self.db.query(
             "SELECT * FROM vault_versions WHERE run_id=? AND action != 'revert' ORDER BY id DESC",
             (run_id,),
@@ -777,7 +859,10 @@ class Vault:
 
     # ---- checking --------------------------------------------------------------------
     def lint(self) -> list[Issue]:
-        """Things in the notes worth a look. It only reports; it changes nothing."""
+        """Things in the notes worth a look. It only reports; it changes nothing.
+
+        笔记里值得看一眼的东西。它只报告，不改动任何东西。
+        """
         entries = self.index.refresh()
         issues: list[Issue] = []
         linked_from_wiki: set[str] = set()
@@ -823,7 +908,10 @@ class Vault:
         return found
 
     def backlog(self, limit: int = 20) -> list[Entry]:
-        """Captured material nothing in `wiki/` points to yet, oldest first."""
+        """Captured material nothing in `wiki/` points to yet, oldest first.
+
+        已经捕获、但 `wiki/` 里还没有任何东西指向它的材料，最旧的在前。
+        """
         entries = self.index.refresh()
         linked: set[str] = set()
         for path, entry in entries.items():
@@ -838,6 +926,7 @@ class Vault:
         return waiting[:limit]
 
     # ---- setting up ------------------------------------------------------------------
+    # ---- 初始设置 ----
     def ensure(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
 

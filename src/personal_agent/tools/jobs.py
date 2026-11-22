@@ -1,4 +1,7 @@
-"""Submit and check background jobs without tying up a chat worker."""
+"""Submit and check background jobs without tying up a chat worker.
+
+提交和查看后台任务，而不占住一个聊天的工作线程。
+"""
 
 from __future__ import annotations
 
@@ -119,7 +122,10 @@ async def ask_task_input_tool(
 
 
 def register_jobs(registry: ToolRegistry, cfg: Any = None) -> None:
-    """Saving a plan is a reversible state write; execution has a separate durable approval."""
+    """Saving a plan is a reversible state write; execution has a separate durable approval.
+
+    保存一份计划是一次可逆的状态写入；执行另有一次持久的批准。
+    """
     for name, tool, category, taints in [
         ("submit_job", submit_job_tool, Category.MEMORY, False),
         ("job_status", job_status_tool, Category.READ, True),

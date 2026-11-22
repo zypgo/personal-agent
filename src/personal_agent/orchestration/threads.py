@@ -13,6 +13,21 @@ The main assistant only hands the work out. From then on this keeper watches the
 
 Everything it needs is in the database, so a restart loses nothing: it carries on after the last
 event it handled, and a message is queued with a key, so queueing it again does nothing.
+
+交给其他 agent 的任务，像对话一样跟进。
+
+主助手只负责把活派出去。此后由这个看管者盯着任务记录（没有模型的轮询，这里也没有模型调用），并且：
+
+- 当有事轮到主人做时，用大白话说出来：一个问题、一个要看的结果、一个失败了或联系不上的任务。中间的进
+  展保持安静；
+- 一个任务看起来卡住时，提醒一次；有事等着主人时，最多提醒两次。服务没在运行的时间（升级、重启、机器
+  睡眠）
+不算在任何人头上，几条同时到期的提醒，合成一条消息说；
+- 一个任务完成一天后，把它收起来，这样聊天里就不会堆满旧的卡片；
+- 在知识库（`vault/`）里，为每个任务保留一篇笔记，以及每个结果的一份副本。
+
+它需要的一切都在数据库里，所以重启不会丢东西：它从上一个处理过的事件之后继续，消息排队时带着一个键，
+所以再排一次也没有效果。
 """
 
 from __future__ import annotations
@@ -58,6 +73,7 @@ BATCH = 300
 SHOWN = 200
 
 # What each kind of event adds to a task's note. `None` means it is not worth a line.
+# 每一种事件，往任务笔记里加什么。`None` 表示不值得写一行。
 _FIXED_LINES = {
     "task.approved": "你批准了，开始派发。",
     "question.answered": "你回答了。",
@@ -70,6 +86,7 @@ _STATE_LINES = {
     "cancelled": "已取消。",
 }
 # What goes into the day's note, once, for the events that matter to the owner.
+# 当天的笔记里，对主人重要的事件，每件只写一次的内容。
 _DAY_LINES = {
     "task.approved": "派出去了",
     "question.asked": "有问题等你回答",
@@ -82,7 +99,10 @@ _DAY_STATES = {"succeeded": "做完了", "failed": "没做成"}
 
 def _plain(text: object, limit: int) -> str:
     """What an agent wrote, as one short line that is safe to show: no hidden characters, no
-    credentials."""
+    credentials.
+
+    一个 agent 写的内容，压成可以安全显示的一小行：没有隐藏字符，没有凭据。
+    """
     return words.one_line(redact(strip_invisible(str(text or ""))), limit)
 
 
@@ -99,6 +119,7 @@ class ThreadKeeper:
         self._failures = 0
 
     # ---- the pieces ----------------------------------------------------------------------
+    # ---- 各个部分 ----
     @property
     def cfg(self) -> ThreadsConfig:
         return self.app.config.threads
@@ -112,13 +133,20 @@ class ThreadKeeper:
 
     def _tracked(self, task: sqlite3.Row) -> bool:
         """The tasks this keeper speaks about: the owner's own. What other members of a shared
-        project handed out is theirs to follow."""
+        project handed out is theirs to follow.
+
+        这个看管者会谈论的任务：主人自己的。一个共享项目里其他成员派出去的，由他们自己跟进。
+        """
         return bool(task["actor_id"] == self.app.space_owner_id)
 
     def _recorded(self, task: sqlite3.Row) -> bool:
         """Whether the task goes into the knowledge base. A project's notes are shared by its
         members, so only what the project can see is written there; the owner's own space keeps
-        everything."""
+        everything.
+
+        这个任务要不要进知识库。一个项目的笔记由它的成员共享，所以只写项目看得到的内容；主人自己的空
+        间保留一切。
+        """
         if self.app.vault is None:
             return False
         if task["visibility"] == "space":
@@ -128,6 +156,7 @@ class ThreadKeeper:
         )
 
     # ---- called when a task is handed out ------------------------------------------------
+    # ---- 任务派出去时调用 ----
     def adopt(
         self,
         task_id: str,
@@ -136,7 +165,10 @@ class ThreadKeeper:
         recipient: str | None = None,
         session_key: str = "",
     ) -> None:
-        """Remember where the task was handed out from, so that what comes of it is said there."""
+        """Remember where the task was handed out from, so that what comes of it is said there.
+
+        记住任务是从哪里派出去的，这样它的后续就在那里说。
+        """
         self.db.execute(
             """INSERT INTO threads (task_id, session_key, channel, recipient, created_at)
                VALUES (?, ?, ?, ?, ?)
@@ -155,14 +187,20 @@ class ThreadKeeper:
         return row
 
     # ---- called every few seconds by the daemon ------------------------------------------
+    # ---- 守护进程每隔几秒调用一次 ----
     def tick(self) -> int:
         """Handle what happened since last time. Never raises: it must not stop the heartbeat, and
         a problem in one part (following events, looking in on tasks, the notes) must not stop
-        the others."""
+        the others.
+
+        处理自上次以来发生的事。绝不抛出异常：它不能让心跳停下，也不能让某一部分的问题（跟进事件、查
+        看任务、写笔记）拖累另外几部分。
+        """
         if self.app.orchestration is None:
             return 0
         now = self._now()
         if now < self._beat or now - self._beat > SLEEP_S:
+            # 刚启动，或者刚醒来：离开的这段时间，不是 agent 们造成的
             self._resumed = now  # just started, or woke up: the time away is not the agents' doing
         self._beat = now
         queued = self._guarded("follow the tasks", self.follow)
@@ -183,10 +221,12 @@ class ThreadKeeper:
             return 0
 
     # ---- following what happens ----------------------------------------------------------
+    # ---- 跟进发生的事 ----
     def follow(self) -> int:
         mark = self.db.kv_get(WATERMARK)
         if mark is None:
             # The first time, start from now: nobody wants the whole past read out.
+            # 第一次从现在开始：没有人想听把整个过去念一遍。
             top = self.db.scalar("SELECT COALESCE(MAX(id), 0) FROM orchestration_events")
             self.db.kv_set(WATERMARK, str(int(top or 0)), now=self._now())
             return 0
@@ -208,6 +248,7 @@ class ThreadKeeper:
                 continue
             try:
                 self.adopt(task_id)
+                # 主人需要听到的先说
                 queued += self._speak(task, events)  # what the owner needs to hear comes first
                 self.record(task)
                 self._day(task, events)
@@ -215,6 +256,7 @@ class ThreadKeeper:
                 failed = True
                 log.exception("the thread keeper could not follow task %s", task_id)
         if failed and self._failures < RETRIES - 1:
+            # 下次再看这一批：失败的现在可能已经通过了
             self._failures += 1  # look at this batch again next time: what failed may be passing
             return queued
         self._failures = 0
@@ -222,7 +264,7 @@ class ThreadKeeper:
         return queued
 
     def _agents(self, task_id: str) -> dict[str, str]:
-        """Each step's agent name, by step id."""
+        """Each step's agent name, by step id.  每一步的 agent 名字，按步骤 id 索引。"""
         return {
             row["id"]: row["name"]
             for row in self.db.query(
@@ -254,7 +296,10 @@ class ThreadKeeper:
     def _words_for(
         self, task: sqlite3.Row, event: sqlite3.Row, kind: str, data: dict[str, Any], agent: str
     ) -> tuple[str, str] | None:
-        """`(key, text)` for an event that is the owner's business, else None."""
+        """`(key, text)` for an event that is the owner's business, else None.
+
+        对于属于主人事务的事件，返回 `(key, text)`，否则返回 None。
+        """
         title, web = task["title"], self._route(task)[0] == "web"
         once = f"thread:{event['id']}"
         failed = f"thread:{task['id']}:failed"
@@ -309,8 +354,12 @@ class ThreadKeeper:
         return None
 
     # ---- telling the owner ---------------------------------------------------------------
+    # ---- 告诉主人 ----
     def _route(self, task: sqlite3.Row) -> tuple[str, str | None, str]:
-        """Where to say it: where the task was handed out from, if that still works."""
+        """Where to say it: where the task was handed out from, if that still works.
+
+        在哪里说：任务派出去的地方，如果那里还能用。
+        """
         row = self._row(task["id"])
         available = self.app.push_channels() | {"web", "cli"}
         if row is not None and row["channel"] in available:
@@ -319,7 +368,11 @@ class ThreadKeeper:
 
     def _tell(self, task: sqlite3.Row, text: str, key: str) -> Literal["sent", "known", "denied"]:
         """Queue a message once: `sent` now, `known` when this key was queued before, `denied`
-        when the owner may no longer be told (nothing is queued)."""
+        when the owner may no longer be told (nothing is queued).
+
+        把一条消息排一次队：`sent` 表示现在排上了，`known` 表示这个键以前排过，`denied` 表示不能再告
+        诉主人了（什么都没排）。
+        """
         channel, recipient, session = self._route(task)
         try:
             authority = self.app.actor_snapshot(task["actor_id"]) if self.app.identities else {}
@@ -337,6 +390,7 @@ class ThreadKeeper:
         return "sent" if sent is not None else "known"
 
     # ---- looking in on tasks -------------------------------------------------------------
+    # ---- 查看任务 ----
     def _facts(self, actor_id: str, *, limit: int = SHOWN) -> list[words.Facts]:
         rows = self.db.query(
             """SELECT t.id, t.title, t.state, t.created_at, t.updated_at, t.approved_at,
@@ -382,7 +436,10 @@ class ThreadKeeper:
         return found
 
     def _agents_of(self, task_ids: list[str]) -> dict[str, str]:
-        """The agent each task is waiting on: the first step that is not over, else the first."""
+        """The agent each task is waiting on: the first step that is not over, else the first.
+
+        每个任务在等哪个 agent：第一个还没结束的步骤，否则是第一个。
+        """
         if not task_ids:
             return {}
         marks = ",".join("?" for _ in task_ids)
@@ -426,11 +483,13 @@ class ThreadKeeper:
                     continue
                 # Said now or before: it must not be counted into a later combined message,
                 # which is for what has not been said yet.
+                # 现在或以前已经说过了：不能把它算进之后的合并消息，那条消息是给还没说过的内容的。
                 self.db.kv_set(SAID + nudge.key, "1", now=self._now())
                 if told == "sent":
                     queued += 1
             return queued
         # Several at once: one message, and none of them again on its own.
+        # 好几条同时到：合成一条消息，其中每一条都不再单独发。
         keys = sorted(nudge.key for nudge, _ in due)
         digest = hashlib.sha256("|".join(keys).encode()).hexdigest()[:16]
         text = words.bundle([nudge for nudge, _ in due])
@@ -442,8 +501,12 @@ class ThreadKeeper:
         return 1 if told == "sent" else 0
 
     # ---- putting away --------------------------------------------------------------------
+    # ---- 收起来 ----
     def archive(self, task_id: str) -> bool:
-        """Put a finished task away. The task and its note stay; only the chat stops showing it."""
+        """Put a finished task away. The task and its note stay; only the chat stops showing it.
+
+        把一个完成的任务收起来。任务和它的笔记保留；只是聊天不再显示它。
+        """
         task = self.db.one("SELECT * FROM orchestration_tasks WHERE id=?", (task_id,))
         if task is None or task["state"] not in TASK_TERMINAL:
             return False
@@ -458,7 +521,10 @@ class ThreadKeeper:
         return True
 
     def _forget(self, task_id: str) -> None:
-        """A task that is put away is not nudged any more, so what was said about it is forgotten."""
+        """A task that is put away is not nudged any more, so what was said about it is forgotten.
+
+        被收起来的任务不再被提醒，所以关于它说过的话，也就忘掉了。
+        """
         prefix = f"{SAID}thread:{task_id}:"
         self.db.execute("DELETE FROM kv WHERE substr(key, 1, ?) = ?", (len(prefix), prefix))
 
@@ -469,7 +535,10 @@ class ThreadKeeper:
             self._forget_finished()
 
     def _forget_finished(self) -> None:
-        """The same for tasks that ended without being put away, or that are gone."""
+        """The same for tasks that ended without being put away, or that are gone.
+
+        对已经结束但没有被收起来的任务，或者已经没了的任务，做同样的处理。
+        """
         said = self.db.query("SELECT key FROM kv WHERE key LIKE ?", (SAID + "thread:%",))
         if not said:
             return
@@ -498,7 +567,10 @@ class ThreadKeeper:
         return True
 
     def snooze(self, task_id: str, hours: float) -> float:
-        """No reminders about this task for a while. Returns until when."""
+        """No reminders about this task for a while. Returns until when.
+
+        暂时不要就这个任务提醒。返回到什么时候为止。
+        """
         until = self._now() + max(0.0, min(hours, 24 * 30)) * 3600
         self.adopt(task_id)
         self.db.execute("UPDATE threads SET snoozed_until=? WHERE task_id=?", (until, task_id))
@@ -515,8 +587,12 @@ class ThreadKeeper:
         }
 
     # ---- what the owner and the assistant see --------------------------------------------
+    # ---- 主人和助手看到的内容 ----
     def decorate(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Add `thread` (phase, label, need, archived) to task views, for the pages."""
+        """Add `thread` (phase, label, need, archived) to task views, for the pages.
+
+        给任务视图加上 `thread`（阶段、标签、需要做什么、是否已收起），供页面使用。
+        """
         rows = {r["task_id"]: r for r in self.db.query("SELECT * FROM threads")}
         for task in tasks:
             open_questions = sum(1 for q in task.get("questions", []) if q.get("state") == "open")
@@ -534,7 +610,10 @@ class ThreadKeeper:
         return tasks
 
     def digest(self, actor_id: str, *, limit: int = 8) -> list[str]:
-        """Lines for the assistant's context: what is open, and what the others are waiting on."""
+        """Lines for the assistant's context: what is open, and what the others are waiting on.
+
+        给助手的上下文用的几行：有什么是打开的，以及别的 agent 在等什么。
+        """
         now = self._now()
         lines: list[str] = []
         for f in self._facts(actor_id, limit=40):
@@ -555,7 +634,10 @@ class ThreadKeeper:
         return lines
 
     def context_lines(self, actor_id: str) -> list[str]:
-        """The `<threads>` block for the assistant's context, or nothing when no task is open."""
+        """The `<threads>` block for the assistant's context, or nothing when no task is open.
+
+        给助手的上下文用的 `<threads>` 块，没有打开的任务时就什么也没有。
+        """
         lines = self.digest(actor_id)
         if not lines:
             return []
@@ -592,8 +674,12 @@ class ThreadKeeper:
         return f"，在问：{shown}" + (f"，可选 {' / '.join(options)}" if options else "")
 
     # ---- the knowledge base --------------------------------------------------------------
+    # ---- 知识库 ----
     def _thread(self, task: sqlite3.Row) -> notes.Thread:
-        """A task as the knowledge base shows it. Saves each result it finds, once."""
+        """A task as the knowledge base shows it. Saves each result it finds, once.
+
+        知识库里显示的一个任务。每个结果只保存一次。
+        """
         vault = self.app.vault
         assert vault is not None
         task_id = task["id"]
@@ -710,7 +796,10 @@ class ThreadKeeper:
         return None
 
     def _keep_result(self, task: sqlite3.Row, attempt: sqlite3.Row) -> str | None:
-        """What an agent handed in, kept as it came, under raw/agents/<name>/."""
+        """What an agent handed in, kept as it came, under raw/agents/<name>/.
+
+        一个 agent 交上来的东西，按原样保留，放在 raw/agents/<name>/ 下。
+        """
         vault = self.app.vault
         assert vault is not None
         result = loads(attempt["result"], {})
@@ -744,6 +833,7 @@ class ThreadKeeper:
                 },
                 day=day,
             )
+        # 笔记是个副作用：不管出了什么问题，别的都不会因此停下
         except Exception:  # the note is a side effect: whatever goes wrong, nothing else stops
             log.warning("could not keep a result in the knowledge base", exc_info=True)
             return None
@@ -751,7 +841,11 @@ class ThreadKeeper:
 
     def _keep_exchange(self, task: sqlite3.Row, question: sqlite3.Row) -> str | None:
         """A question an agent asked and what the owner answered, kept as it came, next to the
-        results. Like them it is words from outside, so it stays out of the task note itself."""
+        results. Like them it is words from outside, so it stays out of the task note itself.
+
+        agent 问的一个问题，和主人的回答，按原样保留，放在结果旁边。和它们一样，这些都是来自外部的话，
+        所以不放进任务笔记本身。
+        """
         vault = self.app.vault
         assert vault is not None
         asked = str(question["text"] or "").strip()
@@ -787,7 +881,10 @@ class ThreadKeeper:
         return path
 
     def record(self, task: sqlite3.Row) -> str | None:
-        """Bring the task's note up to date. Safe to call as often as you like."""
+        """Bring the task's note up to date. Safe to call as often as you like.
+
+        把任务的笔记更新到最新。想调用多少次都安全。
+        """
         vault = self.app.vault
         if vault is None or not self._recorded(task):
             return None
@@ -815,7 +912,10 @@ class ThreadKeeper:
             return None
 
     def _day(self, task: sqlite3.Row, events: Iterable[sqlite3.Row]) -> None:
-        """One line in the day's note for each event the owner would want to find again."""
+        """One line in the day's note for each event the owner would want to find again.
+
+        当天的笔记里，为主人以后想再找到的每个事件写一行。
+        """
         vault = self.app.vault
         row = self._row(task["id"])
         if vault is None or not self._recorded(task) or row is None or not row["note_path"]:
@@ -851,6 +951,7 @@ class ThreadKeeper:
                 existing = vault.read_text(path)
                 if existing is None:
                     vault.put(path, notes.daily_text(day, self.app.tz, when))
+                # 要整个匹配，这样 ev:12 就不会在 ev:123 里被找到
                 elif f"<!-- {mark} -->" in existing:  # whole, so ev:12 is not found in ev:123
                     continue
                 vault.edit(path, append={notes.TODAY: line})
@@ -858,7 +959,10 @@ class ThreadKeeper:
                 log.warning("could not add to the day's note", exc_info=True)
 
     def keep_notes(self) -> None:
-        """The contents note, and the clean-up of old undo history (once a day)."""
+        """The contents note, and the clean-up of old undo history (once a day).
+
+        目录笔记，以及对旧的撤销历史的清理（每天一次）。
+        """
         vault = self.app.vault
         if vault is None:
             return

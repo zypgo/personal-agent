@@ -3,6 +3,11 @@
 One worker owns the SDK client. Cancelling an await never releases that worker early or
 turns an unknown remote result into a successful cancellation. The next pass must inspect
 the same persisted resource. No method pulls an image or starts a stopped container.
+
+Docker 官方支持的 Python API，套在节点现有的回执协议后面。
+
+一个 worker 独占 SDK 客户端。取消一次 await，绝不会提前释放那个 worker，也不会把一个未知的远端结果当
+成取消成功。下一轮必须检查同一个已持久化的资源。没有任何方法会去拉取镜像，或者启动一个已停止的容器。
 """
 
 from __future__ import annotations
@@ -30,7 +35,10 @@ T = TypeVar("T")
 
 
 class _Operation:
-    """Close SDK log streams on cancellation; the receipt still requires reconciliation."""
+    """Close SDK log streams on cancellation; the receipt still requires reconciliation.
+
+    取消时关闭 SDK 的日志流；回执仍然需要对账。
+    """
 
     def __init__(self) -> None:
         self.stopped = threading.Event()
@@ -60,12 +68,17 @@ class _Operation:
         if stream is not None:
             # This is Docker's public streaming cancellation API. It shuts down the socket
             # even while the worker is blocked reading (the SDK removes streaming timeouts).
+            # 这是 Docker 公开的流式取消 API。即使 worker 正阻塞在读取上，它也会把 socket 关掉（SDK
+            # 会去掉流式的超时）。
             with contextlib.suppress(Exception):
                 stream.close()
 
 
 class DockerSDKBackend(DockerBackend):
-    """Structured Docker operations, with explicit CLI fallback selected by the owner."""
+    """Structured Docker operations, with explicit CLI fallback selected by the owner.
+
+    结构化的 Docker 操作，由主人选择明确的 CLI 回退。
+    """
 
     def __init__(
         self,
@@ -109,6 +122,8 @@ class DockerSDKBackend(DockerBackend):
                 # version="auto" performs a network request inside the constructor, before
                 # we can disable inherited proxy/netrc credentials. Construct without I/O,
                 # negotiate through the public API, then build the real client explicitly.
+                # version="auto" 会在构造函数里发起一次网络请求，那时我们还没法禁用继承来的代理或
+                # netrc 凭据。所以先不带 I/O 地构造，通过公开 API 协商，再明确地构建真正的客户端。
                 discovery = configured("1.44")
                 try:
                     self._check_transport(discovery)
@@ -128,6 +143,8 @@ class DockerSDKBackend(DockerBackend):
         if client.api.base_url.startswith(("ssh://", "http+docker://ssh")):
             # Docker's CancellableStream explicitly cannot interrupt SSH streams.
             # The bounded CLI backend supports the owner's SSH Docker context instead.
+            # Docker 的 CancellableStream 明确无法打断 SSH 流。有界的 CLI 后端则支持主人的 SSH
+            # Docker 上下文。
             raise BackendError("Use --backend cli for an SSH Docker context")
 
     def _require_open(self) -> None:
@@ -167,6 +184,7 @@ class DockerSDKBackend(DockerBackend):
                     self._operation = None
                     self._slot.release()
                     # A cancelled caller must not leave unobserved SDK exceptions/logs.
+                    # 被取消的调用方，不能留下没被观察到的 SDK 异常或日志。
                     if not completed.cancelled():
                         completed.exception()
 
@@ -177,6 +195,8 @@ class DockerSDKBackend(DockerBackend):
                 operation.cancel()
             # Keep the slot until the worker actually exits: otherwise cancellation could
             # submit another start/create while the first request is still in flight.
+            # 一直占着名额，直到 worker 真的退出：否则取消之后，可能在第一个请求还在途中时，又提交另
+            # 一个 start 或 create。
             raise
         except TimeoutError:
             if operation is not None:
@@ -186,6 +206,7 @@ class DockerSDKBackend(DockerBackend):
             raise
         except Exception:
             # Docker errors may include commands, paths or remote credentials.
+            # Docker 的错误里可能带着命令、路径或远端凭据。
             raise BackendError("Docker operation failed; reconcile the same container") from None
 
     @staticmethod
@@ -274,6 +295,8 @@ class DockerSDKBackend(DockerBackend):
             )
             # Share the fixed-deadline shell with the legacy backend. Container policy is
             # expressed through SDK fields, not parsed back from Docker command-line flags.
+            # 和旧的后端共用固定截止时间的 shell。容器策略用 SDK 字段来表达，而不是从 Docker 命令行
+            # 参数里反向解析。
             command = self.create_argv(receipt, workspace)[-6:]
             operation.check()
             try:
@@ -296,6 +319,8 @@ class DockerSDKBackend(DockerBackend):
             except APIError:
                 # A conflict or lost creation response can still name our original container.
                 # Never call containers.run(), which implicitly pulls missing images.
+                # 冲突或丢了创建的响应，仍然可能指向我们最初的那个容器。绝不调用 containers.run()，
+                # 它会隐式拉取缺少的镜像。
                 operation.check()
                 if self._owned(client, receipt)[1].state == "missing":
                     raise BackendError(
@@ -394,6 +419,8 @@ class DockerSDKBackend(DockerBackend):
             # Queue finalization behind the active request before any cancellable await.
             # The worker owns the client, so it must close it even if shutdown's caller
             # times out, is cancelled, or closes the event loop before the request returns.
+            # 在任何可取消的 await 之前，先让收尾排在当前请求的后面。客户端归 worker 所有，所以即使
+            # 关闭的调用方超时、被取消，或者在请求返回之前就关掉了事件循环，worker 也必须把它关掉。
             self._closing = self._executor.submit(close)
             self._executor.shutdown(wait=False, cancel_futures=False)
         closing = asyncio.wrap_future(self._closing)

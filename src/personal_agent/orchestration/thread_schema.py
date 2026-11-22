@@ -1,5 +1,9 @@
 """One row per task that the owner can follow like a conversation: where it was handed out from,
-whether it is put away, and where its note is. Everything else about a task is derived."""
+whether it is put away, and where its note is. Everything else about a task is derived.
+
+主人可以像对话一样跟进的每个任务一行：它是从哪里派出去的，有没有被收起来，它的笔记在哪里。任务的其他
+一切，都是推导出来的。
+"""
 
 from __future__ import annotations
 

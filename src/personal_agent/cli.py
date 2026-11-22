@@ -3,6 +3,12 @@
 This module only puts it together. Every command lives in `personal_agent/commands/`, one Typer
 app per topic; `common.py` there holds what they share (the terminal, opening the agent's home,
 saying that something failed). The order below is the order `pa --help` lists them in.
+
+`pa`：命令行。
+
+这个模块只负责把它们拼在一起。每个命令都在 `personal_agent/commands/` 里，每个主题一个 Typer 应用；
+那里的 `common.py` 放着它们共用的东西（终端、打开 agent 的家目录、说明某件事失败了）。下面的顺序，就
+是 `pa --help` 列出它们的顺序。
 """
 
 from __future__ import annotations
@@ -59,10 +65,12 @@ def _root(
 
 
 # Commands that stand alone (a Typer added without a name contributes its commands directly).
+# 独立存在的命令（不带名字加进来的 Typer，会直接贡献它的各个命令）。
 for alone in (setup.app, chat.app, serve.app, inspection.app):
     app.add_typer(alone)
 
 # One group per topic: `pa timers add ...`, `pa skills install ...`.
+# 每个主题一组：`pa timers add ...`、`pa skills install ...`。
 GROUPS = {
     "sessions": sessions.app,
     "outbox": outbox.app,

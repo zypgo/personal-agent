@@ -1,4 +1,7 @@
-"""Per-space SQLite orchestration tables. All transitions use BEGIN IMMEDIATE."""
+"""Per-space SQLite orchestration tables. All transitions use BEGIN IMMEDIATE.
+
+每个空间自己的 SQLite 编排表。所有状态转换都使用 BEGIN IMMEDIATE。
+"""
 
 from __future__ import annotations
 

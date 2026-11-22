@@ -2,6 +2,11 @@
 
 This separates working files; it is not an OS sandbox. Nothing here commits, stashes,
 merges, pushes, removes a worktree, or writes changes back to the source checkout.
+
+分离的、保留下来的 Git 工作区，以及有限的、不可改的变更回执。
+
+这只是把工作文件隔开，不是操作系统沙箱。这里的代码不会 commit、stash、merge、push、删除 worktree，也
+不会把改动写回源检出目录。
 """
 
 from __future__ import annotations
@@ -35,7 +40,10 @@ _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 
 
 class WorktreeError(BridgeError):
-    """The workspace cannot safely be prepared or completely represented."""
+    """The workspace cannot safely be prepared or completely represented.
+
+    这个工作区没法安全地准备好，或没法完整表示出来。
+    """
 
 
 def _directory(path: Path, *, private: bool = False) -> Path:
@@ -122,6 +130,7 @@ def _git(
     except BaseException:
         if process.poll() is None:
             # macOS answers EPERM rather than ESRCH once nothing but zombies is left in the group.
+            # 进程组里只剩僵尸进程时，macOS 返回 EPERM 而不是 ESRCH。
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
         process.wait(timeout=5)
@@ -162,7 +171,10 @@ def _reserved(cwd: Path) -> None:
 
 
 def validate_source(source: Path, *, allow_directory: bool = False) -> dict[str, Any]:
-    """Call before claiming work; prepare repeats the check before native startup."""
+    """Call before claiming work; prepare repeats the check before native startup.
+
+    领活之前调用；准备阶段会在原生启动前再检查一遍。
+    """
     source = _directory(source)
     code, inside = _git(
         source, ["rev-parse", "--is-inside-work-tree"], max_bytes=128, allow_failure=True
@@ -185,6 +197,8 @@ def validate_source(source: Path, *, allow_directory: bool = False) -> dict[str,
         }
     # Only a Git source needs this path kept free: results are read from the checkout, and the
     # input files must not be mistaken for them. A plain directory gets its inputs elsewhere.
+    # 只有 Git 源才需要把这条路径留空：结果是从检出目录里读的，输入文件不能被当成结果。普通目录的输
+    # 入放在别处。
     _reserved(source)
     if inside.strip() != b"true":
         raise WorktreeError(
@@ -322,6 +336,8 @@ def prepare(
         # A directory the person works in is not ours to leave things in: the input files wait in
         # the profile, as every other record of the attempt does. (Left in the directory they
         # held up every later task, and the directory could be one's whole home folder.)
+        # 人工作的目录，不该由我们往里留东西：输入文件放在 profile 里，和这次尝试的其他记录一样。
+        # （留在目录里的话，它们挡住过后面每一个任务，而且这个目录可能就是某个人的整个家目录。）
         inputs = profile / "inputs"
         inputs.mkdir(mode=0o700, exist_ok=True)
         _directory(inputs, private=True)
@@ -413,7 +429,10 @@ def _artifact(path: Path, data: bytes) -> dict[str, Any]:
 
 
 def collect(snapshot: Mapping[str, Any]) -> list[Path]:
-    """Call after a confirmed native stop. Retain the checkout and all unaccepted work."""
+    """Call after a confirmed native stop. Retain the checkout and all unaccepted work.
+
+    确认原生进程已停止之后再调用。保留检出目录和所有未被接受的工作。
+    """
     _validate_snapshot(snapshot)
     profile = Path(snapshot["profile_dir"])
     descriptor = profile / "worktrees" / f"{snapshot['attempt_id']}.json"

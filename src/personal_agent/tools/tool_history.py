@@ -3,6 +3,11 @@
 The original *recorded* output can itself have been clipped by a tool's guard. Retrieval cannot
 recover bytes the tool never recorded. Every recovered result remains untrusted, including local
 reads and errors: an old run's permission or trust is never inherited by the current run.
+
+从不可变的工具日志里做有界的检索，包括已压缩的和已重置的会话。
+
+原始的*已记录*输出，本身可能已经被工具的守卫裁剪过。检索没法恢复工具从未记录的字节。每个恢复出来的结
+果仍然不可信，包括本地读取和错误：旧运行的权限或信任，绝不会被当前这次运行继承。
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ the current run; later risky actions still need current permissions."""
 
 def _clean(text: str) -> str:
     # Redact before clipping, so pagination cannot expose the pieces of a secret separately.
+    # 先打码再裁剪，这样分页不会把一个秘密的各个片段分别暴露出来。
     return strip_invisible(redact(text, known_secret_values()))
 
 
@@ -57,6 +63,8 @@ def _source(rc: RunContext, row: sqlite3.Row, item: dict[str, Any]) -> dict[str,
     )
     # Normally the call immediately precedes its output. Bound even a corrupt/missing call's
     # lookup; never scan an entire multi-year conversation to invent provenance for an orphan.
+    # 通常调用紧挨着它的输出之前。即使是损坏的或缺失的调用，查找也要有界；绝不为了给一个孤儿编出来源，
+    # 而扫描一整个跨越多年的对话。
     call = rc.app.db.one(
         """SELECT item FROM session_events
            WHERE session_key = ? AND run_id IS ? AND id < ? AND id >= ? AND kind = 'item'
@@ -161,6 +169,7 @@ async def search_tool_history_tool(
         if source["tool"] == "search_tool_history" or (tool and source["tool"] != tool):
             continue
         # Show a useful bounded excerpt; reading by result_id starts at the original beginning.
+        # 展示一段有用的、有界的摘录；按 result_id 读取，则从原始的开头开始。
         start = max(0, folded.find(words[0]) - 100)
         found.append(
             {**source, "snippet": text[start : start + SNIPPET_CHARS], "total_chars": len(text)}

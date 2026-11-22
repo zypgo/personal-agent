@@ -8,6 +8,14 @@ owner edits a file while a committed change to it is still waiting to be written
 content wins and is saved as a new version instead of being overwritten. A file that still matches
 either the old or the new content is safe to write again, even after a crash that came after the
 file was replaced but before the change was marked as done.
+
+SQLite 是事实的来源；可编辑的记忆文件是它的一份副本（一种“投影”）。
+
+进程崩溃的话，副本可以重建。每次改动存的都是文件完整的新内容，而不是像“追加”这样的指令，所以崩溃之后
+重放一次改动，不会追加两次。事务内部的读取，能看到到目前为止所做的改动；文件本身只在 COMMIT 之后才改
+变。主人编辑了一个没有待处理改动的文件，这次编辑就会被导入。主人编辑的文件，如果有一次已提交的改动还
+在等着写入，就以主人的内容为准，保存成一个新版本，而不是被覆盖。一个仍然和旧内容或新内容之一一致的文
+件，可以放心再写一次，哪怕崩溃发生在文件被替换之后、改动被标记为完成之前。
 """
 
 from __future__ import annotations
@@ -51,6 +59,7 @@ class MemoryJournal:
             raise ValueError("invalid memory projection path")
         target = self.root / relative
         # Never replay through an owner-created symlink out of the memory tree.
+        # 绝不通过主人创建的、指向记忆树之外的符号链接去重放。
         resolved = target.resolve()
         if self.root not in resolved.parents:
             raise OSError("memory projection resolves outside its root")
@@ -109,6 +118,7 @@ class MemoryJournal:
         if (row is None and current == MISSING) or (
             row is not None and current == (row["kind"], row["content"])
         ):
+            # 普通的读取路径不拿 SQLite 的写锁
             return current  # the ordinary read path takes no SQLite write lock
         with self.db.tx():
             latest = self.db.one("SELECT * FROM memory_documents WHERE path = ?", (key,))
@@ -142,7 +152,10 @@ class MemoryJournal:
     def entries(
         self, directory: Path, *, recursive: bool = True, ignore_errors: bool = False
     ) -> dict[Path, Snapshot]:
-        """Visible descendants, including staged creations/deletions in an outer transaction."""
+        """Visible descendants, including staged creations/deletions in an outer transaction.
+
+        可见的后代，包括外层事务里已暂存的创建和删除。
+        """
         paths: set[Path] = set()
         if directory.is_dir():
             for parent, dirs, files in os.walk(directory, followlinks=False):
@@ -184,7 +197,10 @@ class MemoryJournal:
         return entries
 
     def modified_at(self, path: Path) -> float:
-        """Pending revisions use their commit time; projected files retain owner mtime edits."""
+        """Pending revisions use their commit time; projected files retain owner mtime edits.
+
+        待处理的修订用它们的提交时间；已投影的文件保留主人对 mtime 的编辑。
+        """
         row = self.db.one(
             "SELECT revision, projected_revision, updated_at FROM memory_documents WHERE path = ?",
             (self.key(path),),
@@ -208,11 +224,15 @@ class MemoryJournal:
             temporary.unlink(missing_ok=True)
 
     def recover(self) -> None:
-        """Idempotently project committed bytes. Called at startup and after every commit."""
+        """Idempotently project committed bytes. Called at startup and after every commit.
+
+        幂等地投影已提交的字节。启动时和每次提交之后调用。
+        """
         rows = self.db.query(
             "SELECT path, kind FROM memory_documents WHERE revision != projected_revision"
         )
         # Parents before children when creating, children before parents when removing.
+        # 创建时先父后子，删除时先子后父。
         rows.sort(
             key=lambda row: (
                 row["kind"] == "missing",
@@ -231,6 +251,7 @@ class MemoryJournal:
                 desired = row["kind"], row["content"]
                 base = row["base_kind"], row["base_content"]
                 if actual not in (desired, base):
+                    # 保留主人同时做的编辑
                     self._import(row["path"], actual, row)  # preserve a concurrent owner edit
                     continue
                 if actual != desired:
@@ -239,6 +260,7 @@ class MemoryJournal:
                     elif desired[0] == "directory":
                         path.mkdir(parents=True, exist_ok=True)
                     elif path.is_dir():
+                        # 绝不递归删除新加进来的主人文件
                         path.rmdir()  # never recursively delete a newly added owner file
                     else:
                         path.unlink(missing_ok=True)

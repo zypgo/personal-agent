@@ -1,4 +1,7 @@
-"""Conversation cards on the existing browser/space authentication boundary."""
+"""Conversation cards on the existing browser/space authentication boundary.
+
+对话卡片，处在现有的浏览器/空间认证边界上。
+"""
 
 from __future__ import annotations
 
@@ -67,6 +70,8 @@ class AssistantApi:
     async def mutate(self, request: Request) -> Response:
         # Take an authority snapshot before the await, and recheck the exact session and
         # generations afterwards. Cookie presence or a valid old proposal is not authority.
+        # 在 await 之前先取一份授权快照，之后再核对确切的会话和各代凭据。有 cookie，或者一个仍然有效
+        # 的旧提议，都不等于有授权。
         session = self.api._need(request)
         authority = self.app.actor_snapshot(session.principal_id)
         try:

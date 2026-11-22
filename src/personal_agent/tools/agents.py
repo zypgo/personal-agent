@@ -1,6 +1,10 @@
 """Lets the model propose work for remote agents and look at its progress.
 
 The model never gets the powers of a remote worker.
+
+让模型为远程 agent 提出工作，并查看它的进度。
+
+模型永远拿不到远程工作者的权力。
 """
 
 from __future__ import annotations
@@ -171,6 +175,8 @@ async def delegate_agents_tool(
         planned_steps = [{**step, "required": True} for step in steps]
         # JSON encoding keeps work/key boundaries unambiguous. The actor and space are checked
         # separately by the store and by this space's database, not supplied by the model.
+        # 用 JSON 编码，让工作和键的边界不会含混。执行者和空间，由存储和这个空间的数据库分别检查，不
+        # 由模型提供。
         request_id = "tool:" + digest([rc.work_id, task_key])
         payload_hash = digest(
             {
@@ -188,6 +194,8 @@ async def delegate_agents_tool(
             rc.require_authorized()
             # Persist the relative deadline with the first accepted proposal. Recomputing
             # now+timeout on a lost-response retry would conflict with the immutable plan.
+            # 随第一个被接受的提议，持久保存相对的期限。丢了响应而重试时，重新计算 now+timeout，会和
+            # 不可变的计划冲突。
             previous = rc.app.db.kv_get(marker)
             if previous is not None:
                 saved = json.loads(previous)
@@ -214,6 +222,7 @@ async def delegate_agents_tool(
         return _failure(exc)
     if rc.app.threads is not None:
         # Remember where it was handed out from, so what comes of it is said there.
+        # 记住它是从哪里发出去的，这样由它产生的结果，就在那里说。
         rc.app.threads.adopt(
             task["id"],
             channel=rc.origin.channel,
@@ -225,7 +234,10 @@ async def delegate_agents_tool(
 
 
 def _safe_task(rc: RunContext, task: dict[str, Any], *, summary: bool) -> dict[str, Any]:
-    """Select result fields; later store additions cannot accidentally expose a worker token."""
+    """Select result fields; later store additions cannot accidentally expose a worker token.
+
+    挑选结果的字段；以后存储新增的字段，不会意外暴露工作者的 token。
+    """
     output: dict[str, Any] = {
         key: task[key]
         for key in (
@@ -423,6 +435,8 @@ async def answer_agent_question_tool(
 def _owner_just_answered(rc: RunContext, _arguments: dict[str, Any]) -> Category:
     # The owner's own words, typed in the conversation a moment ago, are no riskier than a memory
     # note. After the run has read anything the owner did not write, the usual approval applies.
+    # 主人自己的话，刚才在对话里打出来的，风险不比一条记忆笔记更大。运行读过任何不是主人写的内容之后，
+    # 才适用通常的审批。
     live = rc.profile == FULL and rc.origin.interactive and not rc.tainted
     return Category.MEMORY if live else Category.WRITE
 
@@ -430,6 +444,8 @@ def _owner_just_answered(rc: RunContext, _arguments: dict[str, Any]) -> Category
 def _delegate_category(_rc: RunContext, arguments: dict[str, Any]) -> Category:
     # A private proposal is a reversible local save. Sharing it publishes its prompt to members
     # immediately, before execution approval, so the existing write policy applies to that case.
+    # 私有提议是一次可逆的本地保存。共享它，会在执行审批之前就把它的提示词立刻发布给成员，所以这种情
+    # 况适用现有的写入策略。
     return Category.WRITE if arguments.get("visibility") == "space" else Category.MEMORY
 
 

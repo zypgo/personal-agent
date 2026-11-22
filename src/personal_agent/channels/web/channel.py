@@ -7,6 +7,15 @@ that the message is where the page will show it, whether or not a browser happen
 
 That is also why this channel is "pull only" (see `PULL_ONLY`): a message waits until the owner
 opens the page, nothing taps their shoulder. Unprompted news therefore prefers a chat app that can.
+
+作为渠道的网页：一个由守护进程运行的服务器，也是 agent 消息的去处。
+
+这里的“投递”和聊天应用的意思不一样。页面不接收消息；它读主人的历史（`transcript` 表），分发器在
+`send` 返回的那一刻，就把消息写到那里。所以 `send` 没有事可做，也没有会失败的地方：它确认的是消息已
+经在页面会显示它的地方，不管此刻有没有浏览器开着。
+
+这也是这个渠道是“只能拉取”的原因（见 `PULL_ONLY`）：消息一直等到主人打开页面，没有东西会去拍他的肩膀。
+所以主动的消息，会优先选一个能做到这一点的聊天应用。
 """
 
 from __future__ import annotations
@@ -49,10 +58,16 @@ class WebChannel:
 
     async def send(self, message: OutMessage) -> None:
         """Nothing to deliver: the dispatcher records the message in the transcript, which is what
-        the page shows. Returning means it is there."""
+        the page shows. Returning means it is there.
+
+        没有要投递的东西：分发器把消息记进对话记录，那就是页面显示的内容。返回，就说明它已经在那里了。
+        """
 
     async def run(self, daemon: Daemon) -> None:
-        """Serve the page until the daemon stops. Called under supervision (restarted on a crash)."""
+        """Serve the page until the daemon stops. Called under supervision (restarted on a crash).
+
+        提供页面服务，直到守护进程停止。在看管之下被调用（崩溃后会重启）。
+        """
         app, cfg = self.app, self.app.config.web
         stop = asyncio.Event()
         listener = HttpListener(
@@ -60,10 +75,12 @@ class WebChannel:
             host=self.host,
             port=self.port,
             stopping=stop,
+            # 唤醒每一个打开的流
             on_stop=lambda: app.live.publish({"type": "stop"}),  # wakes every open stream
         )
         self.listener = listener
         try:
+            # 端口被占用，在这里就报告，先于其他任何事
             port = listener.bind()  # a taken port is reported here, before anything else
             asgi = build_web_app(
                 app,

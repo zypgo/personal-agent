@@ -1,4 +1,7 @@
-"""`pa outbox`: messages waiting to be delivered, or whose delivery is unclear."""
+"""`pa outbox`: messages waiting to be delivered, or whose delivery is unclear.
+
+`pa outbox`：等着投递的消息，或者投递情况不明的消息。
+"""
 
 from __future__ import annotations
 

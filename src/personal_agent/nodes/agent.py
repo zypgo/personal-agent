@@ -1,6 +1,10 @@
 """A polling node worker: durable admission, detached execution, bounded recovery.
 
 The caller holds the process lock. No unacknowledged result is garbage collected.
+
+一个轮询的节点 worker：持久的接纳、脱离的执行、有限的恢复。
+
+调用方持有进程锁。没有被确认的结果，绝不会被垃圾回收。
 """
 
 from __future__ import annotations
@@ -55,6 +59,7 @@ class Runner:
 
     def _safe_log(self, text: str) -> str:
         # Redact before truncation so clipping cannot expose the beginning of a token.
+        # 先打码再截断，这样裁剪就不会暴露 token 的开头。
         text = preview_text(text)
         end = len(text)
         for secret in self.known_secrets:
@@ -67,7 +72,10 @@ class Runner:
         )
 
     async def tick(self) -> int:
-        """One bounded reconciliation pass. Network failures leave receipts recoverable."""
+        """One bounded reconciliation pass. Network failures leave receipts recoverable.
+
+        一轮有界的对账。网络故障会让回执保持可恢复。
+        """
         async with self._tick_lock:
             processed = 0
             authorization_lost = False
@@ -78,6 +86,7 @@ class Runner:
                 except AuthorizationError:
                     authorization_lost = True
                     # Token revocation blocks uploads, but must not leave the workload running.
+                    # 撤销 token 会阻止上传，但不能让工作负载继续运行。
                     self.store.update(receipt.attempt_id, desired_cancel=True)
                     try:
                         await self.backend.stop(receipt)
@@ -85,9 +94,11 @@ class Runner:
                         self.store.update(receipt.attempt_id, state="uncertain")
                 except (BackendError, OSError, TimeoutError):
                     # A failed inspect is not proof of absence. Never create a replacement.
+                    # 一次失败的检查，不能证明它不存在。绝不创建替代的。
                     self.store.update(receipt.attempt_id, state="uncertain")
                 except TransportError:
                     # Running work still gets its local deadline even without the control plane.
+                    # 即使没有控制面，正在运行的工作仍然有它本地的截止时间。
                     if self.clock() >= receipt.deadline_at:
                         self.store.update(receipt.attempt_id, desired_cancel=True)
                         try:
@@ -99,6 +110,7 @@ class Runner:
                     "node authorization was revoked; execution cancellation requested"
                 )
             # One task at a time, including uncertain tasks: a lost lease is never extra capacity.
+            # 一次只做一个任务，包括状态不确定的任务：丢了的租约，绝不是多出来的容量。
             if self.store.pending() or self._stopping:
                 return processed
             if shutil.disk_usage(self.store.home).free < self.min_free_bytes:
@@ -126,6 +138,7 @@ class Runner:
             return
 
         # POST carries the scope; never put authorization material in a URL query.
+        # POST 带着范围；绝不把授权材料放进 URL 的查询串。
         state = await self.transport.request(
             "POST", self._path(receipt, "status"), self._body(receipt)
         )
@@ -180,12 +193,16 @@ class Runner:
                 # Remove the unstarted resource before confirming cancellation. An older
                 # start request may still be in flight; removal either wins that race or
                 # fails because it is now running, which leaves the receipt recoverable.
+                # 在确认取消之前，先移除还没启动的资源。一个更早的启动请求可能仍在路上；移除要么赢下
+                # 这场竞争，要么因为它现在已经在运行而失败，这两种情况下回执都保持可恢复。
                 await self.backend.cleanup(receipt)
                 await self._finish(receipt, "cancelled", None, "", "", [])
                 return
             if receipt.state not in {"received", "prepared", "creating", "created"}:
                 # A lost start response is not permission to repeat it. Even an inspect
                 # showing 'created' can race a first request still executing at the daemon.
+                # 丢了启动的响应，不等于允许重复启动。即使检查显示 'created'，也可能和守护进程那里仍
+                # 在执行的第一个请求竞争。
                 self.store.update(receipt.attempt_id, state="uncertain")
                 await self.transport.request(
                     "POST",
@@ -194,6 +211,7 @@ class Runner:
                 )
                 return
             # Store start intent before the first possibly side-effecting call.
+            # 在第一次可能有副作用的调用之前，先存下启动的意图。
             receipt = self.store.update(receipt.attempt_id, state="starting")
             await self.backend.start(receipt)
             observed = await self.backend.inspect(receipt)
@@ -212,6 +230,8 @@ class Runner:
                     sequence = receipt.sequence + 1
                     # Persist the sequence first. A lost reply cannot reuse the same sequence
                     # for a later, different snapshot. Final results remain independently durable.
+                    # 先持久化序号。丢了的回复，不能让同一个序号被用于之后不同的快照。最终的结果仍然
+                    # 各自持久。
                     self.store.update(receipt.attempt_id, sequence=sequence, log_hash=digest)
                     report.update(
                         sequence=sequence, stdout=stdout, stderr=stderr, logs_snapshot=True
@@ -269,6 +289,7 @@ class Runner:
             "POST", self._path(receipt, "complete"), receipt.result
         )
         # An explicit application acknowledgement is required, not merely a successful TCP/HTTP.
+        # 需要明确的应用层确认，而不只是 TCP 或 HTTP 成功。
         if response.get("accepted") is not True:
             raise TransportError("execution result has not been durably acknowledged")
         receipt = self.store.update(
@@ -291,6 +312,7 @@ class Runner:
         if response.get("accepted") is not True:
             raise TransportError("execution cleanup has not been durably acknowledged")
         # Keep the small immutable receipt as a dedupe tombstone.
+        # 把那份小的不可变回执保留下来，作为去重的墓碑。
         self.store.finish_cleanup(receipt.attempt_id)
 
     async def run(self, *, poll_s: float = 2) -> None:

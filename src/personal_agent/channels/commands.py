@@ -4,6 +4,11 @@ They are handled here, in the channel layer, and never reach the model: an owner
 `/approve 3` must get exactly that, not the model's reading of it. The same commands exist in the
 terminal chat (`pa chat`), which prints them with colours; these return plain text that any
 channel can show.
+
+在聊天应用或网页里输入的 `/命令`。
+
+它们在渠道层处理，绝不交给模型：主人输入 `/approve 3`，就必须得到这个操作本身，而不是模型对它的理解。
+终端聊天（`pa chat`）里有同样的命令，那里会用颜色打印；这里返回纯文本，任何渠道都能显示。
 """
 
 from __future__ import annotations
@@ -38,7 +43,12 @@ _COMMAND = re.compile(r"^/([A-Za-z]+)(?:@\w+)?(?:\s+(.*))?$", re.S)
 def parse_command(text: str) -> tuple[str, list[str]] | None:
     """("approve", ["3", "not", "now"]) for "/approve 3 not now"; None if it is not a command.
 
-    Telegram appends the bot's name in groups ("/status@my_bot"); that is ignored."""
+    Telegram appends the bot's name in groups ("/status@my_bot"); that is ignored.
+
+    `/approve 3 not now` 得到 ("approve", ["3", "not", "now"])；不是命令就返回 None。
+
+    Telegram 在群里会在命令后面加上机器人的名字（`/status@my_bot`），这里会忽略它。
+    """
     match = _COMMAND.match(text.strip())
     if match is None:
         return None
@@ -86,6 +96,7 @@ class ChatCommands:
         return f"Unknown command /{name}. Try /help."
 
     # ---- the commands ---------------------------------------------------------------
+    # ---- 命令 ----
     def approvals(self) -> str:
         waiting = self.app.approvals.pending()
         if not waiting:
@@ -126,7 +137,7 @@ class ChatCommands:
             lines.append(result.message)
             resumed = resumed or result.resume_queued
         if resumed:
-            self.wake()  # the paused work continues now
+            self.wake()  # the paused work continues now / 被暂停的工作现在继续
         if "all" in targets and (left := app.approvals.pending()):
             lines.append(f"Still waiting elsewhere: {elsewhere(left)}. Name one to answer it.")
         return "\n".join(lines)

@@ -1,4 +1,7 @@
-"""Bounded file manifests, never tar extraction or implicit host paths."""
+"""Bounded file manifests, never tar extraction or implicit host paths.
+
+有界的文件清单，绝不解 tar，也不用隐式的主机路径。
+"""
 
 from __future__ import annotations
 
@@ -122,7 +125,10 @@ def _decode_manifest(entries: Any) -> list[tuple[tuple[str, ...], bytes]]:
 
 
 def materialize(attempt_dir: Path, payload: dict[str, Any]) -> Path:
-    """Publish once before execution. A durable marker lives outside the writable mount."""
+    """Publish once before execution. A durable marker lives outside the writable mount.
+
+    执行之前先发布一次。持久的标记放在可写挂载之外。
+    """
     files = _decode_manifest(payload.get("input_manifest", []))
     attempt_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     if attempt_dir.is_symlink():

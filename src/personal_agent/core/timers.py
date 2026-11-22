@@ -10,6 +10,18 @@ cannot fire twice or lose a firing, and two processes ticking at once produce on
 
 If the computer was asleep, a schedule never "catches up" with a pile of missed runs: it fires at
 most once for the whole gap, or skips it, depending on its misfire policy.
+
+定时器：agent 唤醒自己的办法（跟进），也是主人的周期性计划。
+
+两种，一张表：
+- `followup`：在给定的时刻触发一次，然后就结束了（“明天九点再看一下这个”）。
+- `schedule`：一个在某个时区里计算的 cron 表达式（“每个工作日 08:00”）。
+
+触发时往收件箱写一个事件，并在同一个事务里推进定时器，所以崩溃不会让它触发两次，也不会丢掉一次触发，
+两个进程同时走时，也只产生一个事件（事件的 `external_id` 是 `timer:<id>:<due>`）。
+
+如果电脑睡着了，计划绝不会“补”一堆错过的运行：对整段空档，它最多触发一次，或者跳过，取决于它的错过策
+略。
 """
 
 from __future__ import annotations
@@ -33,12 +45,17 @@ log = logging.getLogger(__name__)
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
 MAX_PROMPT_CHARS = 4000
 MAX_FOLLOWUP_DAYS = 366
+# 一个真正的表达式不到 60 个字符；一兆字节的就不是计划了
 MAX_CRON_CHARS = 120  # a real expression is under 60; a megabyte of one is not a schedule
+# 一个被拒绝的表达式，在错误消息里最多重复多少
 SHOWN_CRON_CHARS = 60  # how much of a refused expression an error message repeats
 
 
 class TimerError(ValueError):
-    """The request is invalid; the message is written for the person (or model) who made it."""
+    """The request is invalid; the message is written for the person (or model) who made it.
+
+    请求无效；消息是写给提出请求的人（或模型）看的。
+    """
 
 
 @dataclass(frozen=True)
@@ -94,7 +111,13 @@ def next_fire(cron: str, tz_name: str, after: float) -> float:
 
     When the clocks go back an hour, that hour happens twice. A schedule that names its hours
     ("daily at 01:30") fires in the first pass only, so it runs once that day, as cron itself does;
-    one that fires every hour or every few minutes keeps its pace through both passes."""
+    one that fires every hour or every few minutes keeps its pace through both passes.
+
+    `cron`（在 `tz_name` 里计算）严格晚于 `after` 的第一次触发。
+
+    时钟回拨一小时时，那一小时会出现两次。写明了几点的计划（“每天 01:30”）只在第一遍触发，所以那天只
+    跑一次，和 cron 本身一样；每小时或每隔几分钟触发的计划，则在两遍中都保持它的节奏。
+    """
     walker = croniter(cron, datetime.fromtimestamp(after, load_zone(tz_name)))
     names_its_hours = croniter.expand(cron)[0][1] != ["*"]
     while True:
@@ -120,6 +143,7 @@ class Timers:
         self.default_tz = default_tz
 
     # ---- creating ---------------------------------------------------------------------
+    # ---- 创建 ----
     def add_followup(
         self,
         *,
@@ -171,6 +195,7 @@ class Timers:
         )
 
     # ---- validation without side effects ------------------------------------------------
+    # ---- 没有副作用的校验 ----
     def _plan_followup(self, due_at: float) -> None:
         now = self.clock.now()
         if due_at < now - 1:
@@ -196,6 +221,7 @@ class Timers:
             raise TimerError("misfire must be 'fire_once' or 'skip'")
         try:
             self._check_interval(cron, tz_name, self.clock.now())
+        # 格式没错，但没有任何一个日期满足它："0 0 31 2 *"
         except CroniterError as exc:  # well formed, but no date satisfies it: "0 0 31 2 *"
             raise TimerError(f"{cron!r} would never fire: there is no date it matches") from exc
         return cron, tz_name
@@ -232,7 +258,10 @@ class Timers:
             raise TimerError(f"a timer named {name!r} already exists")
 
     def check_followup(self, name: str, prompt: str, due_at: float) -> str | None:
-        """Why `add_followup` would refuse these arguments right now, or None. Changes nothing."""
+        """Why `add_followup` would refuse these arguments right now, or None. Changes nothing.
+
+        `add_followup` 现在为什么会拒绝这些参数，没有则返回 None。不改变任何东西。
+        """
         try:
             self._plan_followup(due_at)
             checked, _ = self._check_name_and_prompt(name, prompt)
@@ -244,7 +273,10 @@ class Timers:
     def check_schedule(
         self, name: str, prompt: str, cron: str, tz: str | None = None
     ) -> str | None:
-        """Why `add_schedule` would refuse these arguments right now, or None. Changes nothing."""
+        """Why `add_schedule` would refuse these arguments right now, or None. Changes nothing.
+
+        `add_schedule` 现在为什么会拒绝这些参数，没有则返回 None。不改变任何东西。
+        """
         try:
             self._plan_schedule(cron, tz)
             checked, _ = self._check_name_and_prompt(name, prompt)
@@ -254,7 +286,10 @@ class Timers:
         return None
 
     def _check_interval(self, cron: str, tz_name: str, now: float) -> None:
-        """Reject schedules that would fire more often than allowed (each firing costs money)."""
+        """Reject schedules that would fire more often than allowed (each firing costs money).
+
+        拒绝触发得比允许的更频繁的计划（每次触发都要花钱）。
+        """
         t, smallest = now, float("inf")
         previous = None
         for _ in range(6):
@@ -310,6 +345,7 @@ class Timers:
         return _timer(row)
 
     # ---- managing ---------------------------------------------------------------------
+    # ---- 管理 ----
     def get(self, ref: str | int) -> Timer | None:
         if isinstance(ref, int) or str(ref).isdigit():
             row = self.db.one("SELECT * FROM timers WHERE id = ?", (int(ref),))
@@ -342,7 +378,10 @@ class Timers:
         return cur.rowcount == 1
 
     def resume(self, ref: str | int) -> bool:
-        """Un-pause. A schedule continues from the next regular time (no backlog)."""
+        """Un-pause. A schedule continues from the next regular time (no backlog).
+
+        取消暂停。计划从下一个正常时间继续（不补积压）。
+        """
         timer = self.get(ref)
         if timer is None or timer.status != "paused":
             return False
@@ -355,12 +394,16 @@ class Timers:
         return True
 
     # ---- firing -----------------------------------------------------------------------
+    # ---- 触发 ----
     def next_due(self) -> float | None:
         value = self.db.scalar("SELECT MIN(due_at) FROM timers WHERE status = 'active'")
         return None if value is None else float(value)
 
     def tick(self) -> list[Fired]:
-        """Fire everything that is due. Safe to call from several processes at once."""
+        """Fire everything that is due. Safe to call from several processes at once.
+
+        触发所有到期的。可以放心地同时从多个进程调用。
+        """
         now = self.clock.now()
         fired: list[Fired] = []
         for candidate in self.db.query(
@@ -375,6 +418,7 @@ class Timers:
     def _fire(self, timer_id: int, now: float) -> Fired | None:
         with self.db.tx():
             # Re-read inside the transaction: another process may have fired it a moment ago.
+            # 在事务里重新读一遍：另一个进程可能刚刚触发过它。
             row = self.db.one(
                 "SELECT * FROM timers WHERE id = ? AND status = 'active' AND due_at <= ?",
                 (timer_id, now),
@@ -403,6 +447,8 @@ class Timers:
                 except TimerError as exc:
                     # One unreadable row must not keep every timer behind it from firing: this
                     # one fires its last time, then waits (paused) for the owner to look at it.
+                    # 一行读不出来的数据，不能让排在它后面的每个定时器都触发不了：这一行最后触发一次，
+                    # 然后暂停，等主人来看。
                     log.warning("%s; pausing it", exc)
                     next_due = None
                 self.db.execute(
@@ -421,7 +467,11 @@ class Timers:
 
     def _next_due(self, timer: Timer, now: float) -> float:
         """When a schedule fires next. A row that was edited by hand, or a zone this system no
-        longer knows, is a `TimerError`, not whatever the libraries raise."""
+        longer knows, is a `TimerError`, not whatever the libraries raise.
+
+        一个计划下次什么时候触发。被手工编辑过的行，或者系统已经不认识的时区，会得到一个
+        `TimerError`，而不是库里抛出的随便什么异常。
+        """
         if timer.cron is None:
             raise TimerError(f"timer {timer.name!r} has no schedule")
         try:
@@ -454,7 +504,10 @@ class Timers:
         )
 
     def scheduled(self, *, include_finished: bool = False) -> list[Timer]:
-        """The timers that are set (active or paused), and the ones that are over if asked."""
+        """The timers that are set (active or paused), and the ones that are over if asked.
+
+        已设置的定时器（有效的或已暂停的），如果要求，还包括已经结束的。
+        """
         sql = "SELECT * FROM timers"
         if not include_finished:
             sql += " WHERE status IN ('active', 'paused')"

@@ -2,6 +2,11 @@
 
 Secrets never live in `config.toml`; they come from the environment / `.env`.
 Unknown keys are rejected so typos are noticed instead of silently ignored.
+
+用户配置（`config.toml`）和环境变量的加载。
+
+秘密永远不放在 `config.toml` 里；它们来自环境变量或 `.env`。未知的键会被拒绝，这样拼写错误会被发现，
+而不是被悄悄忽略。
 """
 
 from __future__ import annotations
@@ -43,7 +48,14 @@ def _check_env_name(value: str, what: str) -> str:
 
     Someone who pastes a secret here by mistake must not get it printed back by an error message,
     a `pa doctor` line or a log, all of which name the variable. A random secret is almost never
-    made only of capital letters, digits and underscores, so asking for that shape stops it."""
+    made only of capital letters, digits and underscores, so asking for that shape stops it.
+
+    一个环境变量的*名字*（大写字母、数字、下划线），绝不是它的值。
+
+    有人错把秘密粘贴到这里，不能让它被错误消息、`pa doctor` 的一行或一条日志原样打印回来，因为这些地
+    方都会写出变量名。一个随机的秘密，几乎不可能只由大写字母、数字和下划线组成，所以要求这个形状，就
+    能把它挡住。
+    """
     if not _ENV_NAME.fullmatch(value):
         raise ValueError(
             f"{what} is the NAME of an environment variable, in capital letters (like "
@@ -335,6 +347,7 @@ class NetConfig(_Section):
                 if "/" in text:
                     ipaddress.ip_network(text, strict=False)
                 elif not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", text):
+                    # 一个 IPv6 字面地址
                     ipaddress.ip_address(text.split("%", 1)[0])  # an IPv6 literal
             except ValueError as exc:
                 raise ValueError(
@@ -522,7 +535,11 @@ _HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 
 def _check_listen_host(value: str) -> str:
     """An IP address (127.0.0.1, 0.0.0.0, ::1) or a plain name such as localhost: no scheme, no
-    port, no path. Anything else would only fail later, when the listener starts."""
+    port, no path. Anything else would only fail later, when the listener starts.
+
+    一个 IP 地址（127.0.0.1、0.0.0.0、::1）或者像 localhost 这样的普通名字：不带协议、端口、路径。别
+    的写法只会在监听器启动时才失败，已经晚了。
+    """
     host = value.strip()
     bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
     try:
@@ -535,7 +552,10 @@ def _check_listen_host(value: str) -> str:
 
 
 def _check_public_url(value: str | None) -> str | None:
-    """Where the outside world reaches a listener: an http(s) origin and nothing else."""
+    """Where the outside world reaches a listener: an http(s) origin and nothing else.
+
+    外界通过什么地址访问一个监听器：只能是一个 http(s) origin，别的都不行。
+    """
     if value is None or not value.strip():
         return None
     from urllib.parse import urlsplit
@@ -679,6 +699,7 @@ class McpServerConfig(_Section):
     server-sent-events endpoint."""
 
     # stdio
+    # 本地进程方式（stdio）
     command: str | None = None
     args: list[str] = []
     """Arguments of the program. `${NAME}` is replaced by a value from `.env`."""
@@ -688,12 +709,14 @@ class McpServerConfig(_Section):
     cwd: str | None = None
 
     # http / sse
+    # 网络方式（http / sse）
     url: str | None = None
     """The endpoint. `${NAME}` is replaced by a value from `.env` (for keys that go in the query)."""
     headers: dict[str, str] = {}
     """Request headers. Use `${NAME}` for credentials (`Authorization = "Bearer ${TOKEN}"`)."""
 
     # what the agent may do with the tools
+    # agent 可以怎么用这些工具
     read_only: list[str] = []
     """Tool-name patterns (`get_*`, `list_*`) you know only look at things. They count as reads;
     every other tool of this server asks for your approval like any action that changes things."""
@@ -1123,7 +1146,13 @@ def read_text_file(path: Path) -> str:
     """The text of a file the owner edits by hand, or a `ConfigError` that says what to do.
 
     An editor that saves "ANSI" or GBK instead of UTF-8 is the usual reason a file cannot be
-    read; a byte-order mark (Notepad's "UTF-8 with BOM") is accepted."""
+    read; a byte-order mark (Notepad's "UTF-8 with BOM") is accepted.
+
+    主人手工编辑的文件的文本，否则抛出一个说明该怎么办的 `ConfigError`。
+
+    编辑器把文件存成 “ANSI” 或 GBK 而不是 UTF-8，是文件读不出来的常见原因；带字节顺序标记的（记事本
+    的 “UTF-8 带 BOM”）则可以接受。
+    """
     try:
         return path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -1136,7 +1165,7 @@ def read_text_file(path: Path) -> str:
 
 
 def load_config(paths: Paths) -> Config:
-    """Read `config.toml` (optional) and validate it."""
+    """Read `config.toml` (optional) and validate it.  读取 `config.toml`（可选）并校验它。"""
     data: dict[str, Any] = {}
     if paths.config_file.exists():
         try:
@@ -1155,6 +1184,11 @@ def apply_environment(config: Config, environ: Mapping[str, str]) -> Config:
     A public address is also used by administrative CLI commands, so a pairing link generated
     inside the container points at the same exact HTTPS origin as the web server. An unrelated
     PORT variable never turns an ordinary local installation into a public listener.
+
+    应用明确的部署环境，而不改动主人的 TOML 文件。
+
+    公开地址也会被管理类的 CLI 命令使用，所以在容器里生成的配对链接，指向的是和 web 服务器完全相同的
+    HTTPS origin。一个不相干的 PORT 变量，绝不会把普通的本地安装变成公开的监听器。
     """
     public_url = environ.get("PA_WEB_PUBLIC_URL")
     if not public_url and environ.get("RAILWAY_PUBLIC_DOMAIN"):
@@ -1175,7 +1209,11 @@ def apply_environment(config: Config, environ: Mapping[str, str]) -> Config:
 
 def _describe(exc: ValidationError) -> str:
     """One line per problem: where it is and what is wrong, with whatever was typed left out (a
-    secret pasted into the wrong setting must not end up on a terminal or in a log)."""
+    secret pasted into the wrong setting must not end up on a terminal or in a log).
+
+    每个问题一行：在哪里、哪里不对，输入的内容一律省略（粘贴到错误设置里的秘密，不能出现在终端或日志
+    里）。
+    """
     return "\n".join(f"  {where or '(top level)'}: {what}" for where, what in problems(exc))
 
 
@@ -1184,6 +1222,10 @@ def load_env(paths: Paths) -> None:
 
     Only that one file is read: a `.env` in whatever directory the CLI happens to run in
     may belong to an unrelated project and must not leak into this agent.
+
+    把 `$PA_HOME/.env` 加载进进程环境（绝不覆盖真正的环境变量）。
+
+    只读这一个文件：CLI 碰巧所在的目录里的 `.env`，可能属于一个不相干的项目，不能泄漏进这个 agent。
     """
     if paths.env_file.exists():
         values = dotenv_values(stream=io.StringIO(read_text_file(paths.env_file)))

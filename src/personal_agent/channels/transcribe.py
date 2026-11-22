@@ -7,6 +7,14 @@ words are, so a voice note leaves no recording on this machine.
 OpenAI documents `mp3 mp4 mpeg mpga m4a wav webm` as accepted input. Telegram voice notes are
 Ogg/Opus, which is not on that list, so when `ffmpeg` is installed those are converted first; when
 it is not, the file is sent as it is and a refusal comes back with a hint instead of a guess.
+
+语音消息在 agent 看到之前，先变成文字。
+
+语音模型是一个*端口*（`Transcriber`）：默认的实现调用 OpenAI 的转写 API，测试或别的服务商可以接上任
+何有同一个方法的东西。音频从不保留：只留下文字，所以一条语音在这台机器上不会留下任何录音。
+
+OpenAI 文档里写明接受 `mp3 mp4 mpeg mpga m4a wav webm`。Telegram 的语音是 Ogg/Opus，不在这份清单里，
+所以装了 `ffmpeg` 时会先转换；没装的话，文件原样发出去，被拒绝时返回一个提示，而不是靠猜。
 """
 
 from __future__ import annotations
@@ -51,17 +59,26 @@ NOMINAL_BYTES_PER_SECOND = 8_000
 
 
 class TranscriptionError(Exception):
-    """Speech-to-text did not work. The message is safe to show the owner."""
+    """Speech-to-text did not work. The message is safe to show the owner.
+
+    语音转文字没成功。这条消息可以放心展示给主人。
+    """
 
 
 class Transcriber(Protocol):
     async def transcribe(self, data: bytes, *, mime: str, name: str = "") -> str:
-        """The words in `data`. Raises `TranscriptionError` with a message for the owner."""
+        """The words in `data`. Raises `TranscriptionError` with a message for the owner.
+
+        `data` 里的话。出错时抛出 `TranscriptionError`，带一条给主人看的消息。
+        """
         ...
 
 
 def audio_extension(mime: str, name: str = "") -> str:
-    """The file extension for an audio upload: from its type, else from its name."""
+    """The file extension for an audio upload: from its type, else from its name.
+
+    一个音频上传文件的扩展名：先看它的类型，再看它的名字。
+    """
     base = mime.split(";", 1)[0].strip().lower()
     if base in _EXT_BY_MIME:
         return _EXT_BY_MIME[base]
@@ -76,7 +93,10 @@ def estimate_seconds(size: int, reported: float | None) -> float:
 
 
 async def convert_with_ffmpeg(data: bytes, extension: str) -> bytes | None:
-    """The audio as AAC in an m4a file, or None if ffmpeg is missing or could not do it."""
+    """The audio as AAC in an m4a file, or None if ffmpeg is missing or could not do it.
+
+    把音频转成 m4a 文件里的 AAC；如果没有 ffmpeg 或转不了，就返回 None。
+    """
     binary = shutil.which("ffmpeg")
     if binary is None:
         return None
@@ -122,7 +142,10 @@ async def convert_with_ffmpeg(data: bytes, extension: str) -> bytes | None:
 
 
 class OpenAITranscriber:
-    """OpenAI's `/audio/transcriptions`. The client is created on first use."""
+    """OpenAI's `/audio/transcriptions`. The client is created on first use.
+
+    OpenAI 的 `/audio/transcriptions`。客户端在第一次用到时才创建。
+    """
 
     def __init__(self, model_cfg: ModelConfig, media_cfg: MediaConfig) -> None:
         self.model_cfg = model_cfg
@@ -143,7 +166,10 @@ class OpenAITranscriber:
         return self._client
 
     async def aclose(self) -> None:
-        """Close the client's connections (see `OpenAIModels.aclose`)."""
+        """Close the client's connections (see `OpenAIModels.aclose`).
+
+        关闭客户端的连接（见 `OpenAIModels.aclose`）。
+        """
         client, self._client = self._client, None
         if client is not None:
             await client.close()

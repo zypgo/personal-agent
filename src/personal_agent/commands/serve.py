@@ -1,4 +1,7 @@
-"""`pa serve`: run the agent in the foreground, until Ctrl-C."""
+"""`pa serve`: run the agent in the foreground, until Ctrl-C.
+
+`pa serve`：在前台运行 agent，直到按下 Ctrl-C。
+"""
 
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ def serve(
     ] = False,
 ) -> None:
     """Run the agent in the foreground: timers, background events and delivery, until Ctrl-C."""
+    # agent 的运行时：需要时才加载
     from personal_agent.daemon import Daemon  # the agent's runtime: loaded when it is needed
 
     with opened() as agent:
@@ -52,7 +56,7 @@ async def _run(daemon: Daemon) -> None:
     loop = asyncio.get_running_loop()
 
     def on_signal() -> None:
-        if daemon.stopping:  # a second Ctrl-C means "now"
+        if daemon.stopping:  # a second Ctrl-C means "now" / 再按一次 Ctrl-C 表示“立刻”
             raise SystemExit(130)
         say("[dim]Stopping: letting running work finish (Ctrl-C again to force)...[/dim]")
         daemon.stop()
@@ -62,6 +66,7 @@ async def _run(daemon: Daemon) -> None:
     running = asyncio.create_task(daemon.run())
     ready = asyncio.create_task(daemon.wait_ready())
     await asyncio.wait({running, ready}, return_when=asyncio.FIRST_COMPLETED)
+    # 启动不了（比如另一份副本拿着锁）
     if running.done():  # it could not start (for example another copy holds the lock)
         ready.cancel()
         await running

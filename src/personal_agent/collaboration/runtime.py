@@ -4,6 +4,12 @@ Each space keeps its data in its own folder, and a single directory of identitie
 do what. There is no shared "current space" variable: every request or run has its own App. The
 owner's data from before spaces existed stays where it was. New spaces never read that location's
 memory, workspace, skills or database.
+
+一个进程服务所有空间。
+
+每个空间把数据放在自己的文件夹里，由一份统一的身份目录决定谁可以做什么。没有共享的“当前空间”变量：每
+个请求或每次运行，都有它自己的 App。空间出现之前，主人原有的数据留在原处。新的空间永远不会读那个位置
+的记忆、工作区、技能或数据库。
 """
 
 from __future__ import annotations
@@ -50,6 +56,8 @@ class SpaceManager:
             if space.kind == "project":
                 # A project's assistant carries the project's name; a personal space keeps the
                 # product's own (its stored name, "Personal", is only a label for the space).
+                # 项目的助手用项目的名字；个人空间则用产品自己的名字（它存下来的名字“Personal”，只是
+                # 这个空间的一个标签）。
                 cfg = cfg.model_copy(
                     update={"agent": cfg.agent.model_copy(update={"name": space.name})}
                 )
@@ -125,6 +133,8 @@ class SpaceManager:
                         continue
                     # No additional HTTP port or channel credential. External channels are
                     # wrapped by the root router, with an explicit recipient.
+                    # 不额外开 HTTP 端口，也不用额外的渠道凭据。外部渠道由根路由包起来，并带上明确的
+                    # 收件人。
                     channels: dict[str, Channel] = {"web": WebChannel(app)}
                     for name, channel in daemon.channels.items():
                         if name not in ("web", "cli"):

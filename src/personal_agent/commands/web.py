@@ -1,6 +1,10 @@
 """`pa web`: the chat page, and which browsers may open it.
 
 A browser is let in from here, at the computer: `pa web pair` makes a link that works once.
+
+`pa web`：聊天页面，以及哪些浏览器可以打开它。
+
+浏览器是在这里、在电脑前放进来的：`pa web pair` 生成一个只能用一次的链接。
 """
 
 from __future__ import annotations
@@ -34,13 +38,17 @@ TAILSCALE_HINT = (
 
 
 def qr_text(url: str) -> str:
-    """The link as a QR code made of block characters, for a phone's camera."""
+    """The link as a QR code made of block characters, for a phone's camera.
+
+    把链接变成一个由方块字符组成的二维码，给手机摄像头扫。
+    """
     import qrcode
 
     code = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_L)
     code.add_data(url)
     code.make(fit=True)
     out = io.StringIO()
+    # 深色终端上的浅色，这是常见的情况
     code.print_ascii(out=out, invert=True)  # light on a dark terminal, the usual case
     return out.getvalue()
 

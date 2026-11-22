@@ -1,4 +1,4 @@
-"""`pa budget`: the spending limits and today's spend."""
+"""`pa budget`: the spending limits and today's spend.  `pa budget`：花费上限和今天的花费。"""
 
 from __future__ import annotations
 

@@ -1,4 +1,7 @@
-"""DingTalk's own configuration; independent of the application config module."""
+"""DingTalk's own configuration; independent of the application config module.
+
+钉钉自己的配置；独立于应用的配置模块。
+"""
 
 from __future__ import annotations
 

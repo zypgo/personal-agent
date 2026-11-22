@@ -1,4 +1,7 @@
-"""The application container: every long-lived component, wired together once."""
+"""The application container: every long-lived component, wired together once.
+
+应用容器：所有长期存在的组件，一次性接在一起。
+"""
 
 from __future__ import annotations
 
@@ -63,7 +66,10 @@ log = logging.getLogger(__name__)
 
 @runtime_checkable
 class ClosesConnections(Protocol):
-    """Something that keeps connections open for the event loop it was used in."""
+    """Something that keeps connections open for the event loop it was used in.
+
+    为某个事件循环打开了连接、需要让它保持打开的东西。
+    """
 
     async def aclose(self) -> None: ...
 
@@ -148,7 +154,10 @@ class App:
 
     def push_channels(self) -> set[str]:
         """Chat channels that are switched on and can reach the owner without them looking: a
-        message there pings the phone."""
+        message there pings the phone.
+
+        已启用、并且能在主人没盯着的时候联系到他的聊天渠道：在那里发一条消息，手机会响。
+        """
         names = {name for name, spec in self.plugin_channels.items() if spec.push}
         if self.config.telegram.enabled:
             names.add("telegram")
@@ -161,7 +170,13 @@ class App:
 
         `auto`: the chat app that can ping the owner and that they last wrote from. If they never
         used one, the web page when it is on (they see the message when they open it), else the
-        terminal. A channel that is not switched on is never picked: nothing would deliver there."""
+        terminal. A channel that is not switched on is never picked: nothing would deliver there.
+
+        主动发出的消息送到哪里。
+
+        `auto`：能提醒主人、且他最近一次就是从那里发消息的聊天应用。如果他从没用过，网页开着就用网页
+        （他打开时会看到），否则用终端。没启用的渠道绝不会被选中：发过去没人收。
+        """
         configured = self.config.notify.channel
         if configured != "auto":
             return configured
@@ -177,10 +192,18 @@ class App:
         Only call this from the single process that owns the agent (the daemon, or a lone CLI).
         Because nobody else is working, everything it finds in flight belongs to the dead process
         and is dealt with now, not after a timeout: a message sent just before the crash is
-        retried or parked, and the owner's message is picked up again within seconds."""
+        retried or parked, and the owner's message is picked up again within seconds.
+
+        清理上一个已经死掉的进程留下的东西：孤立的运行、发到一半的消息，以及它的 worker 领走的事件。
+
+        只能在拥有这个 agent 的唯一进程里调用（守护进程，或单独的一次 CLI）。因为没有别人在干活，它
+        发现的所有进行中的东西都属于那个死掉的进程，现在就处理，不用等超时：崩溃前刚发出的消息，会重
+        试或搁置；主人的消息几秒内就会被重新接上。
+        """
         from personal_agent.harness.dreaming import Dreamer
 
         # Finish committed file projections before reviewing or undoing a memory pass.
+        # 先完成已提交的文件投影，再去复查或撤销一次记忆整理。
         self.memory.recover()
         reclaimed_artifacts = self.artifacts.sweep()
         orphaned = self.runs.recover_orphans()
@@ -201,17 +224,27 @@ class App:
 
     async def warm_up(self) -> None:
         """Do the slow, once-only setup now so it never blocks a conversation later (finding out
-        whether a sandbox works means starting a process or asking Docker)."""
+        whether a sandbox works means starting a process or asking Docker).
+
+        现在就做那些慢的、只做一次的准备，免得以后卡住某次对话（弄清沙箱能不能用，要启动进程或问
+        Docker）。
+        """
         if self.config.tools.shell:
             await asyncio.to_thread(self.sandbox.resolve)
 
     async def stop_services(self) -> None:
         """Close what was opened for the running event loop: the MCP connections and the programs
         behind them, and the connections to the model and speech services. Every place that runs
-        a loop to its end calls this first; calling it again does no harm."""
+        a loop to its end calls this first; calling it again does no harm.
+
+        关闭为正在运行的事件循环打开的东西：MCP 连接和它们背后的程序，以及到模型和语音服务的连接。每
+        个把事件循环跑到底的地方，都要先调用它；再调用一次也无妨。
+        """
         if self.collaboration is not None and self.collaboration.root is self:
             # An HTTP request may have opened a child App before its daemon's first poll.
             # Close those clients too, even when no child daemon was ever started for them.
+            # HTTP 请求可能在它的守护进程第一次轮询之前，就开出了一个子 App。这些客户端也要一并关掉，
+            # 哪怕从没为它们启动过子守护进程。
             await self.collaboration.stop_services()
         try:
             await self.mcp.stop()
@@ -228,7 +261,12 @@ class App:
     def extend_budget(self, amount: float) -> tuple[float, int]:
         """Raise today's spending cap and let work that was paused for the budget continue.
 
-        Returns today's new limit and how many waiting events were released."""
+        Returns today's new limit and how many waiting events were released.
+
+        提高今天的花费上限，让因预算而暂停的工作继续。
+
+        返回今天新的上限，以及放行了多少个等待中的事件。
+        """
         limit = self.budget.extend_today(amount)
         return limit, self.inbox.expedite("%budget reached%")
 

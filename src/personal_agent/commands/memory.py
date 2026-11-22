@@ -1,4 +1,7 @@
-"""`pa memory` and `pa prefs`: the agent's memory, and the instructions only you can change."""
+"""`pa memory` and `pa prefs`: the agent's memory, and the instructions only you can change.
+
+`pa memory` 和 `pa prefs`：agent 的记忆，以及只有你能改的那些指令。
+"""
 
 from __future__ import annotations
 

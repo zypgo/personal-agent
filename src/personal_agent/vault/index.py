@@ -6,6 +6,14 @@ edited in Obsidian a second ago is found. Nothing is stored anywhere else.
 
 Chinese has no spaces, so text is indexed one character and two characters at a time. A query word
 must have all its pairs in a note, and the words themselves must really occur there.
+
+在一个笔记文件夹里找东西：一个读得懂中文的搜索，和 `[[链接]]` 构成的图。
+
+文件夹才是真相，这里只是它的一个视图，由文件重建出来。每次调用都会看每个文件的大小和修改时间（很便宜），
+只重新读变了的，所以一秒钟前在 Obsidian 里编辑的笔记也找得到。别的地方什么都不存。
+
+中文没有空格，所以文本是按一个字和两个字来建索引的。一个查询词的所有字对都必须出现在一条笔记里，词本
+身也必须真的出现在那里。
 """
 
 from __future__ import annotations
@@ -39,7 +47,7 @@ def fold(text: str) -> str:
 
 
 def tokens(text: str) -> list[str]:
-    """Words, and for Chinese, characters and pairs of characters."""
+    """Words, and for Chinese, characters and pairs of characters.  词，对中文来说是字和字对。"""
     found: list[str] = []
     for match in _TOKEN.finditer(fold(text)):
         run = match.group(1)
@@ -52,7 +60,10 @@ def tokens(text: str) -> list[str]:
 
 
 def _required(word: str) -> list[str]:
-    """What a note must contain to match one query word."""
+    """What a note must contain to match one query word.
+
+    一条笔记必须包含什么，才能匹配一个查询词。
+    """
     need: list[str] = []
     for match in _TOKEN.finditer(fold(word)):
         run = match.group(1)
@@ -114,7 +125,10 @@ class Hit:
 
 
 def origin_of(front: dict[str, Any], path: str) -> str:
-    """Whose words a note holds: what its properties say, else the folder's default."""
+    """Whose words a note holds: what its properties say, else the folder's default.
+
+    一条笔记里是谁的话：看它的属性怎么说，否则按文件夹的默认值。
+    """
     value = front.get("origin")
     if isinstance(value, str) and value.strip():
         return value.strip().casefold()
@@ -162,7 +176,11 @@ def relative(root: Path, full: Path) -> str:
 
 def exclude_key(name: str) -> str:
     """A folder name as it is compared with the `exclude` list: normalised, and in any case
-    (on a Mac `Private` and `private` are one folder, so they must be one name here too)."""
+    (on a Mac `Private` and `private` are one folder, so they must be one name here too).
+
+    一个文件夹名，按和 `exclude` 列表比较的方式处理：规范化，并且不区分大小写（在 Mac 上 `Private`
+    和 `private` 是同一个文件夹，所以在这里也必须是同一个名字）。
+    """
     return unicodedata.normalize("NFC", name).replace("\\", "/").strip().strip("/").casefold()
 
 
@@ -271,7 +289,10 @@ class VaultIndex:
 
     # ---- links -----------------------------------------------------------------------
     def resolve(self, target: str, source: str = "") -> str | None:
-        """The note a link points at: by name anywhere in the folder, or by path."""
+        """The note a link points at: by name anywhere in the folder, or by path.
+
+        一个链接所指向的笔记：按名字在文件夹里的任何位置，或者按路径。
+        """
         name = fold(target.strip()).removesuffix(".md")
         if not name:
             return None
@@ -291,7 +312,10 @@ class VaultIndex:
         return by_alias[0] if by_alias else None
 
     def excludes(self, path: str) -> bool:
-        """Whether a note is inside a folder that is left out, however far down."""
+        """Whether a note is inside a folder that is left out, however far down.
+
+        一条笔记是否在一个被排除的文件夹里面，不管多深。
+        """
         parts = path.split("/")[:-1]
         return any(
             exclude_key("/".join(parts[:end])) in self.exclude for end in range(1, len(parts) + 1)
@@ -304,7 +328,10 @@ class VaultIndex:
         return list(self._backlinks.get(path, []))
 
     def outgoing(self, path: str) -> tuple[list[str], list[str]]:
-        """`(notes this one links to, link targets that match no note)`."""
+        """`(notes this one links to, link targets that match no note)`.
+
+        `(这条笔记链接到的笔记, 没有匹配任何笔记的链接目标)`。
+        """
         entry = self._entries.get(path)
         if entry is None:
             return [], []
@@ -339,7 +366,12 @@ class VaultIndex:
     ) -> list[Hit]:
         """Notes that match every word of the query, best first. Without a query: the newest.
 
-        `read(path)` returns a note's text (for excerpts and for checking Chinese words)."""
+        `read(path)` returns a note's text (for excerpts and for checking Chinese words).
+
+        匹配查询里每个词的笔记，最好的排在前面。没有查询时：最新的。
+
+        `read(path)` 返回一条笔记的文本（用于摘录，以及检查中文词）。
+        """
         entries = self.refresh()
         folder = unicodedata.normalize("NFC", folder).strip("/")
         pool = [

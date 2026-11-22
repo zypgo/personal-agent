@@ -1,4 +1,7 @@
-"""Bounded immutable files. Authorization belongs to the associated task/attempt."""
+"""Bounded immutable files. Authorization belongs to the associated task/attempt.
+
+有界的不可变文件。授权属于所关联的任务或尝试。
+"""
 
 from __future__ import annotations
 
@@ -23,7 +26,10 @@ def store_files(
     now: float,
     secrets: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
-    """Call inside the same transaction as report_result; a rejected result leaves no file."""
+    """Call inside the same transaction as report_result; a rejected result leaves no file.
+
+    在和 report_result 同一个事务里调用；被拒绝的结果不会留下文件。
+    """
     if len(items) > 8:
         raise ValueError("At most eight result files are allowed.")
     result: list[dict[str, Any]] = []

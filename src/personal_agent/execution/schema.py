@@ -1,4 +1,7 @@
-"""Append-only V3 execution schema; each collaboration space owns its database."""
+"""Append-only V3 execution schema; each collaboration space owns its database.
+
+只追加的 V3 执行表结构；每个协作空间拥有自己的数据库。
+"""
 
 from __future__ import annotations
 

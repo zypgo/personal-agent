@@ -5,6 +5,12 @@ trivial process to find out whether the sandbox really isolates (it creates the 
 directories). `live_checks` makes two
 real model calls (a few cents) to prove the parts that cannot be unit-tested: the API key, the
 tool schemas, and replaying stored history (including encrypted reasoning) back to the API.
+
+`pa doctor`：在配置问题变成让人困惑的运行时故障之前，把它们找出来。
+
+`static_checks` 从不联网，也从不创建任何东西。`capability_checks` 会启动一个很简单的进程，来看沙箱是
+不是真的隔离（它会创建沙箱的临时目录）。`live_checks` 会做两次真实的模型调用（几分钱），来证明那些没
+法做单元测试的部分：API 密钥、工具的 schema，以及把保存的历史（包括加密的推理）重放给 API。
 """
 
 from __future__ import annotations
@@ -218,7 +224,12 @@ def _preferences_check(paths: Paths) -> Check:
 def static_checks(paths: Paths) -> list[Check]:
     """Everything that can be known from the home directory alone, in the order a person would
     look: the home, then its settings, then what the settings point at. It stops where there is
-    nothing to read on (no home, a config that does not parse)."""
+    nothing to read on (no home, a config that does not parse).
+
+    只凭家目录就能知道的一切，按人会去看的顺序：先是家目录，再是它的设置，再是设置指向的东西。在没有
+    东西可继续读的地方就停下（没有家目录、配置解析不了）。
+    """
+    # 最低版本由 pyproject.toml 设定
     python = Check("python", "ok", sys.version.split()[0])  # pyproject.toml sets the minimum
     home = _home_check(paths)
     if home.status == "fail":
@@ -248,7 +259,10 @@ PROBE_HOST = "example.com"
 
 
 def _resolve_probe(name: str, timeout: float = 3.0) -> list[str]:
-    """The addresses DNS gives for `name` on this machine; empty if it cannot be resolved in time."""
+    """The addresses DNS gives for `name` on this machine; empty if it cannot be resolved in time.
+
+    DNS 在这台机器上给出的 `name` 的地址；如果没能及时解析出来，就是空。
+    """
     found: list[str] = []
 
     def work() -> None:
@@ -309,11 +323,14 @@ def _secret_checks(paths: Paths, cfg: Config) -> list[Check]:
 
 
 def capability_checks(paths: Paths) -> list[Check]:
-    """What the agent will be able to do on this machine: sandbox, secrets for the web tools."""
+    """What the agent will be able to do on this machine: sandbox, secrets for the web tools.
+
+    agent 在这台机器上将能做什么：沙箱、给 web 工具用的密钥。
+    """
     try:
         cfg = load_config(paths)
     except ConfigError:
-        return []  # static_checks reports the broken config
+        return []  # static_checks reports the broken config / static_checks 会报告配置坏了
     return [
         _sandbox_check(paths, cfg),
         *_web_checks(cfg),
@@ -330,7 +347,11 @@ def capability_checks(paths: Paths) -> list[Check]:
 
 def _service_checks(paths: Paths, manager: ServiceManager | None = None) -> list[Check]:
     """The background service, if one was installed for this home: loaded, still pointing at a
-    program that exists, and not somewhere macOS keeps background jobs out of."""
+    program that exists, and not somewhere macOS keeps background jobs out of.
+
+    后台服务，如果为这个家目录装了的话：是否已加载、是否仍然指向一个存在的程序、是否放在 macOS 不让
+    后台任务待的地方。
+    """
     platform = sys.platform
     if platform != "darwin":
         return []
@@ -338,7 +359,7 @@ def _service_checks(paths: Paths, manager: ServiceManager | None = None) -> list
 
     manager = manager or ServiceManager(paths)
     if not manager.plist_file.exists():
-        return []  # nobody asked for one: nothing to report
+        return []  # nobody asked for one: nothing to report / 没人要求装一个：没什么可报告的
     python = manager.installed_python()
     if python is None:
         return [
@@ -421,7 +442,10 @@ def _skills_checks(paths: Paths, cfg: Config) -> list[Check]:
 
 
 def _reviewed_tool_counts(paths: Paths) -> dict[str, int]:
-    """How many MCP tools the owner has reviewed, per server (read-only; empty if unknowable)."""
+    """How many MCP tools the owner has reviewed, per server (read-only; empty if unknowable).
+
+    主人审阅过多少个 MCP 工具，按服务器统计（只读；无从得知就是空）。
+    """
     if not paths.db_file.exists():
         return {}
     try:
@@ -436,9 +460,12 @@ def _reviewed_tool_counts(paths: Paths) -> dict[str, int]:
 
 
 def _mcp_checks(paths: Paths, cfg: Config) -> list[Check]:
-    """MCP servers are programs or services the owner chose: say what would stop them working."""
+    """MCP servers are programs or services the owner chose: say what would stop them working.
+
+    MCP 服务器是主人选的程序或服务：说明什么会让它们没法工作。
+    """
     if not cfg.mcp.servers:
-        return []  # nothing configured, nothing to report
+        return []  # nothing configured, nothing to report / 没有配置，没什么可报告的
     if not cfg.mcp.enabled:
         return [Check("mcp", "ok", "switched off in config.toml")]
     reviewed = _reviewed_tool_counts(paths)
@@ -472,8 +499,12 @@ def _mcp_checks(paths: Paths, cfg: Config) -> list[Check]:
 
 
 def _approved_senders(paths: Paths, channel: str) -> int | None:
-    """How many accounts are approved on `channel` (None if the database cannot say)."""
+    """How many accounts are approved on `channel` (None if the database cannot say).
+
+    `channel` 上有多少个账号被批准了（数据库说不出来就是 None）。
+    """
     if not paths.db_file.exists():
+        # 还什么都没运行过，所以不可能有人被批准
         return 0  # nothing has run yet, so nobody can have been approved
     try:
         conn = sqlite3.connect(f"file:{paths.db_file}?mode=ro", uri=True, timeout=1.0)
@@ -489,7 +520,10 @@ def _approved_senders(paths: Paths, channel: str) -> int | None:
 
 
 def _channel_checks(paths: Paths, cfg: Config) -> list[Check]:
-    """Chat channels: is what they need there, and will unprompted messages have somewhere to go?"""
+    """Chat channels: is what they need there, and will unprompted messages have somewhere to go?
+
+    聊天渠道：它们需要的东西在不在，主动发出的消息有没有地方可去？
+    """
     checks: list[Check] = []
     telegram = cfg.telegram
     if telegram.enabled:
@@ -574,6 +608,7 @@ def _channel_checks(paths: Paths, cfg: Config) -> list[Check]:
     if notify not in known:
         if cfg.plugins.enabled and notify not in {"telegram", "web", "dingtalk"}:
             # Doctor does not run plugin code, so it cannot see which channels they offer.
+            # doctor 不运行插件代码，所以看不到它们提供了哪些渠道。
             checks.append(
                 Check(
                     "notify channel",
@@ -615,7 +650,10 @@ def _public_host(url: str) -> str:
 
 def _live_count(paths: Paths, query: str) -> int | None:
     """One number from the database (read-only), or None if it cannot be had (no database yet, an
-    older schema)."""
+    older schema).
+
+    数据库里的一个数字（只读），拿不到就是 None（还没有数据库，或者表结构太旧）。
+    """
     if not paths.db_file.exists():
         return 0
     try:
@@ -631,7 +669,11 @@ def _live_count(paths: Paths, query: str) -> int | None:
 
 def _port_check(name: str, paths: Paths, host: str, port: int) -> Check | None:
     """Can `pa serve` take this address? Asked only while nothing is running the agent: a running
-    agent holds its own ports."""
+    agent holds its own ports.
+
+    `pa serve` 能用这个地址吗？只有在没有东西在运行 agent 的时候才问：一个正在运行的 agent 自己占着
+    它的端口。
+    """
     import ipaddress
 
     if EngineLock.is_taken(paths.run_dir / LOCK_NAME):
@@ -642,6 +684,7 @@ def _port_check(name: str, paths: Paths, host: str, port: int) -> Check | None:
         family = socket.AF_INET  # "localhost"
     probe = socket.socket(family, socket.SOCK_STREAM)
     try:
+        # 和服务器一样
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as the server does
         probe.bind((host, port))
     except OSError as exc:
@@ -657,7 +700,10 @@ def _port_check(name: str, paths: Paths, host: str, port: int) -> Check | None:
 
 
 def _chat_page_checks(paths: Paths, cfg: Config) -> list[Check]:
-    """The chat page: where it can be reached from, and whether any browser is paired."""
+    """The chat page: where it can be reached from, and whether any browser is paired.
+
+    聊天页面：从哪里可以访问，以及有没有配对过的浏览器。
+    """
     web = cfg.web
     if not web.enabled:
         return []
@@ -707,7 +753,10 @@ def _chat_page_checks(paths: Paths, cfg: Config) -> list[Check]:
 
 
 def _webhook_checks(paths: Paths, cfg: Config) -> list[Check]:
-    """Webhooks: is every route's secret there and strong enough, and how is the listener exposed?"""
+    """Webhooks: is every route's secret there and strong enough, and how is the listener exposed?
+
+    Webhook：每条路由的密钥在不在、够不够强，监听器是怎么暴露出去的？
+    """
     from personal_agent.channels.webhooks.service import route_secret
 
     hooks = cfg.webhooks
@@ -773,7 +822,11 @@ def _webhook_checks(paths: Paths, cfg: Config) -> list[Check]:
 
 def _plugin_checks(cfg: Config) -> list[Check]:
     """Plugins are code the owner switched on: say if one that is enabled is not even installed.
-    (Loading them is `pa plugins`' job; doctor does not run plugin code.)"""
+    (Loading them is `pa plugins`' job; doctor does not run plugin code.)
+
+    插件是主人打开的代码：如果一个已启用的插件根本没装，就说出来。（加载它们是 `pa plugins` 的事；
+    doctor 不运行插件代码。）
+    """
     if not cfg.plugins.enabled:
         return []
     from personal_agent.plugins.registry import installed
@@ -824,7 +877,7 @@ def _web_checks(cfg: Config) -> list[Check]:
         try:
             network = ipaddress.ip_network(entry.strip(), strict=False)
         except ValueError:
-            continue  # a host name
+            continue  # a host name / 一个主机名
         if network.num_addresses > 65_536:
             broad.append(entry)
     if broad:
@@ -845,7 +898,11 @@ def _web_checks(cfg: Config) -> list[Check]:
 
 def _fake_ip_check(cfg: Config) -> list[Check]:
     """A VPN/proxy in fake-IP mode makes every public name resolve to 198.18.x.x, which the network
-    gate refuses by default: all web tools would fail. Say so, with the fix and its price."""
+    gate refuses by default: all web tools would fail. Say so, with the fix and its price.
+
+    处于 fake-IP 模式的 VPN 或代理，会让每个公开域名都解析成 198.18.x.x，而网络闸门默认拒绝这个地址：
+    所有 web 工具都会失败。要说明这一点，连同解决办法和它的代价。
+    """
     import ipaddress
 
     from personal_agent.security.ssrf import FAKE_IP_NETWORK as fake_net
@@ -895,6 +952,11 @@ async def live_checks(app: App) -> list[Check]:
     Turn 1 proves the key, the model name and the tool schemas. Turn 2 replays the stored
     history, including reasoning items, back to the API, which is the part a stateless
     (`store = false`) setup can get wrong.
+
+    在一个用完即弃的会话上做两次真实的回合。要花几分钱。
+
+    第 1 回合证明密钥、模型名和工具的 schema。第 2 回合把保存的历史（包括推理条目）重放给 API，这是
+    无状态（`store = false`）的配置容易出错的地方。
     """
     from personal_agent.core.events import Kind, NewEvent
     from personal_agent.core.worker import Worker

@@ -3,6 +3,11 @@
 Whoever calls this (an HTTP route or the CLI) must first check that the person is an administrator
 before creating an invitation. The token that results can reach only that registered node and the
 spaces granted to it; it never works as an owner login.
+
+节点的凭据只以哈希形式保存，每个节点能用什么，都是明确授予的。
+
+调用它的人（HTTP 路由或 CLI），必须在创建邀请之前，先检查这个人是不是管理员。由此得到的 token，只能
+到达那个已注册的节点和授予它的空间；它永远不能当作主人的登录。
 """
 
 from __future__ import annotations

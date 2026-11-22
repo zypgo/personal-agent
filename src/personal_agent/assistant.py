@@ -3,6 +3,11 @@
 The model can inspect and propose. Only an authenticated browser can begin an action;
 the original V3/V4 endpoint remains the authority for its actual side effect. A lost
 browser response never resets a begun proposal to a state that permits another send.
+
+面向用户的工作区能力：有边界的读取，以及持久保存的操作提议。
+
+模型可以查看和提议。只有通过认证的浏览器才能开始执行一个操作；真正的副作用，仍以原来的 V3/V4 接口为准。
+浏览器没收到响应，也绝不会让一个已经开始的提议回到“允许再发一次”的状态。
 """
 
 from __future__ import annotations
@@ -152,7 +157,10 @@ PROPOSAL_SECONDS = 86400
 
 
 def _clean(value: Any) -> Any:
-    """Preserve exact public structure; never return credential or authority internals."""
+    """Preserve exact public structure; never return credential or authority internals.
+
+    保留公开的结构原样；绝不返回凭据或权限的内部细节。
+    """
     if isinstance(value, dict):
         return {key: _clean(item) for key, item in value.items() if key not in _PRIVATE_FIELDS}
     if isinstance(value, list | tuple):
@@ -272,6 +280,8 @@ def _authorize_action(
         else:
             # Owning a resource permits stopping its execution, but does not grant
             # access to another requester's private task title, prompt or result.
+            # 拥有一个资源，就可以停止它的执行，但不等于可以看到别的请求者的私人任务标题、提示词或结
+            # 果。
             for agent in app.orchestration.list_agents(actor_id):
                 if agent["owner_id"] != actor_id:
                     continue
@@ -333,7 +343,10 @@ def prepare_action(
     target_id: str = "",
     draft: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Save only a user-owned proposal. This function cannot create a credential or approval."""
+    """Save only a user-owned proposal. This function cannot create a credential or approval.
+
+    只保存用户自己的提议。这个函数创建不了凭据，也创建不了审批。
+    """
     draft = {} if draft is None else draft
     if (
         not isinstance(draft, dict)
@@ -371,6 +384,7 @@ def prepare_action(
                 record["status"] in {"proposed", "executing", "uncertain"}
                 # Old authority is permanently fenced and hidden from the inbox;
                 # those receipts must not occupy the new authority's card quota.
+                # 旧的授权已被永久隔离，并从收件箱里藏起来；这些回执不能占用新授权的卡片名额。
                 and record["authority"] == authority
                 and (record["status"] != "proposed" or record["expires_at"] > app.clock.now())
                 for record in _records(app, actor_id)
@@ -444,6 +458,7 @@ def _final_payload(record: dict[str, Any], payload: dict[str, Any]) -> dict[str,
             raise AssistantError("This action has no form fields.")
         return {}
     # Do not silently ignore actor/URL/credential fields as the legacy DTO may do.
+    # 不要悄悄忽略 actor、URL、凭据这些字段，旧版 DTO 可能就是这么做的。
     allowed = set(model.model_fields)
     if set(payload) - allowed:
         raise AssistantError("Unexpected form fields.")
@@ -476,7 +491,10 @@ def _final_payload(record: dict[str, Any], payload: dict[str, Any]) -> dict[str,
 
 
 def begin_action(app: App, actor_id: str, card_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Atomically fence a single browser send before any existing API is called."""
+    """Atomically fence a single browser send before any existing API is called.
+
+    在调用任何现有接口之前，原子地隔离浏览器的一次发送。
+    """
     with app.db.tx():
         record = _record(app, actor_id, card_id)
         if record["status"] != "proposed":
@@ -522,6 +540,7 @@ def finish_action(
             raise AssistantConflict("The action already has a recorded outcome.")
         record.update(status=outcome, completed_at=app.clock.now())
         # The receipt deliberately has no free-text message or provider response field.
+        # 回执里有意不放自由文本消息，也不放服务商的响应字段。
         app.db.kv_set(
             _prefix(actor_id) + card_id, json.dumps(record, ensure_ascii=False), now=app.clock.now()
         )
@@ -599,6 +618,9 @@ def resource_reviews(
     # that plan must never be copied into this space's model or tool history. Reviewing across
     # spaces takes an explicit request made from the browser, in the reviewer's own private
     # space. By default the model only ever sees this space's data.
+    # 一台电脑的主人，可以在自己的浏览器里查看别人的执行计划，但这份计划绝不能被复制进这个空间的模型
+    # 或工具历史。跨空间查看，需要在查看者自己的私人空间里、从浏览器里明确发起。默认情况下，模型只会
+    # 看到这个空间自己的数据。
     spaces = [app]
     if include_cross_space_reviews:
         assert app.identities is not None
@@ -702,6 +724,7 @@ def action_cards(
         )
         for task in agent_tasks:
             if task["id"] in put_away:
+                # 早已完成并收起来了：任务页里还有它
                 continue  # finished a while ago and put away: the Tasks page still has it
             if task["state"] == "planned":
                 actions = (

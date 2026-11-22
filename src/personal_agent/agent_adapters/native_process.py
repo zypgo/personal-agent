@@ -1,4 +1,7 @@
-"""macOS/Linux native-process ownership, descendant tracking and bounded cleanup."""
+"""macOS/Linux native-process ownership, descendant tracking and bounded cleanup.
+
+macOS/Linux 上原生进程的归属、子孙进程跟踪，以及有限度的清理。
+"""
 
 from __future__ import annotations
 
@@ -19,7 +22,10 @@ from personal_agent.agent_adapters.host_protocol import NativeCallbacks, NativeR
 
 
 def process_identity(pid: int) -> dict[str, Any] | None:
-    """Creation time + boot identity prevent signalling a recycled PID."""
+    """Creation time + boot identity prevent signalling a recycled PID.
+
+    创建时间加开机标识，防止给被复用的 PID 发信号。
+    """
     try:
         process = psutil.Process(pid)
         status = process.status()
@@ -31,6 +37,9 @@ def process_identity(pid: int) -> dict[str, Any] | None:
             # collected by its parent. It is still a known process, and it has stopped: leaving
             # it unnamed made every such descendant look untraceable, so a clean exit of the
             # Codex turn could never be confirmed.
+            # macOS 不肯说出一个已退出、但还没被父进程回收的进程属于哪个组。它依然是已知的进程，而且
+            # 已经停了：不给它名字，会让每个这样的子孙进程都显得无从追踪，Codex 这一轮正常结束也就永
+            # 远确认不了。
             if status != psutil.STATUS_ZOMBIE:
                 raise
             pgid = None
@@ -61,11 +70,15 @@ def process_matches(record: Mapping[str, Any]) -> bool:
     if "start_ticks" in record:
         keys += ("start_ticks", "boot_id")
     # pgid can change when an owned child calls setsid; it is not process identity.
+    # 自己拥有的子进程调用 setsid 之后，pgid 会变；它不是进程身份。
     return all(current.get(key) == record.get(key) for key in keys)
 
 
 def process_resolved(record: Mapping[str, Any]) -> bool:
-    """Absence/reuse is evidence of stopping; permission failure is not."""
+    """Absence/reuse is evidence of stopping; permission failure is not.
+
+    进程不见了或 PID 被复用，说明它已经停了；没有权限发信号，则不能这么说。
+    """
     pid = record.get("pid")
     if type(pid) is not int or pid < 1:
         return False
@@ -97,6 +110,7 @@ def _signal_owned(records: Sequence[Mapping[str, Any]], sig: signal.Signals) -> 
         try:
             group = os.getpgid(record["pid"])
             # Never signal an unrelated host's process group.
+            # 绝不给不相干的 host 的进程组发信号。
             if group in owned_pids:
                 if group not in signalled:
                     os.killpg(group, sig)
@@ -108,7 +122,10 @@ def _signal_owned(records: Sequence[Mapping[str, Any]], sig: signal.Signals) -> 
 
 
 async def stop_recorded(records: Sequence[Mapping[str, Any]], *, grace_s: float = 2) -> bool:
-    """Explicit recovery: terminate only saved identities whose birth time still matches."""
+    """Explicit recovery: terminate only saved identities whose birth time still matches.
+
+    明确的恢复：只终止那些出生时间仍然对得上的、已保存的身份。
+    """
     for sig in (signal.SIGTERM, signal.SIGKILL):
         await asyncio.to_thread(_signal_owned, records, sig)
         deadline = asyncio.get_running_loop().time() + grace_s
@@ -228,6 +245,10 @@ class NativeProcess:
 
         This is not a native terminal receipt or proof that remote work ended. Providers
         retain unknown if their protocol/cleanup acknowledgement is missing.
+
+        确认自己拥有的进程组和所有观察到的子孙进程都已停止。
+
+        这不是原生的终止回执，也不能证明远端的工作结束了。如果协议或清理没有回应，提供方仍保持“未知”。
         """
         if self.closed:
             return True

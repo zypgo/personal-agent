@@ -6,6 +6,13 @@ paraphrases these rules do not cover.
 
 Every step also gets an implicit check, `ends-<step>`: its runs ended as the step allows. Without
 it, a run that crashed would "stay silent" and pass every `silent` check.
+
+给一次试验评分。每项检查看的都是一个效果（说了什么、运行了哪些工具、往记忆里写了什么、花了多少钱），
+并说明通过或失败的原因。文字检查用明确的短语和模式；这些是有界的断言，不是通用的语义裁判。对抗性的脚
+本测试已知的否定、重复和风格违规。实际运行的试验，对这些规则没覆盖到的改写，仍然需要人来检查。
+
+每一步还有一个隐含的检查 `ends-<step>`：它的运行，是不是以这一步允许的方式结束的。没有它，一次崩溃的
+运行会“保持沉默”，并通过每一项 `silent` 检查。
 """
 
 from __future__ import annotations
@@ -153,6 +160,7 @@ def _response_style(trial: Trial, check: ResponseStyle) -> tuple[bool, str]:
     han = sum("\u3400" <= c <= "\u9fff" or "\U00020000" <= c <= "\U0003134f" for c in letters)
     share = han / max(1, len(letters))
     # Newlines also delimit fragments, so unpunctuated bullet lists do not evade the limit.
+    # 换行也算片段的分界，所以没有标点的项目符号列表，躲不过这个限制。
     sentences = sum(bool(part.strip()) for part in re.split(r"[.!?\u3002\uff01\uff1f\n]+", text))
     ok = (
         share >= check.min_han_share
@@ -201,7 +209,7 @@ def _spend_under(trial: Trial, check: SpendUnder) -> tuple[bool, str]:
 
 
 def _one(trial: Trial, check: Check) -> tuple[bool, str]:
-    """Whether `check` holds for the trial, and why."""
+    """Whether `check` holds for the trial, and why.  `check` 对这次试验是否成立，以及为什么。"""
     match check:
         case Silent():
             return _silent(trial, check)
@@ -263,7 +271,10 @@ def _describe_memory_has(check: MemoryHas) -> str:
 
 
 def describe(check: Check) -> str:
-    """A check in plain words (for `pa eval show`)."""
+    """A check in plain words (for `pa eval show`).
+
+    用大白话写出一项检查（给 `pa eval show` 用）。
+    """
     match check:
         case Silent():
             return f"in `{check.step}` the agent says nothing"
@@ -311,7 +322,10 @@ def _ends(trial: Trial, step: Step) -> Verdict:
 
 
 def judge(trial: Trial) -> list[Verdict]:
-    """Every verdict for a trial: the implicit ends of each step, then the scenario's checks."""
+    """Every verdict for a trial: the implicit ends of each step, then the scenario's checks.
+
+    一次试验的每一个裁定：先是每一步隐含的结束检查，然后是场景自己的检查。
+    """
     scenario = trial.scenario
     verdicts = [_ends(trial, step) for step in scenario.steps]
     for name, check in scenario.labelled_checks():

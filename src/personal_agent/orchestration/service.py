@@ -1,4 +1,7 @@
-"""Dispatch persisted cloud wakes without running another model or buying a sandbox."""
+"""Dispatch persisted cloud wakes without running another model or buying a sandbox.
+
+分发已持久化的云端唤醒，不运行别的模型，也不去买沙箱。
+"""
 
 from __future__ import annotations
 
@@ -27,6 +30,8 @@ class OrchestrationService:
             agent = candidate["agent"]
             # Manual, native schedules and owned hosts pull from the same durable queue.
             # Merely inspecting those modes never consumes a wake receipt.
+            # 手动的、原生的定时计划和自有的主机，从同一个持久队列里拉取。只是查看这些模式，绝不会消
+            # 耗唤醒回执。
             if agent["kind"] != "grok" or agent["wake_mode"] != "grok_routine":
                 continue
             wake = store.reserve_wake(agent["id"], candidate["task_id"], timeout_seconds=60)
@@ -41,6 +46,8 @@ class OrchestrationService:
             )
             # Reservation is committed before the network call. Cancellation or a process
             # crash leaves it reconcilable as uncertain; neither causes an automatic resend.
+            # 预留在网络调用之前就已提交。取消或进程崩溃，会让它保持可对账的“不确定”状态；两者都不会
+            # 触发自动重发。
             receipt = await wake_cloud_agent(
                 config,
                 wake_id=wake["id"],
@@ -66,6 +73,8 @@ class OrchestrationService:
     async def run(self, daemon: Daemon) -> None:
         # No unbounded HTTP fan-out, polling model calls, or extra queue service. The task
         # ledger remains authoritative across daemon restarts and child project spaces.
+        # 没有不受限的 HTTP 扇出，没有轮询式的模型调用，也没有额外的队列服务。任务账本在守护进程重启
+        # 和子项目空间之间，始终是权威。
         with daemon._wake.listener() as event:
             while not daemon.stopping:
                 event.clear()

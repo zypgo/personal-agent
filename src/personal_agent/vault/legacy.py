@@ -28,7 +28,13 @@ def bring_over(db: Database, vault: Vault, clock: Clock) -> list[str]:
     """Copy the old documents into `wiki/`, once. Returns the notes that were made.
 
     A note that is already there is left alone, and so is a document that does not fit (a name
-    the knowledge base would not take, or a size over the limit); the log says which."""
+    the knowledge base would not take, or a size over the limit); the log says which.
+
+    把旧的文档复制到 `wiki/` 里，只做一次。返回做出来的笔记。
+
+    已经在那里的笔记不动，不合适的文档也不动（知识库不接受的名字，或者超过限制的大小）；日志里会说是
+    哪些。
+    """
     if db.kv_get(FLAG) is not None:
         return []
     rows = db.query(
@@ -63,7 +69,10 @@ def bring_over(db: Database, vault: Vault, clock: Clock) -> list[str]:
 
 
 def mirror(vault: Vault, name: str, text: str) -> None:
-    """A document saved the old way is saved in `wiki/` too. Never fails the save."""
+    """A document saved the old way is saved in `wiki/` too. Never fails the save.
+
+    按旧办法保存的文档，也会保存到 `wiki/` 里。绝不让保存失败。
+    """
     target = f"wiki/{name}"
     try:
         current = vault.read_text(target)

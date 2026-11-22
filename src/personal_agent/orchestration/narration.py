@@ -6,6 +6,14 @@ question, a result to look at, a failure); progress in between stays quiet.
 
 Wording rule: say who, what happened, and what is wanted from the owner, in that order and in as
 few words as possible. Never an id, a state name or a protocol word.
+
+交给其他 agent 的任务，主人会被告知什么，以及什么时候提醒、什么时候收起来。
+
+都是普通函数，没有数据库，也没有模型：句子是固定的，所以一次任务更新不花钱，读起来也总是一样。助手只
+在有事轮到主人做时才开口（一个问题、一个要看的结果、一次失败）；中间的进展保持安静。
+
+措辞规则：按这个顺序说清楚是谁、发生了什么、需要主人做什么，字数越少越好。绝不出现 id、状态名或协议
+用语。
 """
 
 from __future__ import annotations
@@ -34,7 +42,10 @@ STATE_WORDS = {
 
 
 def need_of(state: str, open_questions: int) -> str | None:
-    """What the owner has to do for this task to move on, if anything."""
+    """What the owner has to do for this task to move on, if anything.
+
+    这个任务要往下走，主人需要做什么；没有则为空。
+    """
     if state in TASK_TERMINAL:
         return None
     if state == "planned":
@@ -81,7 +92,11 @@ def one_line(text: str, limit: int) -> str:
 
 def named(agent: str, *, after_chinese: bool = False) -> str:
     """The agent's name for a Chinese sentence. A Latin name is set off from the Chinese next to
-    it by a space: after it always, before it only when the sentence has Chinese just before."""
+    it by a space: after it always, before it only when the sentence has Chinese just before.
+
+    用在中文句子里的 agent 名字。拉丁字母的名字，和它旁边的中文用空格隔开：它后面总是加，前面只有在
+    句子前面刚好有中文时才加。
+    """
     name = agent or "助手"
     before = " " if after_chinese and name[0].isascii() and name[0].isalnum() else ""
     after = " " if name[-1].isascii() and name[-1].isalnum() else ""
@@ -102,7 +117,11 @@ def say(
     web: bool = True,
 ) -> str:
     """The message for one thing that happened. `detail` is what the agent wrote (a question, the
-    start of a result, a reason), already shortened and cleaned by the caller."""
+    start of a result, a reason), already shortened and cleaned by the caller.
+
+    一件发生了的事对应的消息。`detail` 是 agent 写的内容（一个问题、结果的开头、一个原因），已经由调
+    用方缩短并清理过了。
+    """
     who, task = named(agent), _quoted(title)
     where = "在对话里的卡片上" if web else "到网页的「任务」页里"
     if kind == "asked":
@@ -154,7 +173,10 @@ _NEED_LINE = {
 
 
 def bundle(nudges: Sequence[Nudge]) -> str:
-    """Several nudges as one message: how many, one line each, and where to go."""
+    """Several nudges as one message: how many, one line each, and where to go.
+
+    把几条提醒合成一条消息：一共几条，每条一行，以及去哪里处理。
+    """
     shown = nudges[:_BUNDLE_LINES]
     lines = "\n".join(f"· {n.line}" for n in shown)
     more = f"\n……还有 {len(nudges) - len(shown)} 件。" if len(nudges) > len(shown) else ""
@@ -208,7 +230,14 @@ def plan_patrol(
 
     `baseline` is when the service started or last woke up. Time before it is not counted: a task
     did not go quiet because the machine was off, so it is mentioned only after a whole stretch
-    of the service being up. The keys do not move with it, so nothing is said twice."""
+    of the service being up. The keys do not move with it, so nothing is said twice.
+
+    日常维护现在该说什么、该收起什么。用同样的事实再调用一次，得到同样的键，而带着已排过队的键的消息，
+    绝不会排两次，所以每半分钟被问一次也不花什么。
+
+    `baseline` 是服务启动或上次醒来的时间。在它之前的时间不计算：任务不是因为机器关着才没动静，所以
+    只有在服务整段时间都在运行之后，才会提到它。键不随它移动，所以不会有话说两遍。
+    """
     nudges: list[Nudge] = []
     put_away: list[str] = []
     for f in facts:
@@ -225,6 +254,7 @@ def plan_patrol(
             base = f"thread:{f.task_id}:remind"
             line = f"{_quoted(f.title)}{_NEED_LINE[f.need]}"
             # Twice at most. After a long silence (the computer was off) only the later one goes.
+            # 最多两次。在很长的沉默之后（电脑关着），只会发后一次。
             if waited >= cfg.remind_again_hours * 3600:
                 text = remind(f.need, title=f.title, agent=f.agent, again=True)
                 nudges.append(Nudge(f.task_id, f"{base}:2:{int(f.since)}", text, line))

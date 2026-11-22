@@ -1,4 +1,7 @@
-"""Strict V4 browser/worker contracts. Authenticate before reading any body."""
+"""Strict V4 browser/worker contracts. Authenticate before reading any body.
+
+严格的 V4 浏览器和 worker 契约。先认证，再读任何请求体。
+"""
 
 from __future__ import annotations
 

@@ -1,4 +1,7 @@
-"""Provider-independent execution plans. A plan never grants access by itself."""
+"""Provider-independent execution plans. A plan never grants access by itself.
+
+和服务商无关的执行计划。一份计划本身永远不会授予访问权限。
+"""
 
 from __future__ import annotations
 
@@ -21,15 +24,21 @@ CAPABILITIES = frozenset({"isolated_exec", "persistent_receipts", "network_none"
 
 
 class ExecutionError(ValueError):
-    """A rejected transition or invalid plan, safe to present to the user."""
+    """A rejected transition or invalid plan, safe to present to the user.
+
+    一次被拒绝的状态转换，或者一份无效的计划，可以放心展示给用户。
+    """
 
 
 class ExecutionConflict(ExecutionError):
-    """The caller used a stale version, identity, or conflicting idempotency key."""
+    """The caller used a stale version, identity, or conflicting idempotency key.
+
+    调用方用了过期的版本、身份，或者有冲突的幂等键。
+    """
 
 
 class ExecutionNotFound(ExecutionError):
-    """No such record exists inside the selected space."""
+    """No such record exists inside the selected space.  在选定的空间里，没有这条记录。"""
 
 
 def canonical(value: Any) -> str:

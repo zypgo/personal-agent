@@ -1,6 +1,10 @@
 """Saved plans, grants and attempts for remote personal agents.
 
 An attempt is "fenced" (made unusable) once a newer authorization replaces it.
+
+为远端个人 agent 保存的计划、授权和尝试。
+
+一次尝试被“隔离”（变得不能用），是指有更新的授权替代了它。
 """
 
 from __future__ import annotations
@@ -148,6 +152,7 @@ class OrchestrationStore:
             observed_capabilities=loads(row["observed_capabilities"], []),
         )
         # A grant to use someone else's agent does not reveal their other grants or env refs.
+        # 获准使用别人的 agent，并不会让人看到他的其他授权或环境引用。
         if owner:
             result["allowed_actor_ids"] = loads(row["allowed_actor_ids"], [])
             result["secret_env"] = loads(row["secret_env"], {})
@@ -226,6 +231,7 @@ class OrchestrationStore:
         return cursor
 
     # ---- agent ownership, grants and single-display credentials -----------------------
+    # ---- agent 的所有权、授权，和只显示一次的凭据 ----
     def create_agent(
         self,
         actor_id: str,
@@ -445,6 +451,7 @@ class OrchestrationStore:
         }
 
     # ---- immutable plans and explicit approval ---------------------------------------
+    # ---- 不可变的计划和明确的批准 ----
     def create_task(
         self,
         actor_id: str,
@@ -469,6 +476,8 @@ class OrchestrationStore:
             raise OrchestrationError("Invalid task deadline.")
         # The first receipt owns its deadline. HTTP clients commonly turn a relative
         # timeout into now+timeout again after losing the creation response.
+        # 第一份回执拥有它的截止时间。HTTP 客户端在丢了创建的响应之后，通常会把相对超时重新变成
+        # now+timeout。
         request_hash = digest({"title": title, "steps": clean, "visibility": visibility})
         with self.db.tx():
             existing = self.db.one(
@@ -731,6 +740,7 @@ class OrchestrationStore:
         return result
 
     # ---- single-admission claims, renewable leases and worker receipts ----------------
+    # ---- 单次接纳的领取、可续期的租约和 worker 的回执 ----
     def _view_attempt(
         self,
         attempt: sqlite3.Row,
@@ -898,6 +908,11 @@ class OrchestrationStore:
 
         This gives one admitted attempt, not exactly-once external execution. The worker
         must durably record the attempt before starting a provider and reuse that receipt.
+
+        worker_id 是一个持久的*领取随机数*，只用来恢复那次接纳。
+
+        这给出的是一次被接纳的尝试，而不是恰好一次的外部执行。worker 必须在启动服务商之前，先持久地
+        记下这次尝试，并复用那份回执。
         """
         worker_id = identifier(worker_id, "worker claim nonce")
         lease = duration(lease_seconds)
@@ -916,6 +931,7 @@ class OrchestrationStore:
                     raise OrchestrationConflict("Claim nonce already belongs to another task.")
                 return {"attempt": self._view_attempt(existing, worker=True, payload=True)}
             # One unresolved execution per identity; an expired worker may still be running.
+            # 每个身份只有一个未了结的执行；一个过期的 worker 可能仍在运行。
             if self.db.scalar(
                 """SELECT count(*) FROM orchestration_attempts WHERE agent_id=?
                    AND state IN ('claimed','running','waiting_input','uncertain')""",
@@ -931,6 +947,8 @@ class OrchestrationStore:
                 attempt_id = _id("attempt")
                 # A claim ID, not a standalone credential. The separately hashed bearer
                 # credential and current agent/task generations authorize every use.
+                # 一个领取 ID，不是独立的凭据。单独哈希存放的 bearer 凭据，加上当前 agent 和任务的各
+                # 代，才为每一次使用授权。
                 claim_id = secrets.token_hex(24)
                 generation = step["generation"] + 1
                 self.db.execute(
@@ -986,6 +1004,11 @@ class OrchestrationStore:
         Current worker authentication is still required by the transport. This
         deliberately bypasses attempt-generation fencing only for the minimal
         stop attestation, never for payloads, results, questions or lease tokens.
+
+        在凭据轮换之后，让同一个资源对本地的锁做对账。
+
+        传输层仍然要求当前 worker 的认证。这里有意只为最小的停止证明绕过尝试代的隔离，绝不用于负载、
+        结果、问题或租约 token。
         """
         agent = self._agent(agent_id)
         if not self._agent_current(agent):
@@ -1028,6 +1051,7 @@ class OrchestrationStore:
                 require_lease=True,
             )
             # A worker must still be able to discover cancellation through its old live run.
+            # worker 仍然必须能通过它旧的实时运行发现取消。
             if attempt["desired_state"] == "cancel":
                 return self._view_attempt(attempt, worker=True)
             task = self._require_live(attempt)
@@ -1159,6 +1183,7 @@ class OrchestrationStore:
                 and task["desired_state"] == "run"
             )
             # A late report is evidence, not permission to publish or release dependencies.
+            # 迟到的报告只是证据，不等于允许发布或放行依赖。
             if outcome == "cancelled":
                 state = "cancelled"
                 eligible = False
@@ -1306,6 +1331,7 @@ class OrchestrationStore:
             return self._view_task(self._task(task_id), actor_id=actor_id)
 
     # ---- acceptance, cancellation and durable recovery --------------------------------
+    # ---- 验收、取消和持久的恢复 ----
     def accept_result(
         self,
         task_id: str,
@@ -1433,7 +1459,10 @@ class OrchestrationStore:
         attempt_id: str,
         note: str,
     ) -> dict[str, Any]:
-        """An accountable owner attests external execution stopped; never requeue it."""
+        """An accountable owner attests external execution stopped; never requeue it.
+
+        由一位负责的主人证明外部执行已经停止；绝不重新排队。
+        """
         note = bounded_text(note, "stop confirmation note", 1_000)
         self.reconcile()
         with self.db.tx():
@@ -1455,6 +1484,9 @@ class OrchestrationStore:
                 # record is the owner saying "I checked, it stopped". The acceptance, the result's
                 # eligibility and the work that depends on it stay as they were, even after the
                 # agent's token has been rotated.
+                # 接受一个结果，并不能证明 agent 自己的进程已经停了。我们记录的，只是主人说“我检查过
+                # 了，它停了”。验收、结果是否合格，以及依赖它的工作，都保持原样，即使 agent 的 token
+                # 已经轮换过。
                 self.db.execute(
                     """UPDATE orchestration_attempts SET stopped_by=?,stopped_at=?,stop_note=?
                        WHERE id=?""",
@@ -1479,6 +1511,8 @@ class OrchestrationStore:
                 # The owner can still confirm the agent's process has stopped, which frees it.
                 # That does not make the result usable again, and it does not change when the
                 # result was received.
+                # 配置变更，会把一个已经汇报的结果标成已撤销。主人仍然可以确认 agent 的进程已经停了，
+                # 这样就释放了它。这不会让结果重新变得可用，也不会改变结果是什么时候收到的。
                 finished_at = (
                     attempt["finished_at"]
                     if attempt["state"] == "revoked" and attempt["finished_at"] is not None
@@ -1616,6 +1650,7 @@ class OrchestrationStore:
             return
         rows = self.db.query("SELECT * FROM orchestration_steps WHERE task_id=?", (task_id,))
         # A failed prerequisite permanently blocks descendants in this immutable plan.
+        # 一个失败的前置步骤，会永久阻塞这份不可变计划里的所有后代。
         while True:
             states = {row["id"]: row["state"] for row in rows}
             blocked = [
@@ -1642,6 +1677,8 @@ class OrchestrationStore:
         if required_failure and task["desired_state"] != "cancel":
             # Stop other work once an indispensable step has failed; keep live external
             # attempts visible until they acknowledge cancellation or become uncertain.
+            # 一个不可或缺的步骤失败之后，停掉其他工作；仍在运行的外部尝试保持可见，直到它们确认取消，
+            # 或者变成不确定。
             self._stop_unclaimed(task_id, "skipped")
             self.db.execute(
                 "UPDATE orchestration_tasks SET desired_state='cancel',stop_reason='required_step_failed' WHERE id=?",
@@ -1683,7 +1720,10 @@ class OrchestrationStore:
             self._event(task_id, "task.state", {"state": state})
 
     def reconcile(self) -> dict[str, int]:
-        """Recover from restarts without converting an unobserved execution into a retry."""
+        """Recover from restarts without converting an unobserved execution into a retry.
+
+        从重启中恢复，但不把一个没被观察到的执行转成重试。
+        """
         with self.db.tx():
             return self._reconcile_locked()
 
@@ -1745,6 +1785,7 @@ class OrchestrationStore:
         return counts
 
     # ---- wake intent is committed before HTTP; a lost reply is never a retry signal ----
+    # ---- 唤醒的意图在 HTTP 之前就提交了；丢了的回复，绝不是重试的信号 ----
     def _view_wake(self, row: sqlite3.Row) -> dict[str, Any]:
         result = dict(row)
         result["wake_id"] = row["id"]
@@ -1880,6 +1921,7 @@ class OrchestrationStore:
             if row["state"] not in {"reserved", "uncertain"}:
                 raise OrchestrationConflict("The wake already has a settled dispatch receipt.")
             # A late receipt may settle the original dispatch, but cannot create another send.
+            # 迟到的回执可以了结最初那次派发，但不能引出另一次发送。
             self.db.execute(
                 "UPDATE orchestration_wakes SET state=?,detail=?,http_status=?,finished_at=? WHERE id=?",
                 (outcome, detail, http_status, self.clock.now(), wake_id),
@@ -1914,7 +1956,10 @@ class OrchestrationStore:
         return {"events": items, "cursor": rows[-1]["id"] if rows else after}
 
     def owner_occupancy(self, agent_id: str, actor_id: str) -> dict[str, Any]:
-        """Resource ownership reveals occupancy identities, never another requester's payload."""
+        """Resource ownership reveals occupancy identities, never another requester's payload.
+
+        资源的所有权，会暴露占用情况的身份，但绝不暴露别的请求者的负载。
+        """
         self.reconcile()
         self._require_agent_owner(self._agent(agent_id), actor_id)
         attempts = []
@@ -1963,6 +2008,11 @@ class OrchestrationStore:
 
         Its original HTTP receipt and this separate stop attestation remain in the event
         log. Cancellation cannot recall a webhook; the old plan is never resent.
+
+        在资源所有者和服务商对完账之后，释放一个没被领取的唤醒。
+
+        它最初的 HTTP 回执，和这份单独的停止证明，都保留在事件日志里。取消没法召回一个 webhook；旧的
+        计划绝不会重发。
         """
         note = bounded_text(note, "wake stop confirmation", 1_000)
         self.reconcile()
@@ -2016,7 +2066,10 @@ class OrchestrationStore:
             return self._view_task(self._task(task_id), actor_id=actor_id)
 
     def allowed_artifact(self, attempt_id: str, agent_id: str, artifact_id: str) -> bool:
-        """Worker downloads are confined to this run and its accepted direct inputs."""
+        """Worker downloads are confined to this run and its accepted direct inputs.
+
+        worker 的下载，限定在这次运行及其已接受的直接输入范围内。
+        """
         self.reconcile()
         try:
             attempt = self._worker_attempt(attempt_id, agent_id)

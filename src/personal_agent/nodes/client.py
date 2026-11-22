@@ -1,4 +1,7 @@
-"""Authenticated outbound HTTPS. Credentials never appear in a URL or error message."""
+"""Authenticated outbound HTTPS. Credentials never appear in a URL or error message.
+
+经过认证的出站 HTTPS。凭据永远不会出现在 URL 或错误消息里。
+"""
 
 from __future__ import annotations
 
@@ -84,6 +87,7 @@ def save_credentials(home: Path, credentials: Credentials) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         # Publish without replacing another node's identity, even if two pairing attempts race.
+        # 发布时不替换另一个节点的身份，即使两次配对尝试同时竞争。
         os.link(pending, path, follow_symlinks=False)
     finally:
         pending.unlink(missing_ok=True)

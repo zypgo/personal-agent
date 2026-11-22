@@ -1,4 +1,7 @@
-"""Small immutable agent result files, committed with their result receipt."""
+"""Small immutable agent result files, committed with their result receipt.
+
+agent 的结果文件，小而不可变，和它们的结果回执一起提交。
+"""
 
 from __future__ import annotations
 

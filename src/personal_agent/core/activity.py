@@ -1,4 +1,7 @@
-"""A bounded, owner-facing view of durable work, including retries between runs."""
+"""A bounded, owner-facing view of durable work, including retries between runs.
+
+一份有边界的、面向主人的持久工作视图，包括各次运行之间的重试。
+"""
 
 from __future__ import annotations
 
@@ -62,6 +65,7 @@ def activity_snapshot(app: App, limit: int = 20) -> dict[str, Any]:
         if len(items) >= limit:
             break
     # New messages are visible before their first run, including while another run waits.
+    # 新消息在第一次运行之前就看得到，包括有另一次运行还在等的时候。
     queued = app.db.query(
         "SELECT id,payload,created_at,available_at,attempts FROM events WHERE status='pending' ORDER BY created_at DESC LIMIT ?",
         (limit,),

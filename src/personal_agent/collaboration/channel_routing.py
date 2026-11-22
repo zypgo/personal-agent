@@ -1,4 +1,7 @@
-"""Authenticated external identity routing and delivery guards shared by built-in channels."""
+"""Authenticated external identity routing and delivery guards shared by built-in channels.
+
+经过认证的外部身份路由，以及各内置渠道共用的投递防护。
+"""
 
 from __future__ import annotations
 
@@ -110,7 +113,10 @@ def validate_delivery(
     recipient: str,
     legacy_sender: str,
 ) -> ChannelBinding | None:
-    """Revalidate at send time. Old queued replies cannot follow a recipient into another space."""
+    """Revalidate at send time. Old queued replies cannot follow a recipient into another space.
+
+    发送时再校验一遍。旧的、排队中的回复，不能跟着收件人去到另一个空间。
+    """
     identities = app.identities
     actor = message.payload.get("principal_id") or app.space_owner_id
     membership_version = message.payload.get("membership_version")

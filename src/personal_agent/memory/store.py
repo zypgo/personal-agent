@@ -9,6 +9,17 @@ Command results follow Anthropic's memory-tool specification (same strings, same
 texts) so models trained on that protocol behave predictably. On top of the spec this adds:
 read-only mounts, size caps, refusal to store credentials, path-traversal protection that
 resolves symlinks, and a version record for every change.
+
+记忆虚拟文件系统。
+
+布局（模型看到的虚拟路径 -> PA_HOME/memory 下真实的目录）：
+
+- `/memories/preferences/`：归主人所有；agent 可以读，但绝不能写
+- `/memories/state/`：归 agent 所有；笔记、账本、书签、提议
+
+命令的结果遵循 Anthropic 的 memory-tool 规范（同样的字符串，同样的错误文本），所以按那个协议训练出来
+的模型，行为是可预测的。在规范之上，这里还加了：只读挂载、大小上限、拒绝存放凭据、会解析符号链接的路
+径穿越防护，以及每次改动一条版本记录。
 """
 
 from __future__ import annotations
@@ -53,19 +64,28 @@ class Actor(StrEnum):
 
 
 class PathError(Exception):
-    """Raised with the exact text to return to the model."""
+    """Raised with the exact text to return to the model.  带着要返回给模型的确切文本抛出。"""
 
 
 class PreferencesUnavailable(Exception):
-    """The owner's preferences exist but could not be read. Runs must not proceed without them."""
+    """The owner's preferences exist but could not be read. Runs must not proceed without them.
+
+    主人的偏好存在，但读不出来。没有它们，运行不能继续。
+    """
 
 
 class MemoryRestoreError(RuntimeError):
-    """An automatic rollback could not safely restore every change; nothing was committed."""
+    """An automatic rollback could not safely restore every change; nothing was committed.
+
+    一次自动回滚，没法安全地还原每一处改动；什么都没有提交。
+    """
 
 
 class MemoryConflictError(MemoryRestoreError):
-    """A later owner or other run edit requires review before an automatic rollback."""
+    """A later owner or other run edit requires review before an automatic rollback.
+
+    后来的主人编辑或别的运行的编辑，要求在自动回滚之前先复查。
+    """
 
 
 @dataclass(frozen=True)
@@ -90,13 +110,21 @@ class _Target:
 def clean_text(text: str) -> str:
     """Text as a memory file holds it: no lone surrogates (they cannot be written) and `\n` as the
     only line ending. A file is read with universal newlines, so a `\r` written as it came would
-    read back as something else; `\n` is also the only separator `view` counts lines by."""
+    read back as something else; `\n` is also the only separator `view` counts lines by.
+
+    记忆文件里存的文本样子：没有孤立的代理字符（它们写不进去），换行符只用一种。读文件时按通用换行处
+    理，所以原样写进去的回车符，读回来会变成别的东西；换行符也是 `view` 数行时唯一的分隔符。
+    """
     return scrub_surrogates(text).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def lines_of(text: str) -> list[str]:
     """The lines of `text` as `view` numbers them, each with its newline: cut at `\n` only (not at
-    a form feed, U+0085 or U+2028, where `str.splitlines` would cut and line numbers would drift)."""
+    a form feed, U+0085 or U+2028, where `str.splitlines` would cut and line numbers would drift).
+
+    `view` 给文本编行号时的那些行，每行都带着它的换行符：只在换行符处切开（不在换页符、U+0085 或
+    U+2028 处切，`str.splitlines` 会在那些地方切，行号就会错位）。
+    """
     parts = text.split("\n")
     lines = [part + "\n" for part in parts[:-1]]
     if parts[-1]:
@@ -138,6 +166,7 @@ class MemoryStore:
 
     # ------------------------------------------------------------------------------------
     # path handling
+    # 路径处理
     # ------------------------------------------------------------------------------------
     def _mount_dir(self, mount: str) -> Path:
         base = self.paths.preferences_dir if mount == PREFERENCES else self.paths.state_dir
@@ -194,6 +223,7 @@ class MemoryStore:
 
     # ------------------------------------------------------------------------------------
     # size accounting and limits
+    # 大小核算和限制
     # ------------------------------------------------------------------------------------
     @staticmethod
     def _files(directory: Path) -> Iterator[Path]:
@@ -240,7 +270,10 @@ class MemoryStore:
 
     @staticmethod
     def _check_content(target: _Target, text: str) -> str:
-        """Refuse credentials; return an optional note about instruction-like text."""
+        """Refuse credentials; return an optional note about instruction-like text.
+
+        拒绝凭据；对像指令一样的文字，返回一条可选的提示。
+        """
         secrets_found = find_secrets(text)
         if secrets_found:
             kinds = ", ".join(sorted({s.kind for s in secrets_found}))
@@ -258,6 +291,7 @@ class MemoryStore:
 
     # ------------------------------------------------------------------------------------
     # low level file helpers
+    # 底层的文件辅助函数
     # ------------------------------------------------------------------------------------
     def _read(self, path: Path) -> str:
         kind, data = self._journal.get(path)
@@ -304,11 +338,17 @@ class MemoryStore:
             )
 
     def recover(self) -> None:
-        """Finish committed file projections after a process stopped; safe to repeat."""
+        """Finish committed file projections after a process stopped; safe to repeat.
+
+        进程停止之后，把已提交的文件投影做完；重复调用是安全的。
+        """
         self._journal.recover()
 
     def known(self, virtual_path: str) -> bool:
-        """Whether this path already has durable state, including an intentional deletion."""
+        """Whether this path already has durable state, including an intentional deletion.
+
+        这个路径是不是已经有持久的状态，包括有意的删除。
+        """
         target = self._parse(virtual_path)
         return (
             self.db.one(
@@ -345,11 +385,15 @@ class MemoryStore:
 
     # ------------------------------------------------------------------------------------
     # commands (agent-facing; return the strings the model reads)
+    # 命令（面向 agent；返回模型读到的字符串）
     # ------------------------------------------------------------------------------------
     def execute(
         self, command: dict[str, Any], *, actor: Actor = Actor.AGENT, run_id: str | None = None
     ) -> str:
-        """Run one memory-tool command object and return its result text."""
+        """Run one memory-tool command object and return its result text.
+
+        运行一个 memory-tool 命令对象，返回它的结果文本。
+        """
         name = command.get("command")
         try:
             if name == "view":
@@ -395,7 +439,13 @@ class MemoryStore:
 
         Returns None if the command is well-formed and aimed at a place the actor may write,
         otherwise the error text the model should see right away. (Whether `str_replace` still
-        matches is only known when the command is applied.)"""
+        matches is only known when the command is applied.)
+
+        对会修改东西的命令做一次试检查：什么都不改。
+
+        如果命令格式正确，并且指向 actor 可以写的地方，返回 None，否则返回模型应该马上看到的错误文本。
+        （`str_replace` 是否仍然能匹配，只有在命令真正应用时才知道。）
+        """
         name = command.get("command")
         if name not in self.MUTATING:
             return f"Error: only {', '.join(sorted(self.MUTATING))} are allowed here, not {name!r}."
@@ -673,9 +723,13 @@ class MemoryStore:
 
     # ------------------------------------------------------------------------------------
     # internal (non-model) API
+    # 内部（非模型）API
     # ------------------------------------------------------------------------------------
     def read_text(self, virtual_path: str) -> str | None:
-        """File contents, or None if it does not exist. Raises OSError for real read problems."""
+        """File contents, or None if it does not exist. Raises OSError for real read problems.
+
+        文件内容，文件不存在则返回 None。真正的读取问题会抛出 OSError。
+        """
         target = self._parse(virtual_path)
         try:
             return self._read(target.physical)
@@ -691,7 +745,10 @@ class MemoryStore:
         run_id: str | None = None,
     ) -> None:
         """Create or overwrite a file (owner/system tooling and the dream job; honours read-only
-        mounts for agent-like actors)."""
+        mounts for agent-like actors).
+
+        创建或覆盖一个文件（主人和系统的工具以及做梦任务用；对类似 agent 的 actor，遵守只读挂载）。
+        """
         target = self._parse(virtual_path)
         self._require_writable(target, actor)
         text = clean_text(text)
@@ -708,7 +765,11 @@ class MemoryStore:
     def load_preferences(self) -> Preferences:
         """Read the owner's standing instructions fresh. Missing files are fine (nothing set yet);
         a file that exists but cannot be read is an error: the run must not proceed without the
-        owner's rules."""
+        owner's rules.
+
+        重新读取主人的长期指令。文件不存在没关系（还没设置过）；文件存在但读不出来，则是一个错误：没
+        有主人的规则，运行不能继续。
+        """
         try:
             return Preferences(
                 instructions=self.read_text(INSTRUCTIONS_PATH) or "",
@@ -718,7 +779,10 @@ class MemoryStore:
             raise PreferencesUnavailable(f"could not read the owner's preferences: {exc}") from exc
 
     def load_index(self) -> str:
-        """First lines of state/MEMORY.md, capped; this is the only memory injected into every run."""
+        """First lines of state/MEMORY.md, capped; this is the only memory injected into every run.
+
+        state/MEMORY.md 的开头几行，有上限；这是唯一会注入每一次运行的记忆。
+        """
         try:
             text = self.read_text(INDEX_PATH)
         except (OSError, UnicodeDecodeError):
@@ -741,7 +805,10 @@ class MemoryStore:
         return "\n".join(kept)
 
     def load_task_index(self) -> str:
-        """One line for each unfinished task file in state/tasks/, newest first (see `tasks.py`)."""
+        """One line for each unfinished task file in state/tasks/, newest first (see `tasks.py`).
+
+        state/tasks/ 里每个未完成的任务文件一行，最新的在前（见 `tasks.py`）。
+        """
         directory = self._mount_dir(STATE) / "tasks"
         if self.cfg.task_index_lines <= 0 or directory.is_symlink():
             return ""
@@ -756,6 +823,7 @@ class MemoryStore:
             except OSError:
                 continue
             # A UTF-8 character needs at most four bytes; labels never inspect beyond the head.
+            # 一个 UTF-8 字符最多需要四个字节；标签从不检查头部之外的内容。
             text = clean_text((data or b"")[: 4096 * 4].decode("utf-8", errors="replace"))[:4096]
             notes.append(TaskHead(path.name, text, stamp))
         return task_index(notes, self.cfg.task_index_lines, TASKS_DIR)
@@ -768,13 +836,19 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
     def file_count(self) -> int:
-        """How many notes the agent's own memory (state/) holds."""
+        """How many notes the agent's own memory (state/) holds.
+
+        agent 自己的记忆（state/）里有多少篇笔记。
+        """
         return sum(
             value[0] == "file" for value in self._journal.entries(self._mount_dir(STATE)).values()
         )
 
     def changes_by_run(self, run_id: str) -> list[dict[str, Any]]:
-        """Every change one run made to memory, oldest first."""
+        """Every change one run made to memory, oldest first.
+
+        一次运行对记忆做的每一处改动，最旧的在前。
+        """
         rows = self.db.query(
             "SELECT * FROM memory_versions WHERE run_id = ? ORDER BY id", (run_id,)
         )
@@ -785,12 +859,19 @@ class MemoryStore:
 
         A failed restore raises so the caller keeps its recovery receipt. Both restored contents
         and their versions commit together; the files are projected only after that commit.
+
+        原子地撤销一次运行，拒绝覆盖后来的主人或别的运行所做的编辑。
+
+        还原失败会抛出异常，这样调用方才能保留它的恢复回执。还原的内容和它们的版本一起提交；文件只在
+        那次提交之后才投影。
         """
         undone: list[str] = []
         with self._lock, self.db.tx():
             changes = self.changes_by_run(run_id)
             # Bring direct Markdown edits into the version log before deciding whether undoing
             # the run would overwrite newer work. The preflight precedes our own undo versions.
+            # 在判断撤销这次运行会不会覆盖更新的工作之前，先把直接对 Markdown 做的编辑纳入版本日志。
+            # 这个预检在我们自己的撤销版本之前。
             for row in changes:
                 target = self._parse(row["path"])
                 if self._is_dir(target.physical):
@@ -829,7 +910,10 @@ class MemoryStore:
         return undone
 
     def restore(self, version_id: int, *, actor: Actor = Actor.USER) -> str:
-        """Put a file back to the content it had *before* the given change."""
+        """Put a file back to the content it had *before* the given change.
+
+        把一个文件恢复成给定改动*之前*的内容。
+        """
         row = self.db.one("SELECT * FROM memory_versions WHERE id = ?", (version_id,))
         if row is None:
             return f"Error: no memory version {version_id}"
@@ -843,7 +927,11 @@ class MemoryStore:
 
 def _need(command: dict[str, Any], key: str, default: str | None = None) -> str:
     """`command[key]` as text: what the model sent, `default` if it sent nothing, else an error
-    the model can read (a number where text belongs must not crash the tool)."""
+    the model can read (a number where text belongs must not crash the tool).
+
+    `command[key]` 作为文本：模型发来的内容，什么都没发则用 `default`，否则是模型能读懂的错误（该放
+    文本的地方给了数字，不能让工具崩溃）。
+    """
     value = command.get(key)
     if value is None:
         value = default

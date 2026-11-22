@@ -2,6 +2,10 @@
 
 Finished containers are kept, each with a fixed name, so a container can be checked to really
 belong to its job.
+
+在 Docker 里运行任务。
+
+结束了的容器会保留，每个都有固定的名字，这样才能检查一个容器是否真的属于它的任务。
 """
 
 from __future__ import annotations
@@ -48,7 +52,10 @@ class DockerBackend:
         self.image, self.memory_mb, self.cpus = image, memory_mb, cpus
 
     async def aclose(self) -> None:
-        """The CLI backend keeps no persistent client or background worker."""
+        """The CLI backend keeps no persistent client or background worker.
+
+        CLI 后端不保留持久的客户端或后台 worker。
+        """
 
     @staticmethod
     def _env() -> dict[str, str]:
@@ -198,6 +205,7 @@ class DockerBackend:
             "--mount",
             f"type=bind,src={workspace.resolve()},dst=/workspace",
             # A deadline inside the container survives a killed/offline Runner process.
+            # 容器内部的截止时间，在 Runner 进程被杀或离线之后依然有效。
             "-w",
             "/workspace",
             self.image,
@@ -205,6 +213,8 @@ class DockerBackend:
             "-c",
             # A created container may start after Runner recovery. Recompute the remaining
             # budget at start from the fixed receipt deadline, rather than resetting a timeout.
+            # 一个已创建的容器，可能在 Runner 恢复之后才启动。启动时根据固定的回执截止时间重新计算剩
+            # 余的预算，而不是重置超时。
             'remaining=$(( $1 - $(date +%s) )); [ "$remaining" -gt 0 ] || exit 124; '
             'exec /usr/bin/timeout --signal=TERM --kill-after=5s "${remaining}s" '
             '/bin/sh -c "$2"',
@@ -232,6 +242,8 @@ class DockerBackend:
     async def start(self, receipt: Receipt) -> None:
         # docker start on a stopped container would run it again. Only a proven never-started
         # container is eligible; exited/running is reconciliation, not a start request.
+        # 对一个已停止的容器执行 docker start，会让它再运行一遍。只有证实从未启动过的容器才符合条件；
+        # 已退出或在运行的，是对账，不是启动请求。
         observed = await self.inspect(receipt)
         if observed.state != "created":
             return
@@ -250,7 +262,7 @@ class DockerBackend:
             raise BackendError("execution cancellation could not be confirmed")
 
     async def logs(self, receipt: Receipt) -> tuple[str, str]:
-        await self.inspect(receipt)  # ownership check before reading
+        await self.inspect(receipt)  # ownership check before reading / 读取之前先检查归属
         _, stdout, stderr = await self._run(
             ["logs", "--tail", "1000", receipt.resource_id], cap=MAX_LOG_BYTES
         )

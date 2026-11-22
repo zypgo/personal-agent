@@ -1,4 +1,7 @@
-"""Event model. Everything that can wake the agent is an `Event`."""
+"""Event model. Everything that can wake the agent is an `Event`.
+
+事件模型。一切能唤醒 agent 的东西，都是一个 `Event`。
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,10 @@ from typing import Any
 
 
 class Trust(StrEnum):
-    """Who is behind an event. Decided by the channel adapter, never by the content."""
+    """Who is behind an event. Decided by the channel adapter, never by the content.
+
+    事件背后是谁。由渠道适配器决定，绝不看内容。
+    """
 
     OWNER = "owner"
     UNTRUSTED = "untrusted"
@@ -50,14 +56,20 @@ class Event:
 
     @property
     def text(self) -> str:
-        """Primary text of a message-like event ("" if none)."""
+        """Primary text of a message-like event ("" if none).
+
+        类消息事件的主要文本（没有就是 ""）。
+        """
         value = self.payload.get("text")
         return value if isinstance(value, str) else ""
 
 
 @dataclass
 class Batch:
-    """Events of one session claimed together under a lease, all of one trust level."""
+    """Events of one session claimed together under a lease, all of one trust level.
+
+    在一份租约下一起领取的、同一个会话的事件，信任等级都相同。
+    """
 
     session_key: str
     owner: str

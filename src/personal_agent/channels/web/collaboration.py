@@ -1,4 +1,7 @@
-"""V3 browser and runner endpoints, all behind the existing HTTP security Guard."""
+"""V3 browser and runner endpoints, all behind the existing HTTP security Guard.
+
+V3 的浏览器端点和 runner 端点，全都挡在现有的 HTTP 安全 Guard 后面。
+"""
 
 from __future__ import annotations
 
@@ -58,7 +61,10 @@ BodyT = TypeVar("BodyT", bound=dto.RequestModel)
 
 
 async def body(request: Request, model: type[BodyT]) -> BodyT:
-    """Read only after authentication; fence authority before validating or doing work."""
+    """Read only after authentication; fence authority before validating or doing work.
+
+    认证之后才读；先隔离授权，再校验或干活。
+    """
     try:
         value = await request.json()
     except (ValueError, RecursionError):
@@ -72,6 +78,7 @@ async def body(request: Request, model: type[BodyT]) -> BodyT:
         return model.model_validate(value, strict=True)
     except ValidationError as exc:
         # Neither the input nor Pydantic's context can enter an HTTP error or exception chain.
+        # 输入内容和 Pydantic 的上下文，都不能进入 HTTP 错误或异常链。
         errors = exc.errors(include_input=False, include_context=False, include_url=False)
         location = errors[0]["loc"] if errors else ()
         field = str(location[0]) if location else "request"
@@ -95,6 +102,7 @@ class V3Api:
         self.spaces = root.collaboration
         self.nodes = root.nodes
         # Shared across all unauthenticated enrollment/recovery/node-pair routes.
+        # 由所有无需认证的注册、找回、节点配对路由共用。
         from personal_agent.channels.web.api import Strikes
 
         self.strikes = Strikes(10, 60)
@@ -156,7 +164,10 @@ class V3Api:
         return response
 
     def throttle(self, request: Request, *, count: bool = True) -> None:
-        """Make a source that tried too often wait. By default this attempt counts too."""
+        """Make a source that tried too often wait. By default this attempt counts too.
+
+        让尝试得太频繁的来源去等。默认情况下，这一次尝试也计入。
+        """
         source = request.client.host if request.client else ""
         now = self.root.clock.now()
         if self.strikes.wait(source, now) is not None:
@@ -216,7 +227,7 @@ class V3Api:
         return answer(asdict(invitation), 201)
 
     async def invites_revoke(self, request: Request) -> Response:
-        """Take back the project invitations nobody has used yet."""
+        """Take back the project invitations nobody has used yet.  收回那些还没人用过的项目邀请。"""
         app, session = self.selected(request, manage=True)
         revoked = self.identities.revoke_invites(
             session.principal_id, space_id=app.space_id, kind="member"
@@ -225,7 +236,10 @@ class V3Api:
 
     async def invite_preview(self, request: Request) -> Response:
         """Say what an invitation is for before anyone accepts it. Reads only, so only the
-        attempts that fail count against the caller."""
+        attempts that fail count against the caller.
+
+        在有人接受之前，说明一个邀请是做什么用的。只读，所以只有失败的尝试才会计入调用方的次数。
+        """
         self.throttle(request, count=False)
         token = request.cookies.get(COOKIE, "")
         data = await body(request, dto.RedeemCode)
@@ -261,6 +275,7 @@ class V3Api:
             if data.require_existing_session:
                 # Recheck under the same lock as invitation redemption and session
                 # creation: losing the current identity must never register a new one.
+                # 在和邀请兑换、会话创建同一把锁下再检查一遍：丢掉当前的身份，绝不能顺带注册一个新的。
                 existing = existing_principal_id()
             enrolled = self.identities.redeem_member(
                 data.code,
@@ -278,6 +293,8 @@ class V3Api:
             if existing is not None:
                 # Already signed in as this person: they keep their session. A second one would
                 # sit in their device list as a device nobody holds.
+                # 已经以这个人的身份登录了：保留他的会话。再来一个，会在他的设备列表里成为一台没人持
+                # 有的设备。
                 return answer(landed)
             return self.signed(enrolled.principal.id, request, landed)
 
@@ -478,7 +495,10 @@ class V3Api:
         return answer({"job": job})
 
     async def review(self, request: Request) -> Response:
-        """Resource owner reviews execution plans, without access to private space history."""
+        """Resource owner reviews execution plans, without access to private space history.
+
+        资源的所有者审阅执行计划，但不能访问私人空间的历史。
+        """
         session = self.session(request)
         self.identities.require_admin(session.principal_id)
         if request.method == "POST":
@@ -635,6 +655,7 @@ class V3Api:
         return answer({"documents": documents})
 
     # ---- the knowledge base ----------------------------------------------------------
+    # ---- 知识库 ----
     def vault_for(self, request: Request, *, write: bool = False) -> tuple[App, Vault]:
         app, _ = self.selected(request, write=write)
         if app.vault is None:
@@ -772,6 +793,7 @@ class V3Api:
         approvers = {node.owner_id, "owner"}
         apps = self.spaces.all_apps()
         # One node runs one attempt across ALL spaces, including after a lost response.
+        # 一个节点在所有空间里一次只跑一个尝试，丢了响应之后也一样。
         for app in apps:
             assert app.jobs is not None
             active = [
@@ -786,6 +808,8 @@ class V3Api:
                     app.jobs.cancel_task(task["id"], actor_id=task["actor_id"])
                     # Existing node receipts poll /status and receive cancellation. A lost
                     # receipt is uncertain, never permission to start a replacement workload.
+                    # 已有的节点回执轮询 /status，并接收取消。丢了的回执只是不确定，绝不是允许另起一
+                    # 份工作负载。
                     return answer({"attempt": None})
                 attempt = app.jobs.claim(
                     node.id,
@@ -837,6 +861,7 @@ class V3Api:
         node = self.node(request)
         method = request.path_params["action"]
         data = await body(request, dto.NODE_ACTIONS.get(method, dto.NodeAttempt))
+        # 正文到达的这段时间里，当前的授权可能已经变了。
         node = self.node(request)  # Current grants may have changed while the body was arriving.
         app = self.spaces.get(data.space_id)
         assert app.jobs is not None

@@ -11,6 +11,17 @@ framework hides exactly that distinction.
   connection) is left to propagate unchanged: the outcome is unknown.
 
 The token is part of every URL. Nothing here logs a URL, and `redact()` knows the token shape.
+
+一个基于 httpx 的小型 Telegram Bot API 客户端。
+
+只写渠道需要的部分。不引入机器人框架、自己手写的原因，在于错误模型：分发器必须知道一条消息是*肯定没
+发出去*（可以再发），还是*可能已经发出去了*（绝不能盲目再发），而框架恰恰把这个区别藏起来了。
+
+- `NotSent`：请求根本没到 Telegram，或者 Telegram 在做任何事之前就拒绝了（连接被拒、请求有误、
+被限流、机器人被拉黑）。
+- 请求写出去之后出现的任何其他 `httpx` 失败（读取超时、连接中断），原样向上抛出：结果未知。
+
+token 是每个 URL 的一部分。这里不会记录任何 URL，`redact()` 认得 token 的样子。
 """
 
 from __future__ import annotations
@@ -29,7 +40,7 @@ MAX_DOWNLOAD_BYTES = 20_000_000
 
 
 class TelegramApiError(Exception):
-    """Telegram answered, and the answer was an error."""
+    """Telegram answered, and the answer was an error.  Telegram 回答了，而回答是一个错误。"""
 
     def __init__(
         self,
@@ -47,17 +58,26 @@ class TelegramApiError(Exception):
 
     @property
     def permanent(self) -> bool:
-        """Retrying the same call cannot help: a wrong token, a user who blocked the bot."""
+        """Retrying the same call cannot help: a wrong token, a user who blocked the bot.
+
+        同样的调用再试也没用：token 不对，或者用户拉黑了机器人。
+        """
         return self.status in (400, 401, 403, 404)
 
     @property
     def unparsable(self) -> bool:
-        """The text used markup Telegram could not parse (send it again as plain text)."""
+        """The text used markup Telegram could not parse (send it again as plain text).
+
+        文本用了 Telegram 解析不了的标记（用纯文本再发一次）。
+        """
         return self.status == 400 and "parse entities" in self.description.lower()
 
 
 class NotSent(Exception):
-    """The request never left this machine (no connection), so nothing was delivered."""
+    """The request never left this machine (no connection), so nothing was delivered.
+
+    请求没有离开这台机器（没连上），所以什么都没投递出去。
+    """
 
 
 def _client(proxy: str | None) -> httpx.AsyncClient:
@@ -65,6 +85,7 @@ def _client(proxy: str | None) -> httpx.AsyncClient:
         proxy=proxy,
         timeout=httpx.Timeout(CALL_TIMEOUT_S, connect=CONNECT_TIMEOUT_S),
         # No redirects: Telegram never redirects, and a redirect would carry the token elsewhere.
+        # 不跟随重定向：Telegram 从不重定向，而重定向会把 token 带到别处去。
         follow_redirects=False,
         headers={"User-Agent": "personal-agent"},
     )
@@ -106,6 +127,7 @@ class TelegramApi:
         await self._client.aclose()
 
     # ---- the generic call -------------------------------------------------------------
+    # ---- 通用的调用 ----
     async def call(
         self, method: str, params: dict[str, Any] | None = None, *, timeout_s: float | None = None
     ) -> Any:
@@ -118,10 +140,12 @@ class TelegramApi:
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
             # Failed before a request was written. The message of the exception can hold the URL
             # (and so the token); do not chain it.
+            # 请求写出去之前就失败了。异常的消息里可能带着 URL（也就带着 token），不要串联它。
             raise NotSent(f"could not connect to Telegram ({type(exc).__name__})") from None
         return _result(method, response)
 
     # ---- what the channel uses --------------------------------------------------------
+    # ---- 渠道用到的方法 ----
     async def get_me(self) -> dict[str, Any]:
         me: dict[str, Any] = await self.call("getMe")
         return me
@@ -177,7 +201,10 @@ class TelegramApi:
         caption: str = "",
         silent: bool = False,
     ) -> dict[str, Any]:
-        """One multipart upload; late transport failures remain unknown, never auto-retried."""
+        """One multipart upload; late transport failures remain unknown, never auto-retried.
+
+        一次 multipart 上传；晚出现的传输失败，结果仍然未知，绝不自动重试。
+        """
         params = {"chat_id": str(chat_id), "caption": caption}
         if silent:
             params["disable_notification"] = "true"
@@ -208,7 +235,10 @@ class TelegramApi:
         )
 
     async def download(self, file_id: str, *, max_bytes: int = MAX_DOWNLOAD_BYTES) -> bytes:
-        """The bytes of a file the user sent. Refuses anything larger than `max_bytes`."""
+        """The bytes of a file the user sent. Refuses anything larger than `max_bytes`.
+
+        用户发来的文件的字节内容。超过 `max_bytes` 的一律拒绝。
+        """
         info = await self.call("getFile", {"file_id": file_id}, timeout_s=15)
         path = str(info.get("file_path") or "")
         if not path or path.startswith("/") or ".." in path.split("/"):

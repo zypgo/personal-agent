@@ -18,6 +18,26 @@ What the hub does, and what it refuses to do:
 
 One hub belongs to one event loop (the connections do). Every place that runs a loop to its end
 calls `stop()` first; a hub that finds itself in another loop drops what it had and starts fresh.
+
+MCP 中枢：连接主人的 MCP 服务器，把它们的工具像别的工具一样提供出来。
+
+中枢做什么，又拒绝做什么：
+
+* MCP 服务器的工具注册为 `mcp__<server>__<tool>`，和每个内置工具一样，经过同一个 `ToolGuard`：策略、
+  审批、审计、超时、
+输出限制。守卫没有允许的事，绝不会去问服务器。
+* 只有工具的定义，和主人审阅过的那份一致时（`McpPins`），模型才看得到这个工具。新增的或改过的工具要
+  等 `pa mcp trust`，
+因为描述是模型会服从的文字。
+* 结果是外部内容：围起来当数据，读过一个结果的运行，在行动之前要先问。图片和其他二进制内容一律不要。
+* 服务器以主人的权限运行，只带主人列出的环境变量。它们没有沙箱（shell 沙箱是给模型写的命令用的，不是
+  给主人选择运行的程序用的），
+而且它们会出故障：一个起不来或不再应答的服务器，损失的是它自己的工具和给模型的一条说明，绝不是整次运
+行。
+* 不向服务器提供 sampling、elicitation 和 roots，所以服务器没法让 agent 去调用模型，或者自己提问。
+
+一个中枢属于一个事件循环（连接就是这样）。每个把事件循环跑到底的地方，都要先调用 `stop()`；发现自己
+处在另一个循环里的中枢，会丢掉原来的东西，重新开始。
 """
 
 from __future__ import annotations
@@ -69,12 +89,18 @@ LOG_TAIL_BYTES = 4_000
 
 
 class McpStartError(Exception):
-    """A server could not be started; the message says why, in words for the owner."""
+    """A server could not be started; the message says why, in words for the owner.
+
+    一个服务器没能启动；消息里用写给主人看的话说明原因。
+    """
 
 
 @dataclass(frozen=True)
 class Settings:
-    """A server's configuration with `${NAME}` filled in. Never printed or logged."""
+    """A server's configuration with `${NAME}` filled in. Never printed or logged.
+
+    把 `${NAME}` 填好之后的一个服务器的配置。绝不打印，也绝不写进日志。
+    """
 
     env: dict[str, str]
     headers: dict[str, str]
@@ -87,12 +113,18 @@ ServerFactory = Callable[[McpServerConfig, Settings], MCPServer]
 
 
 # ---- creating the SDK's server objects -------------------------------------------------------
+# ---- 创建 SDK 的服务器对象 ----
 @asynccontextmanager
 async def _streams_with_log(params: Any, log_path: Path) -> AsyncIterator[Any]:
-    """The program's own messages (stderr) go to a private log file, not over the chat."""
+    """The program's own messages (stderr) go to a private log file, not over the chat.
+
+    程序自己的消息（stderr）写进一个私有的日志文件，而不是通过聊天发出去。
+    """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Appending, so that `logs.trim_logs` can cut a long log down without the program that writes to
     # it carrying on at the old length (which would leave a hole of nothing before its next line).
+    # 用追加的方式，这样 `logs.trim_logs` 就能把一个很长的日志裁短，而写它的程序不会还按原来的长度继
+    # 续写（那样会在它的下一行之前留下一片空白）。
     descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8", errors="replace") as errlog:
         async with stdio_client(params, errlog=errlog) as streams:
@@ -116,6 +148,7 @@ def default_server_factory(cfg: McpServerConfig, settings: Settings) -> MCPServe
         "client_session_timeout_seconds": session_timeout,
         "max_list_pages": MAX_LIST_PAGES,
         # A tool call may have had an effect: it is never repeated behind the model's back.
+        # 一次工具调用可能已经产生了影响：绝不会在模型背后重复执行它。
         "max_retry_attempts": 0,
     }
     if cfg.transport == "stdio":
@@ -137,9 +170,13 @@ def default_server_factory(cfg: McpServerConfig, settings: Settings) -> MCPServe
 
 
 # ---- state the hub keeps per server ------------------------------------------------------------
+# ---- 中枢为每个服务器保存的状态 ----
 @dataclass
 class ToolInfo:
-    """One tool a server lists, with what the hub decided about it."""
+    """One tool a server lists, with what the hub decided about it.
+
+    服务器列出的一个工具，连同中枢对它的决定。
+    """
 
     name: str
     definition: Definition
@@ -155,7 +192,7 @@ class ToolInfo:
 
     @property
     def reads_only(self) -> bool:
-        """It only looks at things, so it runs without asking."""
+        """It only looks at things, so it runs without asking.  它只看东西，所以不用问就运行。"""
         return self.category is Category.READ
 
 
@@ -189,7 +226,10 @@ class ServerReport:
 
 @dataclass(frozen=True)
 class ServerSummary:
-    """What is known without connecting (for `pa mcp list` and `pa doctor`)."""
+    """What is known without connecting (for `pa mcp list` and `pa doctor`).
+
+    不连接就能知道的信息（给 `pa mcp list` 和 `pa doctor` 用）。
+    """
 
     name: str
     transport: str
@@ -244,6 +284,7 @@ class McpHub:
         register_secret_envs(name for s in config.servers for name in s.referenced_env())
 
     # ---- what is configured ----------------------------------------------------------------
+    # ---- 配置了什么 ----
     @property
     def active(self) -> bool:
         return self.config.enabled and any(s.config.enabled for s in self._states.values())
@@ -285,9 +326,14 @@ class McpHub:
         return redact(text, known_secret_values(self._environ)).strip()
 
     # ---- the run-time interface ----------------------------------------------------------------
+    # ---- 运行时的接口 ----
     async def prepare(self) -> None:
         """Make the tools of every usable server available. Cheap when nothing changed; a server
-        that cannot be reached is skipped (and retried later), never an error."""
+        that cannot be reached is skipped (and retried later), never an error.
+
+        让每个可用服务器的工具都可用。没有变化时开销很小；连不上的服务器会被跳过（以后再试），绝不是
+        错误。
+        """
         if not self.active:
             return
         self._bind()
@@ -299,10 +345,14 @@ class McpHub:
             self._sync_registry()
 
     async def stop(self) -> None:
-        """Close every connection. Call before the event loop ends."""
+        """Close every connection. Call before the event loop ends.
+
+        关闭所有连接。在事件循环结束之前调用。
+        """
         if self._loop is None:
             return
         if self._loop is not asyncio.get_running_loop():
+            # 另一个循环的连接，在这里关不掉
             self._bind()  # connections of another loop cannot be closed from here
             self._loop = None
             return
@@ -318,7 +368,10 @@ class McpHub:
         self._lock = None
 
     def notes(self) -> list[str]:
-        """What the model should know about servers it cannot use right now."""
+        """What the model should know about servers it cannot use right now.
+
+        模型应该知道的、关于它现在用不了的服务器的情况。
+        """
         notes: list[str] = []
         if not self.active:
             return notes
@@ -354,8 +407,12 @@ class McpHub:
         return None
 
     # ---- the owner-facing interface (`pa mcp`) -----------------------------------------------
+    # ---- 面向主人的接口（`pa mcp`） ----
     async def inspect(self, name: str) -> ServerReport:
-        """Connect to one server now (even one that is switched off or not reviewed) and report."""
+        """Connect to one server now (even one that is switched off or not reviewed) and report.
+
+        现在就连上一个服务器（即使它是关着的或没审阅过），并报告。
+        """
         st = self._state(name)
         self._bind()
         assert self._lock is not None
@@ -369,7 +426,12 @@ class McpHub:
         """The owner has read these tools: from now on those definitions are the trusted ones.
 
         Pass the report that was shown to them, so that exactly what they read is what gets
-        trusted, even if the server has changed its mind since."""
+        trusted, even if the server has changed its mind since.
+
+        主人读过这些工具了：从现在起，这些定义才是可信的。
+
+        传入当时展示给他们看的那份报告，这样被信任的，恰好就是他们读到的，即使服务器后来又改了主意。
+        """
         st = self._state(name)
         shown = report.tools if report is not None else st.tools
         count = self.pins.replace(name, [t.definition for t in shown if not t.filtered], by=by)
@@ -415,6 +477,7 @@ class McpHub:
     async def _ensure(self, st: ServerState, now: float) -> None:
         if st.status == "connected":
             if self.pins.fingerprint(st.config.name) != st.pins_seen:
+                # 主人审阅了点什么
                 st.tools = self._classify(st, st.raw_tools)  # the owner reviewed something
             if st.suspect or now - st.listed_at >= self.config.refresh_s:
                 try:
@@ -425,6 +488,7 @@ class McpHub:
         if now < st.retry_at:
             return
         if st.config.pin == "ask" and self.pins.count(st.config.name) == 0:
+            # 什么都提供不了，所以连程序都不启动
             st.status = "review"  # nothing could be offered, so do not even start the program
             st.error = ""
             return
@@ -441,6 +505,7 @@ class McpHub:
                 cleanup_timeout_seconds=CLEANUP_TIMEOUT_S,
                 drop_failed_servers=True,
                 strict=False,
+                # 每个连接都在一个任务里，从头到尾
                 connect_in_parallel=True,  # every connection lives in one task from start to end
             )
             await manager.connect_all()
@@ -508,6 +573,7 @@ class McpHub:
             log.warning("could not close an MCP server cleanly: %s", describe_error(exc, 0))
 
     # ---- deciding what is offered ------------------------------------------------------------
+    # ---- 决定提供什么 ----
     def _category(self, cfg: McpServerConfig, definition: Definition) -> Category:
         if matches_any(definition["name"], cfg.read_only):
             return Category.READ
@@ -516,6 +582,8 @@ class McpHub:
             return Category.READ
         # Everything else may change something. A program on this machine runs with the owner's
         # rights; a web service receives whatever the model sends it.
+        # 其余的都可能改变点什么。这台机器上的程序以主人的权限运行；一个 web 服务会收到模型发给它的
+        # 任何东西。
         return Category.EXEC if cfg.transport == "stdio" else Category.NET_WRITE
 
     def _classify(self, st: ServerState, raw_tools: list[Any]) -> list[ToolInfo]:
@@ -563,6 +631,7 @@ class McpHub:
                 st.tools = self._classify(st, st.raw_tools)
 
     # ---- the tool registry --------------------------------------------------------------------
+    # ---- 工具注册表 ----
     def _sync_registry(self) -> None:
         desired: dict[str, tuple[ServerState, ToolInfo]] = {}
         taken: set[str] = {n for n in self.registry.names() if n not in self._registered}
@@ -660,6 +729,8 @@ class McpHub:
             st.suspect = True
             # JSON-RPC errors are authored by the server. Preserve a bounded useful explanation,
             # but give it the same trust boundary as a regular MCP result, even though it failed.
+            # JSON-RPC 错误是服务器写的。保留一段有界而有用的说明，但给它和普通 MCP 结果同样的信任边
+            # 界，哪怕它是失败的。
             text = describe_error(exc, cfg.call_timeout_s)
             if cfg.taints:
                 text = wrap_untrusted(text, f"mcp:{server_name}")
@@ -672,6 +743,8 @@ class McpHub:
             st.suspect = True
             # Other SDK/transport exceptions may include response bodies too. Keep arbitrary
             # exception text in the owner-facing diagnostics, never in an untainted model result.
+            # 其他 SDK 或传输层的异常里，也可能带着响应体。任意的异常文本只放在给主人看的诊断里，绝
+            # 不放进未被污染标记的模型结果里。
             log.warning(
                 "MCP call %s/%s failed: %s",
                 server_name,
@@ -694,6 +767,7 @@ class McpHub:
                 untrusted=cfg.taints,
             )
         # Keep the established readable prefix for string-only callers; the guard uses metadata.
+        # 为只处理字符串的调用方，保留已经确立的可读前缀；守卫用的是元数据。
         return ToolResult(
             f"Result: {text}" if text.startswith("Error") else text, untrusted=cfg.taints
         )

@@ -1,4 +1,7 @@
-"""One approved worker claim -> one native agent invocation, with durable ownership."""
+"""One approved worker claim -> one native agent invocation, with durable ownership.
+
+一次已批准的 worker 领取 → 一次原生 agent 调用，所有权可持久追溯。
+"""
 
 from __future__ import annotations
 
@@ -153,6 +156,7 @@ class AgentHost:
 
     async def _question(self, request_id: str, text: str, choices: list[str]) -> str | None:
         # Never truncate an approval: hiding part of an operation can change its meaning.
+        # 审批内容永远不截断：藏起操作的一部分，可能改变它的意思。
         if self.cancel.is_set() or not text or len(text) > 4000 or len(choices) > 8:
             return None
         attempt_id = self.journal["attempt_id"]
@@ -245,7 +249,10 @@ class AgentHost:
         return response
 
     async def run_once(self, *, task_id: str | None = None) -> dict[str, Any]:
-        """Recover only receipts; a journal that reached native launch is never replayed."""
+        """Recover only receipts; a journal that reached native launch is never replayed.
+
+        只恢复回执；已经走到原生启动那一步的日志，绝不重放。
+        """
         lock_root = _private_home(Path("/tmp") / f"pa-agent-host-{os.geteuid()}")  # noqa: S108 — fixed per-user lock rendezvous, mode 0700
         digest = hashlib.sha256(str(self.cwd).encode()).hexdigest()
         with (
@@ -343,6 +350,7 @@ class AgentHost:
                     "The recovered attempt is no longer executable; do not start a native process."
                 )
             # Renew authority before native startup, not after a provider has begun work.
+            # 在原生进程启动之前续期授权，而不是等服务商已经开工之后。
             self._observe(await self._call(self.bridge.heartbeat, attempt["attempt_id"]))
             if self.cancel.is_set():
                 return await self._not_started(
@@ -455,7 +463,10 @@ class AgentHost:
         return await self._report_saved()
 
     async def reconcile_local(self, *, stop: bool = False) -> dict[str, Any]:
-        """Release a local journal only after local checks AND the owner's server attestation."""
+        """Release a local journal only after local checks AND the owner's server attestation.
+
+        本地检查通过，并且服务端也证明了主人的确认之后，才释放本地日志。
+        """
         lock_root = _private_home(Path("/tmp") / f"pa-agent-host-{os.geteuid()}")  # noqa: S108 — shared per-user lock rendezvous
         digest = hashlib.sha256(str(self.cwd).encode()).hexdigest()
         with (
@@ -487,6 +498,7 @@ class AgentHost:
                         "Recorded native processes could not be stopped; keep this attempt blocked."
                     )
             # The scoped worker cannot perform the owner's confirm_stopped operation.
+            # 受限的 worker 做不了主人才能做的 confirm_stopped 操作。
             response = await self._call(self.bridge.stop_receipt, self.journal["attempt_id"])
             if not response.get("stopped_by") or response.get("stopped_at") is None:
                 raise BridgeError(
@@ -509,11 +521,15 @@ class AgentHost:
 
 
 # What each provider runs when `--executable` is not given.
+# 没给 `--executable` 时，各个提供方运行什么。
 DEFAULT_PROGRAMS = {"codex": "codex", "cursor": "agent"}
 
 
 def program_for(name: str, executable: str | None = None) -> str | None:
-    """The program a provider starts, or None when it starts no other program."""
+    """The program a provider starts, or None when it starts no other program.
+
+    提供方要启动的程序；如果它不启动别的程序，就返回 None。
+    """
     return (executable or DEFAULT_PROGRAMS[name]) if name in DEFAULT_PROGRAMS else None
 
 
@@ -524,7 +540,10 @@ _CHOICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,63}\Z")
 
 
 def _choice(value: str | None, ours: str, flag: str) -> str | None:
-    """`None` is Qixu's choice for this work, `default` leaves it to the program, else as given."""
+    """`None` is Qixu's choice for this work, `default` leaves it to the program, else as given.
+
+    `None` 表示由栖序为这项工作选，`default` 表示交给程序自己决定，其他的就按给的值。
+    """
     if value is None:
         return ours
     if value.lower() == OWN_SETTING:

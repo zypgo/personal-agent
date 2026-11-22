@@ -1,4 +1,7 @@
-"""Inspect the current workspace and prepare user-owned conversation action cards."""
+"""Inspect the current workspace and prepare user-owned conversation action cards.
+
+查看当前工作区，并准备好属于用户的对话操作卡片。
+"""
 
 from __future__ import annotations
 

@@ -8,6 +8,15 @@ Three rules keep it safe to run on notes other people (and other agents) wrote:
 - Links and tags are looked for outside code blocks, code spans and `%%comments%%`, as Obsidian does.
 - A note's own formatting is left alone. Only notes the product generates are re-rendered; for the
   rest, the product edits one section or appends.
+
+读写 Obsidian 风格的 Markdown：属性、标题、`[[链接]]` 和 `#标签`。
+
+笔记就是一个文本文件。这个模块从不需要文件系统，所以可以用字符串来测试。三条规则，让它可以安全地用在
+别人（以及别的 agent）写的笔记上：
+
+- 属性块用 `yaml.safe_load` 读取，有节点数和深度的预算，所以一个恶意的块在被遍历时没法膨胀。
+- 链接和标签只在代码块、代码片段和 `%%注释%%` 之外查找，和 Obsidian 一样。
+- 笔记自己的格式保持不动。只有产品生成的笔记才会重新渲染；其余的，产品只编辑某一节，或者追加。
 """
 
 from __future__ import annotations
@@ -57,7 +66,10 @@ def _plain(value: Any, budget: _Budget, depth: int = 0) -> Any:
 
 
 def split_front(text: str) -> tuple[str | None, str]:
-    """`(properties block or None, the rest)`. The block must open on the very first line."""
+    """`(properties block or None, the rest)`. The block must open on the very first line.
+
+    `(属性块或 None, 其余部分)`。属性块必须在第一行就打开。
+    """
     if text.startswith("\ufeff"):
         text = text[1:]
     first, _, rest = text.partition("\n")
@@ -95,7 +107,10 @@ def parse(text: str) -> Parsed:
 
 class _Properties(yaml.SafeDumper):
     """Properties the way Obsidian shows them: one `key: value` to a line (never `{key: value}`),
-    short lists of words on one line."""
+    short lists of words on one line.
+
+    属性按 Obsidian 显示的方式：每行一个 `key: value`（绝不是 `{key: value}`），短的词列表写在一行里。
+    """
 
 
 def _one_per_line(dumper: yaml.SafeDumper, data: dict[Any, Any]) -> yaml.MappingNode:
@@ -106,7 +121,10 @@ _Properties.add_representer(dict, _one_per_line)
 
 
 def render(front: dict[str, Any], body: str) -> str:
-    """A note from properties and text. Keys keep their order; lists of words stay on one line."""
+    """A note from properties and text. Keys keep their order; lists of words stay on one line.
+
+    由属性和正文组成的一条笔记。键保持它们的顺序；词列表保持在一行里。
+    """
     if not front:
         return body
     block = yaml.dump(
@@ -135,14 +153,21 @@ _PRIVATE_LINE = re.compile(
 def declares_private(parsed: Parsed) -> bool:
     """Whether the note's properties mark it private. When the properties cannot be read (a typo
     in another line, a colon in a title), a line that says `private: true` still counts: a slip
-    elsewhere in the block must not open the note up."""
+    elsewhere in the block must not open the note up.
+
+    这条笔记的属性是否把它标成私有。属性读不出来时（另一行里有笔误、标题里有冒号），一行写着
+    `private: true` 的内容仍然算数：块里别处的一个失误，不能让这条笔记被公开。
+    """
     if truthy(parsed.front.get("private")):
         return True
     return bool(parsed.front_error and parsed.front_raw and _PRIVATE_LINE.search(parsed.front_raw))
 
 
 def as_list(value: Any) -> list[str]:
-    """A property that may be a list or one string ("a, b") as a list of words."""
+    """A property that may be a list or one string ("a, b") as a list of words.
+
+    一个可能是列表、也可能是一个字符串（"a, b"）的属性，转成词的列表。
+    """
     if value is None:
         return []
     if isinstance(value, list):
@@ -157,10 +182,13 @@ def as_list(value: Any) -> list[str]:
 
 
 # ---- code-aware scanning -------------------------------------------------------------
+# ---- 识别代码的扫描 ----
 _FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 # A code span opens at the start of a run of backticks and closes at a run of the same length.
 # Without the first `(?<!`)` a long run was tried again from every one of its backticks, which
 # made a line of 60 000 backticks take minutes.
+# 代码片段在一串反引号的开头打开，在同样长度的一串反引号处关闭。没有最前面的 `(?<!`)`，一长串反引号
+# 会从其中每一个反引号处重新试一遍，那会让一行 60 000 个反引号的内容花上几分钟。
 _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _COMMENT = re.compile(r"%%.*?%%", re.S)
 
@@ -173,7 +201,13 @@ def mask_code(body: str, *, spans: bool = True) -> str:
     """The text with code blocks, code spans and `%%comments%%` replaced by spaces, so that what
     is looked for (links, tags) is not found inside them. Positions and line numbers stay.
 
-    `spans=False` leaves the code spans in place: a heading's own words can hold one."""
+    `spans=False` leaves the code spans in place: a heading's own words can hold one.
+
+    把代码块、代码片段和 `%%注释%%` 换成空格之后的文本，这样要找的东西（链接、标签）就不会在它们里面
+    被找到。位置和行号保持不变。
+
+    `spans=False` 会保留代码片段：标题自己的字里可以有一个。
+    """
     out: list[str] = []
     fence: str | None = None
     for line in body.split("\n"):
@@ -216,6 +250,7 @@ def _atx(line: str) -> tuple[int, str] | None:
     text = line[opened.end() :].rstrip()
     bare = text.rstrip("#")
     if bare != text and (not bare or bare[-1] in " \t"):
+        # 结尾的一串井号；紧贴着最后一个词的 # 属于标题的内容
         text = bare.rstrip()  # a closing run of hashes; a # glued to the last word is part of it
     return (len(opened.group(1)), text) if text else None
 
@@ -224,6 +259,8 @@ def headings(body: str) -> list[Heading]:
     found = []
     # Code blocks and comments hide headings, but a code span does not: it is part of the heading's
     # text, and a heading made of nothing else (`## `config.toml``) is still a heading.
+    # 代码块和注释会隐藏标题，但代码片段不会：它是标题文字的一部分，一个只由它构成的标题（`## `
+    # config.toml``）仍然是标题。
     for number, line in enumerate(mask_code(body, spans=False).split("\n")):
         parts = _atx(line)
         if parts:
@@ -244,7 +281,10 @@ _WIKILINK = re.compile(r"(!?)\[\[([^\[\]|#^\n]+?)(?:#([^\[\]|\n]*?))?(?:\|([^\[\
 
 
 def links(parsed: Parsed) -> list[Link]:
-    """Every `[[link]]` and `![[embed]]`, in order, properties included (Obsidian counts them)."""
+    """Every `[[link]]` and `![[embed]]`, in order, properties included (Obsidian counts them).
+
+    每一个 `[[链接]]` 和 `![[嵌入]]`，按顺序，包括属性里的（Obsidian 会计入它们）。
+    """
     sources = [mask_code(parsed.body)]
     if parsed.front_raw:
         sources.append(parsed.front_raw)
@@ -293,7 +333,10 @@ _BAD_NAME = re.compile(r'[\\/:*?"<>|#^\[\]\x00-\x1f\x7f]')
 
 
 def slugify(text: str, *, limit: int = 40) -> str:
-    """A file-name-friendly version of a title that keeps Chinese as it is."""
+    """A file-name-friendly version of a title that keeps Chinese as it is.
+
+    一个标题的、适合做文件名的版本，中文保持原样。
+    """
     text = unicodedata.normalize("NFC", text)
     text = _BAD_NAME.sub(" ", text)
     text = re.sub(r"\s+", "-", text.strip())
@@ -315,6 +358,7 @@ def title_of(parsed: Parsed, stem: str) -> str:
 
 # Neither pattern lets a text run over another `[`, so an unclosed one costs only the way to the
 # next, not the way to the end of the line.
+# 两个模式都不让一段文字越过另一个 `[`，所以一个没闭合的，只会花到下一个的代价，而不是到行尾的代价。
 _MD_LINK = re.compile(r"\[([^\[\]\n]*)\]\([^)\n]*\)")
 _WIKI_SHOWN = re.compile(r"\[\[(?:[^\[\]|\n]*\|)?([^\[\]\n]*)\]\]")
 _PLAIN_CHARS = 4_000
@@ -351,7 +395,10 @@ def summary_of(parsed: Parsed, *, chars: int = 80) -> str:
 
 # ---- sections ------------------------------------------------------------------------
 def _section_bounds(body: str, heading: str) -> tuple[int, int, int] | None:
-    """`(first line, line after the last, level)` of the section under `heading`."""
+    """`(first line, line after the last, level)` of the section under `heading`.
+
+    `heading` 下面那一节的 `(第一行, 最后一行之后的那一行, 层级)`。
+    """
     wanted = _plain_text(heading).casefold()
     lines = body.split("\n")
     marks = headings(body)
@@ -380,7 +427,10 @@ def read_section(body: str, heading: str) -> str | None:
 
 
 def replace_section(body: str, heading: str, content: str, *, level: int = 2) -> str:
-    """The section's text replaced (its heading kept); added at the end when there is none."""
+    """The section's text replaced (its heading kept); added at the end when there is none.
+
+    这一节的文本被替换（标题保留）；没有这一节时，添加到末尾。
+    """
     content = content.strip("\n")
     lines = body.split("\n")
     bounds = _section_bounds(body, heading)
@@ -395,7 +445,10 @@ def replace_section(body: str, heading: str, content: str, *, level: int = 2) ->
 
 
 def append_section(body: str, heading: str, content: str, *, level: int = 2) -> str:
-    """`content` added at the end of the section; the section is created when it is missing."""
+    """`content` added at the end of the section; the section is created when it is missing.
+
+    `content` 添加到这一节的末尾；这一节不存在时就创建它。
+    """
     content = content.strip("\n")
     bounds = _section_bounds(body, heading)
     if bounds is None:

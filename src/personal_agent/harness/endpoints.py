@@ -2,6 +2,11 @@
 
 The CLI's preflight checks and the actual clients use the same rules. Speech may override its
 endpoint and credential independently; omitting both retains the original shared-endpoint setup.
+
+解析配置里的服务商边界，不构造客户端，也不发请求。
+
+CLI 的预检和真正的客户端，用同样的规则。语音可以独立地覆盖它的端点和凭据；两者都省略，就保持最初的共
+用端点设置。
 """
 
 from __future__ import annotations
@@ -20,6 +25,11 @@ def is_native_openai(base_url: str | None) -> bool:
 
     A gateway, alternate path or lookalike hostname must opt in explicitly. The parser also
     rejects URLs carrying credentials, a query or a fragment rather than silently trusting them.
+
+    默认只有原生的 HTTPS API，才被认为有托管工具的支持。
+
+    网关、替代路径或长得像的主机名，必须明确选择加入。解析器还会拒绝带凭据、查询串或片段的 URL，而不
+    是悄悄信任它们。
     """
     if base_url is None:
         return True
@@ -51,7 +61,11 @@ class Endpoint:
     @property
     def allows_anonymous(self) -> bool:
         """Legacy custom endpoints may ignore a key; an explicitly named custom credential must
-        exist. Never borrow a different provider's key when that variable is missing."""
+        exist. Never borrow a different provider's key when that variable is missing.
+
+        旧式的自定义端点可以忽略密钥；明确指定了名字的自定义凭据，则必须存在。那个变量缺失时，绝不借
+        用别的服务商的密钥。
+        """
         return (
             self.base_url is not None
             and not is_native_openai(self.base_url)

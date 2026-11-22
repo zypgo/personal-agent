@@ -1,4 +1,7 @@
-"""`pa status`, `pa runs`, `pa run` and `pa audit`: what the agent has been doing."""
+"""`pa status`, `pa runs`, `pa run` and `pa audit`: what the agent has been doing.
+
+`pa status`、`pa runs`、`pa run` 和 `pa audit`：agent 一直在做什么。
+"""
 
 from __future__ import annotations
 
@@ -52,7 +55,10 @@ def run(run_id: Annotated[str, typer.Argument(help="A run id from `pa runs`.")])
 
 
 def _describe(item: dict[str, Any]) -> tuple[str, str]:
-    """What kind of thing a conversation item is, and (shortened) what it says."""
+    """What kind of thing a conversation item is, and (shortened) what it says.
+
+    对话里的一项是什么类型的东西，以及（缩短后的）它说了什么。
+    """
     kind = str(item.get("role") or item.get("type"))
     body = item.get("content") or item.get("arguments") or item.get("output") or item.get("name")
     if isinstance(body, list):

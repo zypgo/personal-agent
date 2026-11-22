@@ -4,6 +4,13 @@ The claim is made before the inbox event exists.
 
 An interrupted external call has an unknown outcome. A repeated delivery must not silently
 pay for it again: the owner can send a new message to explicitly start another attempt.
+
+对收到的消息做的付费预处理（比如语音转写），已保存下来的领取记录。
+
+领取发生在收件箱事件存在之前。
+
+一次被打断的外部调用，结果是未知的。重复的投递不能悄悄地再付一次钱：主人可以发一条新消息，明确地开始
+另一次尝试。
 """
 
 from __future__ import annotations
@@ -27,7 +34,10 @@ class ReceiptStore:
         self.db, self.clock = db, clock
 
     def recover(self) -> int:
-        """Called only by the new engine owner, when the previous process is known to be gone."""
+        """Called only by the new engine owner, when the previous process is known to be gone.
+
+        只由新的引擎所有者调用，而且是在已知上一个进程已经不在的时候。
+        """
         with self.db.tx():
             return self.db.execute(
                 "UPDATE ingress_receipts SET state='uncertain', updated_at=? WHERE state='processing'",

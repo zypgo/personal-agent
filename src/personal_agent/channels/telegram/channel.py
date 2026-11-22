@@ -8,6 +8,15 @@ Who may talk: only Telegram accounts the owner approved on this machine (`pa cha
 A stranger who finds the bot gets one reply with a pairing code and nothing else; their messages
 never become events, so they cost nothing and cannot try to talk the model into anything.
 Groups and channels are ignored: this is a private assistant.
+
+Telegram：用手机和 agent 说话，也让它能找到你。
+
+一个长轮询循环接收更新（不需要公网地址或开放端口，在任何 NAT 后面都能用），`send` 投递发件箱的消息。
+这两件事是同一个对象，因为它们共用机器人的 token 和连接。
+
+谁可以说话：只有主人在这台机器上批准过的 Telegram 账号（`pa channels approve`）。找到这个机器人的陌
+生人，只会得到一条带配对码的回复，别的什么都没有；他们的消息永远不会变成事件，所以不花钱，也没法想办
+法说服模型做任何事。群和频道都忽略：这是一个私人助手。
 """
 
 from __future__ import annotations
@@ -68,7 +77,11 @@ _FORWARD_FIELDS = (
 
 class PartialDelivery(Exception):
     """Some pieces of a long message arrived and a later one did not. The outcome is unknown, not
-    "not delivered": sending the whole message again would repeat the pieces that arrived."""
+    "not delivered": sending the whole message again would repeat the pieces that arrived.
+
+    一条长消息的一部分已经到了，后面一部分没到。结果是未知，而不是“没送到”：把整条消息再发一遍，会让
+    已经到了的那几块重复出现。
+    """
 
 
 def approval_markup(
@@ -80,9 +93,15 @@ def approval_markup(
 ) -> dict[str, Any]:
     """Buttons under an approval request: one pair per request, and "all" when there are several
     (and `all_button`: "all" is what is waiting in the owner's own conversation, which is not what
-    a timer's run or a webhook asked about)."""
+    a timer's run or a webhook asked about).
+
+    审批请求下面的按钮：每个请求一对，请求有好几个时再加一个“全部”（`all_button`：“全部”指主人自己那
+    段对话里正在等的，不是某个定时任务的运行，也不是 webhook 问的那些）。
+    """
     # IDs are local to a space. Old buttons must never approve a coincidentally identical ID
     # after this external account is rebound to a different space or membership generation.
+    # ID 只在一个空间内有效。这个外部账号换绑到另一个空间或成员代之后，旧按钮绝不能批准一个碰巧相同
+    # 的 ID。
     prefix = f"ap3:{space_id}:{membership_version}:" if space_id is not None else "ap:"
     rows = [
         [
@@ -130,7 +149,10 @@ class TelegramChannel:
         self._transport = self
 
     def for_space(self, app: App) -> TelegramChannel:
-        """Delivery-only view: shared authenticated transport, space-local artifacts and guards."""
+        """Delivery-only view: shared authenticated transport, space-local artifacts and guards.
+
+        只负责投递的视图：共用已认证的传输，产物和防护则是这个空间自己的。
+        """
         view = TelegramChannel(app, api=self.api, sleep=self._sleep)
         view.cfg = self.cfg
         view._transport = self._transport
@@ -151,6 +173,7 @@ class TelegramChannel:
         return transport._account_id
 
     # ---- the connection ---------------------------------------------------------------
+    # ---- 连接 ----
     @property
     def configured(self) -> bool:
         return self._api is not None or bool(self._token)
@@ -174,9 +197,14 @@ class TelegramChannel:
             await api.aclose()
 
     # ---- sending ----------------------------------------------------------------------
+    # ---- 发送 ----
     def _chat_for(self, message: OutMessage) -> str:
         """Where this message goes: the chat it answers, else the most recently active paired
-        account. Never anyone who is not approved, whatever the message says."""
+        account. Never anyone who is not approved, whatever the message says.
+
+        这条消息发往哪里：它所回复的那个聊天，否则就是最近活跃的已配对账号。无论消息里怎么说，都绝不
+        会发给没被批准的人。
+        """
         pairing = self.app.pairing
         chat = message.recipient
         if not chat:
@@ -213,6 +241,7 @@ class TelegramChannel:
             else [message.text]
         )
         pieces: list[Piece] = []
+        # 一条新的聊天消息从这里开始，以及它说了什么
         opens: dict[int, str] = {}  # where a new chat message starts, and what it says
         for text in texts:
             if pieces:
@@ -253,13 +282,19 @@ class TelegramChannel:
                 raise
 
     async def _beat(self, chat: str, text: str) -> None:
-        """The pause between two chat messages of one reply: "typing…", then a moment."""
+        """The pause between two chat messages of one reply: "typing…", then a moment.
+
+        一条回复的两条聊天消息之间的停顿：“正在输入…”，然后稍等一下。
+        """
         with contextlib.suppress(TelegramApiError, NotSent, httpx.HTTPError):
             await self.api.send_chat_action(chat)
         await self._sleep(pacing.pause(text))
 
     async def _send_document(self, chat: str, message: OutMessage) -> None:
-        """A file and its caption are one operation, so no text is sent ahead of the upload."""
+        """A file and its caption are one operation, so no text is sent ahead of the upload.
+
+        一个文件和它的说明文字是一次操作，所以上传之前不会先发任何文字。
+        """
         artifacts = message.payload.get("artifacts")
         if (
             not isinstance(artifacts, list)
@@ -278,6 +313,8 @@ class TelegramChannel:
             raise ChannelError("The artifact does not belong to this notification.", permanent=True)
         # Reading/hashing the snapshot yields to other work. A revocation or a different most
         # recently active recipient during that await must take effect before bytes leave.
+        # 读取和计算快照的哈希会让出执行权给别的工作。在这次等待期间，如果授权被撤销，或者最近活跃的
+        # 收件人变了，必须在字节发出去之前就生效。
         if self._chat_for(message) != chat:
             raise ChannelError("The Telegram recipient changed before upload.", permanent=True)
         try:
@@ -298,6 +335,8 @@ class TelegramChannel:
                 raise ChannelError(str(exc), permanent=True) from None
             # A server error or ambiguous reply may arrive after Telegram accepted the file.
             # Let Dispatcher park it as maybe_sent; retrying here could upload a duplicate.
+            # 服务器错误或含糊的回复，可能出现在 Telegram 已经收下文件之后。让 Dispatcher 把它搁成
+            # maybe_sent；在这里重试，可能会重复上传。
             raise
 
     async def _send_piece(
@@ -322,6 +361,7 @@ class TelegramChannel:
                     if not exc.unparsable:
                         raise
                     # Telegram did not like our markup: send the words, plain.
+                    # Telegram 不喜欢我们的标记：把话原样发出去，用纯文本。
                     if authorize() != chat:
                         raise ChannelError(
                             "The Telegram recipient changed", permanent=True
@@ -342,12 +382,17 @@ class TelegramChannel:
                         await self._sleep(2.0 * attempt)
                         continue
                     # Telegram failed, but we cannot know it did nothing: leave it to the caller.
+                    # Telegram 失败了，但我们没法知道它是不是什么都没做：交给调用方处理。
                     raise
                 raise ChannelError(str(exc), permanent=exc.permanent) from None
 
     # ---- receiving --------------------------------------------------------------------
+    # ---- 接收 ----
     async def run(self, daemon: Daemon) -> None:
-        """Poll Telegram until the daemon stops. Called under supervision (restarted on a crash)."""
+        """Poll Telegram until the daemon stops. Called under supervision (restarted on a crash).
+
+        一直轮询 Telegram，直到守护进程停止。在看管之下被调用（崩溃后会重启）。
+        """
         if not self.configured:
             log.error(
                 "Telegram is enabled but %s is not set in .env; the channel is off",
@@ -409,13 +454,18 @@ class TelegramChannel:
             for update in updates:
                 await self._handle_reliably(update, ingress)
                 # Only now, with the update safely in the inbox (or given up on), move past it.
+                # 直到现在，更新已经安全地进了收件箱（或者已经放弃），才越过它往前走。
                 offset = int(update["update_id"]) + 1
                 app.db.kv_set(OFFSET_KEY, str(offset), now=app.clock.now())
 
     async def _handle_reliably(self, update: dict[str, Any], ingress: Ingress) -> None:
         """Handle one update; a failure that is not Telegram's (a locked database) is retried
         a few times, since handling is idempotent. One that never works is given up on, with the
-        owner told, so a single poisonous update cannot stall the whole conversation."""
+        owner told, so a single poisonous update cannot stall the whole conversation.
+
+        处理一条更新；不是 Telegram 的原因造成的失败（比如数据库被锁），会重试几次，因为处理是幂等的。
+        一直不成功的就放弃，并告诉主人，这样一条有毒的更新就不会拖住整段对话。
+        """
         for attempt in range(1, HANDLE_ATTEMPTS + 1):
             try:
                 await self._handle(update, ingress)
@@ -454,12 +504,14 @@ class TelegramChannel:
         await self._sleep(CONFLICT_WAIT_S)
 
     # ---- one update -------------------------------------------------------------------
+    # ---- 一条更新 ----
     async def _handle(self, update: dict[str, Any], ingress: Ingress) -> None:
         if callback := update.get("callback_query"):
             await self._callback(callback, ingress)
             return
         message = update.get("message")
         if not isinstance(message, dict):
+            # 编辑过的消息、频道帖子和其他东西，都不算对话
             return  # edited messages, channel posts and the rest are not conversation
         sender = message.get("from") or {}
         chat = message.get("chat") or {}
@@ -467,6 +519,7 @@ class TelegramChannel:
             return
         sender_id, chat_id = str(sender["id"]), str(chat["id"])
         if sender_id != chat_id:
+            # 只信任经服务商确认的发送者自己的私聊。
             return  # Only the provider-confirmed sender's own private conversation is trusted.
         account = await self._account() if self.app.identities is not None else ""
         text = str(message.get("text") or message.get("caption") or "")
@@ -530,6 +583,8 @@ class TelegramChannel:
             elif "text" not in message:
                 # A video, a PDF, a sticker, a location... even with a caption. Answering only the
                 # caption would pretend the rest had been looked at.
+                # 视频、PDF、贴纸、位置……哪怕带着说明文字也一样。只回答说明文字，等于假装其余部分都
+                # 看过了。
                 await self._say(chat_id, UNSUPPORTED)
                 return
         except TelegramApiError as exc:
@@ -555,6 +610,8 @@ class TelegramChannel:
         )
         # File downloads yield to other requests. A membership or binding change while fetching
         # must prevent this message from reaching even a newly valid but different identity.
+        # 下载文件会让出执行权给别的请求。下载期间成员关系或绑定变了，必须让这条消息连一个新近有效、
+        # 但不是同一人的身份都到不了。
         current = incoming_route(
             self.app,
             ingress,
@@ -597,12 +654,16 @@ class TelegramChannel:
         return await self.api.download(str(item["file_id"]), max_bytes=max_bytes)
 
     async def _stranger(self, sender: dict[str, Any], chat_id: str) -> None:
-        """Someone who is not approved: give them a code (once) and nothing else."""
+        """Someone who is not approved: give them a code (once) and nothing else.
+
+        没被批准的人：给他一个码（只给一次），别的什么都不做。
+        """
         name = " ".join(
             str(sender.get(k, "")) for k in ("first_name", "last_name") if sender.get(k)
         ) or str(sender.get("username") or "")
         request = self.app.pairing.request(self.name, str(sender["id"]), name)
         if request is None or request.notified_at is not None:
+            # 等待的人太多，或者他们已经有码了
             return  # too many waiting, or they already have their code
         text = (
             "This is a private assistant. To use it, run this on the computer where it lives:\n\n"
@@ -619,24 +680,32 @@ class TelegramChannel:
             await self.api.send_message(chat_id, text)
         except (TelegramApiError, NotSent, httpx.HTTPError):
             log.warning("could not send a pairing code", exc_info=True)
+            # 不标记为已告知：他们发下一条消息时会拿到
             return  # not marked as told: they get it with their next message
         self.app.pairing.mark_notified(request.code)
         log.info("Telegram channel onboarding instructions delivered")
 
     async def _say(self, chat_id: str, text: str) -> None:
-        """A direct reply to something that happened right now (an error, a refusal)."""
+        """A direct reply to something that happened right now (an error, a refusal).
+
+        对刚刚发生的事（一个错误，一次拒绝）的直接回复。
+        """
         try:
             await self.api.send_message(chat_id, text)
         except (TelegramApiError, NotSent, httpx.HTTPError):
             log.warning("could not send a short reply", exc_info=True)
 
     async def _callback(self, callback: dict[str, Any], ingress: Ingress) -> None:
-        """The owner pressed Approve or Deny under a request."""
+        """The owner pressed Approve or Deny under a request.
+
+        主人在某个请求下面按了“批准”或“拒绝”。
+        """
         sender_id = str((callback.get("from") or {}).get("id", ""))
         callback_id = str(callback.get("id", ""))
         message = callback.get("message") or {}
         chat = message.get("chat") or {}
         # Old test/provider callbacks can omit chat.type, but any explicit non-private type fails.
+        # 旧的测试或服务商回调可能没有 chat.type，但只要明确给出了非私聊的类型，就一律失败。
         if chat.get("type", "private") != "private" or str(chat.get("id", "")) != sender_id:
             with contextlib.suppress(TelegramApiError, NotSent, httpx.HTTPError):
                 await self.api.answer_callback(callback_id)
@@ -706,8 +775,12 @@ class TelegramChannel:
                 await self.api.clear_buttons(message["chat"]["id"], message["message_id"])
 
     # ---- the typing indicator ---------------------------------------------------------
+    # ---- 正在输入的提示 ----
     async def _typing_loop(self, daemon: Daemon) -> None:
-        """ "typing..." in the chat while the agent works on something the owner asked there."""
+        """ "typing..." in the chat while the agent works on something the owner asked there.
+
+        agent 在处理主人在那里提出的事情时，在聊天里显示“正在输入...”。
+        """
         if not self.cfg.typing:
             return
         app = self.app
@@ -723,6 +796,7 @@ class TelegramChannel:
                     elif not event.get("working"):
                         typing_since = None
                 if typing_since is not None and now - typing_since > TYPING_MAX_S:
+                    # 如果漏掉了“已完成”，也绝不能一直显示下去
                     typing_since = None  # never keep it up forever if "finished" was missed
                 if typing_since is None:
                     continue

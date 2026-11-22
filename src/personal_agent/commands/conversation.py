@@ -5,6 +5,14 @@ modules import it only inside the command that needs it (see `common.py`).
 
 Who runs the agent is decided by `Engine`: this process, if nothing else does, or the background
 service, in which case this process hands the message over and waits for the answer.
+
+在终端里和 agent 说话：问一个问题，或者聊一段，并回答它提的问题。
+
+这是命令行里运行 agent 的那部分，所以它要导入运行时。命令模块只在需要它的命令内部才导入它（见
+`common.py`）。
+
+谁来运行 agent，由 `Engine` 决定：如果没有别人在运行，就是这个进程；否则是后台服务，这时这个进程把消
+息交过去，等待回答。
 """
 
 from __future__ import annotations
@@ -53,8 +61,12 @@ HELP_TEXT = """\
 
 
 # ---- one turn ----------------------------------------------------------------------------
+# ---- 一轮 ----
 def submit(app: App, text: str, session_key: str) -> int:
-    """Put the owner's message in the inbox (and the transcript), and say which event it is."""
+    """Put the owner's message in the inbox (and the transcript), and say which event it is.
+
+    把主人的消息放进收件箱（和对话记录），并说明它是哪个事件。
+    """
     with app.db.tx():
         added = app.inbox.add(
             NewEvent(
@@ -69,7 +81,13 @@ async def turn(engine: Engine, session_key: str, event_id: int | None = None) ->
     """Get everything ready in a session processed, then show what the agent said.
 
     Returns False if the message could not be handled (the reason has been printed). With a
-    background service running, "processed" means the service did it and we waited."""
+    background service running, "processed" means the service did it and we waited.
+
+    把一个会话里准备好的一切处理完，再显示 agent 说了什么。
+
+    如果消息没法处理，返回 False（原因已经打印出来了）。后台服务在运行时，“处理完”指的是服务做了，我
+    们在等。
+    """
     app = engine.app
     dispatcher = Dispatcher(app, {"cli": CliChannel(console)})
 
@@ -101,13 +119,17 @@ def _service_handled(app: App, event_id: int) -> bool:
 
 
 def ask_once(app: App, text: str, session_key: str) -> bool:
-    """`pa ask`: one message, one answer. False if it could not be answered."""
+    """`pa ask`: one message, one answer. False if it could not be answered.
+
+    `pa ask`：一条消息，一个回答。回答不了就返回 False。
+    """
     with Engine.acquire(app) as engine:
         event_id = submit(app, text, session_key)
         return asyncio.run(turn(engine, session_key, event_id))
 
 
 # ---- approvals ---------------------------------------------------------------------------
+# ---- 审批 ----
 def answer_approvals(
     engine: Engine,
     approve: bool,
@@ -121,7 +143,13 @@ def answer_approvals(
 
     `session_key` is the conversation `all` refers to (none: everything waiting). False if
     something that was asked for did not happen: no such request, one that was already answered
-    or has expired, or an unclear request. That nothing was waiting is not a failure."""
+    or has expired, or an unclear request. That nothing was waiting is not a failure.
+
+    记下主人的回答，然后让暂停的运行继续（在这里，或者在服务里）。
+
+    `session_key` 是 `all` 所指的那个对话（不填：所有在等的）。如果要求的某件事没有发生，就返回
+    False：没有这个请求、请求已经被回答过或已过期，或者请求不清楚。没有任何东西在等，不算失败。
+    """
     app = engine.app
     ids, problem = choose_approvals(app.approvals.pending(), targets, session_key=session_key)
     if problem:
@@ -137,6 +165,7 @@ def answer_approvals(
         colour = "green" if result.changed else "yellow"
         say(f"[{colour}]{escape(result.message)}[/{colour}]")
         # Said twice is still said; an unknown, expired or contradicted request is not done.
+        # 说两遍也算说过了；一个未知的、已过期的或前后矛盾的请求，则没有执行。
         done = done and (result.approval is not None and result.approval.status == wanted)
         if result.resume_queued and result.approval is not None:
             resume.append(result.approval.session_key)
@@ -149,7 +178,11 @@ def answer_approvals(
 
 def decide(app: App, approve: bool, words: list[str], note: str | None) -> bool:
     """`pa approve` and `pa deny`: `words` are request numbers, `all`, and maybe a reason. False
-    if something that was asked for did not happen (the exit status says so)."""
+    if something that was asked for did not happen (the exit status says so).
+
+    `pa approve` 和 `pa deny`：`words` 是请求编号、`all`，也可能还有一个理由。如果要求的某件事没有发
+    生，就返回 False（退出状态会说明这一点）。
+    """
     targets, trailing = split_targets(words)
     with Engine.acquire(app) as engine:
         return answer_approvals(engine, approve, targets, note or trailing, asyncio.run)
@@ -165,8 +198,12 @@ def _remind_of_approvals(app: App) -> None:
 
 
 # ---- the chat ----------------------------------------------------------------------------
+# ---- 聊天 ----
 def enable_history(app: App) -> None:
-    """Arrow-up recalls what was typed in earlier chats (kept in the agent's home, private)."""
+    """Arrow-up recalls what was typed in earlier chats (kept in the agent's home, private).
+
+    按向上箭头，可以调出之前聊天里输入过的内容（保存在 agent 的家目录里，是私有的）。
+    """
     try:
         import readline
     except ImportError:  # pragma: no cover - Windows
@@ -190,8 +227,12 @@ def _save_history(readline: ModuleType, history: Path) -> None:
 
 def chat_loop(app: App, session_key: str, read_line: Callable[[str], str] = input) -> None:
     """The interactive loop. One event loop for the whole conversation, so the HTTP connection
-    pool is reused, and Ctrl-C cancels only the running turn."""
+    pool is reused, and Ctrl-C cancels only the running turn.
+
+    交互循环。整段对话共用一个事件循环，所以 HTTP 连接池可以复用，Ctrl-C 只取消正在运行的那一轮。
+    """
     with Engine.acquire(app) as engine:
+        # MCP 服务器在两条消息之间保持开着；_chat 会把它们关掉
         engine.keep_services = True  # MCP servers stay up between messages; _chat closes them
         _chat(engine, session_key, read_line)
 
@@ -210,6 +251,7 @@ def _chat(engine: Engine, session_key: str, read_line: Callable[[str], str]) -> 
     with asyncio.Runner() as runner:
         try:
             # Anything the agent wanted to say while you were away.
+            # 你不在的时候，agent 想说的任何话。
             runner.run(Dispatcher(app, {"cli": CliChannel(console)}).deliver_once())
             _remind_of_approvals(app)
             while True:
@@ -245,7 +287,10 @@ def _interrupted(engine: Engine, session_key: str) -> None:
 
 
 def _slash(engine: Engine, line: str, session_key: str, run: RunTurn) -> bool:
-    """Handle a /command. Returns False to leave the chat."""
+    """Handle a /command. Returns False to leave the chat.
+
+    处理一条 /命令。返回 False 表示离开聊天。
+    """
     app = engine.app
     words = line.split()
     command = words[0].lower()

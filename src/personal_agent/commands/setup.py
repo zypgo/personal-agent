@@ -1,4 +1,7 @@
-"""`pa init` and `pa doctor`: make a home for the agent, and check that what it needs works."""
+"""`pa init` and `pa doctor`: make a home for the agent, and check that what it needs works.
+
+`pa init` 和 `pa doctor`：给 agent 建一个家目录，并检查它需要的东西是否正常。
+"""
 
 from __future__ import annotations
 
@@ -35,11 +38,14 @@ def init() -> None:
         created.append(str(paths.config_file))
     if not paths.env_file.exists():
         fd = os.open(paths.env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        # 在写入第一个字节之前就设为私有
         with os.fdopen(fd, "w", encoding="utf-8") as handle:  # private before the first byte
             handle.write(DEFAULT_ENV)
         created.append(str(paths.env_file))
+    # 创建数据库和记忆模板，并加载 .env
     with opened():  # creates the database and the memory templates, and loads .env
         pass
+    # 更早版本留下的文件，或者在别的 umask 下创建的
     tightened = paths.tighten()  # files from an earlier version, or made under another umask
     starter = install_bundled(paths)
     say(f"[green]Ready.[/green] Home: {escape(str(paths.home))}")
@@ -59,7 +65,10 @@ def init() -> None:
 
 
 async def _live(agent: App) -> list[Check]:
-    """The live check, and then everything it opened closed, before the event loop ends."""
+    """The live check, and then everything it opened closed, before the event loop ends.
+
+    实时检查，然后在事件循环结束之前，把它打开的所有东西都关掉。
+    """
     try:
         return await live_checks(agent)
     finally:
@@ -74,9 +83,11 @@ def doctor(
 ) -> None:
     """Check the setup and explain how to fix what is wrong."""
     paths = Paths.resolve()
+    # 读不了的 .env，会在下面报告
     with contextlib.suppress(ConfigError):  # a .env that cannot be read is reported below
         load_env(paths)
     checks = static_checks(paths)
+    # 配置坏了就什么都不说（已经报告过了）
     checks += capability_checks(paths)  # says nothing if the config is broken (already reported)
     skipped_live = live and any(c.status == "fail" for c in checks)
     if live and not skipped_live:

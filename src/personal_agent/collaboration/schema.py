@@ -1,4 +1,7 @@
-"""Append-only V3 directory migration; each space's existing data stays in its own database."""
+"""Append-only V3 directory migration; each space's existing data stays in its own database.
+
+只追加的 V3 目录迁移；每个空间已有的数据，仍留在它自己的数据库里。
+"""
 
 from __future__ import annotations
 
@@ -6,7 +9,10 @@ import sqlite3
 
 
 def migrate(conn: sqlite3.Connection) -> None:
-    """Called by Database.migrate inside its existing transaction. Never commits itself."""
+    """Called by Database.migrate inside its existing transaction. Never commits itself.
+
+    由 Database.migrate 在它已有的事务里调用。自己绝不提交。
+    """
     statements = [
         """CREATE TABLE principals (
             id TEXT PRIMARY KEY,

@@ -5,6 +5,14 @@ the owner: polls a chat app, serves a web page). Built-in channels and channels 
 provide are put together the same way, so adding one never means editing the daemon.
 
 A service that is not a channel (the webhook listener only receives) is added with `add_service`.
+
+这个进程运行哪些渠道。
+
+一个渠道是一个 `Channel`（投递发件箱里的消息），通常也是一个 `Service`（听主人说话：轮询一个聊天应用，
+或者提供一个网页）。内置的渠道和插件提供的渠道，用同样的方式拼起来，所以加一个渠道从来不用去改守护进
+程。
+
+不是渠道的服务（webhook 监听器只接收）用 `add_service` 加进来。
 """
 
 from __future__ import annotations
@@ -23,7 +31,7 @@ log = logging.getLogger(__name__)
 
 
 class ChannelConflict(Exception):
-    """Two channels want the same name."""
+    """Two channels want the same name.  两个渠道想用同一个名字。"""
 
 
 @dataclass
@@ -47,7 +55,11 @@ class ChannelSet:
 
 def build_channels(app: App, *, terminal: Channel | None = None) -> ChannelSet:
     """The channels the configuration switches on. `terminal` is the console channel when the
-    caller wants the agent's messages printed (`pa serve --console`)."""
+    caller wants the agent's messages printed (`pa serve --console`).
+
+    配置里打开的那些渠道。调用方想把 agent 的消息打印出来时（`pa serve --console`）， `terminal` 就
+    是那个控制台渠道。
+    """
     chosen = ChannelSet()
     if terminal is not None:
         chosen.add(terminal)
@@ -75,6 +87,7 @@ def build_channels(app: App, *, terminal: Channel | None = None) -> ChannelSet:
                     f"the channel it built is called {getattr(channel, 'name', None)!r}"
                 )
             chosen.add(channel)
+        # 插件的代码：它出错，只影响它自己的渠道
         except Exception as exc:  # a plugin's code: its failure costs its channel only
             log.warning("channel %s (plugin %s) could not start", name, spec.plugin, exc_info=True)
             chosen.problems.append(f"{name}: {type(exc).__name__}: {exc}"[:300])

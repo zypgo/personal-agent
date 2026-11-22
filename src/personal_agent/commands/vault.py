@@ -6,6 +6,13 @@ all add to, and that Obsidian opens as it is. This is for looking at it without 
 hands a note (or the whole folder) to Obsidian, `log` lists the latest changes, and `undo` and
 `restore` take changes back. Notes themselves are written in the page, in Obsidian, or by the
 assistant; nothing here edits a note.
+
+`pa vault`：在终端里看知识库。
+
+知识库是一个 Markdown 笔记的文件夹，助手、连接的 agent 和你都往里面添加，Obsidian 也能原样打开。这个
+命令是用来不开浏览器就能看它：`status` 说明文件夹在哪里、里面有什么；`search` 和 `lint` 在里面查找和
+检查；`open` 把一篇笔记（或整个文件夹）交给 Obsidian；`log` 列出最近的改动；`undo` 和 `restore` 把改
+动撤回。笔记本身是在页面里、在 Obsidian 里，或者由助手来写的；这里没有任何东西会编辑笔记。
 """
 
 from __future__ import annotations

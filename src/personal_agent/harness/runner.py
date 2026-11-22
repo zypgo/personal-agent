@@ -8,6 +8,14 @@ continue from.
 A run that needs the owner's approval is *suspended*, not blocked: its state is saved, the
 owner is asked through the outbox, and the process is free. An `approval_response` event later
 restores the run and continues it with the decision.
+
+harness：醒来，从持久的状态重建上下文，运行 agent 循环，然后停下。
+
+它在两次运行之间不保留任何状态。需要的一切都在运行开始时读取（最新的偏好、记忆索引、会话历史），产生
+的一切都写进持久的存储（会话日志、发件箱、运行记录）。任何时候崩溃，留下的日志都能让下一次运行接着做。
+
+一次需要主人批准的运行，是被*挂起*，而不是被阻塞：它的状态被保存，通过发件箱询问主人，进程就空出来了。
+之后一个 `approval_response` 事件会恢复这次运行，带着这个决定继续。
 """
 
 from __future__ import annotations
@@ -95,7 +103,14 @@ class RunAccounting(RunHooks[RunContext]):
     recorded even if the run later crashes, and enforces the spending limits.
 
     Limits are checked *before* each model call, never after: an answer that has been paid for
-    is never thrown away, and spending can exceed a limit by at most one call."""
+    is never thrown away, and spending can exceed a limit by at most one call.
+
+    每次模型调用和工具调用之后，都写下用量和工具调用次数，这样即使运行之后崩溃，成本也有记录，并执行
+    花费上限。
+
+    上限在每次模型调用*之前*检查，从不在之后：已经付了钱的回答，绝不会被扔掉，而花费最多只会超出上限
+    一次调用。
+    """
 
     def __init__(self, app: App, model_name: str) -> None:
         self.app = app
@@ -110,6 +125,7 @@ class RunAccounting(RunHooks[RunContext]):
     ) -> None:
         ctx = context.context
         ctx.require_authorized()
+        # 会抛出 BudgetExceeded
         self.app.budget.check_run(ctx.run_id, ctx.cost_cap_usd)  # raises BudgetExceeded
 
     async def on_llm_end(
@@ -151,7 +167,10 @@ class RunAccounting(RunHooks[RunContext]):
 
 
 def _call_info(item: Any) -> tuple[str, str, str]:
-    """(tool name, call id, raw JSON arguments) of an SDK approval item."""
+    """(tool name, call id, raw JSON arguments) of an SDK approval item.
+
+    一个 SDK 审批条目的（工具名，调用 id，原始 JSON 参数）。
+    """
     raw = item.raw_item
     get = raw.get if isinstance(raw, dict) else lambda k, d=None: getattr(raw, k, d)
     name = getattr(item, "tool_name", None) or get("name", "") or ""
@@ -168,6 +187,7 @@ class Harness:
         self.guard = ToolGuard(app)
 
     # ---- classification ----------------------------------------------------------------
+    # ---- 分类 ----
     @staticmethod
     def profile_for(batch: Batch) -> str:
         if not batch.trusted:
@@ -194,7 +214,15 @@ class Harness:
         a new one: yesterday's brief is not context for today's, and a schedule that fires every
         morning must not pile a year of mornings into one conversation. What a wake-up needs from
         before comes from memory (and from what the owner was last told), never from the leftovers
-        of a conversation nobody is part of."""
+        of a conversation nobody is part of.
+
+        这次唤醒是不是开始一段它自己的对话。
+
+        延续更早工作的事件，会恢复它们所属的会话：主人写的消息、对审批请求的回答、agent 为“这里”设的
+        定时器。其余的都开始一个新的：昨天的简报不是今天的上下文，每天早上触发的计划，不能把一年的早
+        晨堆进一个对话里。一次唤醒需要的、来自从前的东西，来自记忆（以及主人最后被告知的内容），绝不
+        来自一个没有任何人参与的对话的残留。
+        """
         if any(e.kind in (Kind.MESSAGE, Kind.APPROVAL_RESPONSE) for e in batch.events):
             return False
         return batch.session_key.startswith(cls.OWN_SESSION_PREFIXES)
@@ -217,7 +245,10 @@ class Harness:
 
     @staticmethod
     def owner_request_for(batch: Batch) -> str:
-        """The newest thing the owner (or a timer they or the agent set) asked for, as trusted text."""
+        """The newest thing the owner (or a timer they or the agent set) asked for, as trusted text.
+
+        主人（或者他或 agent 设的一个定时器）最新要求的事，作为可信文字。
+        """
         for event in reversed(batch.events):
             if event.trust is not Trust.OWNER:
                 continue
@@ -237,7 +268,10 @@ class Harness:
 
     @staticmethod
     def owner_urls_for(batch: Batch) -> list[str]:
-        """Web addresses the owner wrote in this batch (messages, or a timer's prompt)."""
+        """Web addresses the owner wrote in this batch (messages, or a timer's prompt).
+
+        主人在这一批里写的网址（消息，或者一个定时器的提示词）。
+        """
         texts = [
             (
                 str(e.payload.get("owner_request") or "")
@@ -250,6 +284,7 @@ class Harness:
         return find_urls("\n".join(t for t in texts if t))
 
     # ---- entry point -------------------------------------------------------------------
+    # ---- 入口 ----
     async def run(self, batch: Batch) -> RunOutcome:
         manager = self.app.collaboration
         if manager is None:
@@ -276,17 +311,23 @@ class Harness:
     async def _run_batch(self, batch: Batch) -> RunOutcome:
         """Handle one batch of events. Returns an outcome for every ordinary ending (including a
         run that hit its step limit or is waiting for approval); raises for failures that the
-        inbox should schedule a retry for."""
+        inbox should schedule a retry for.
+
+        处理一批事件。每一种正常的结局（包括达到步数上限的运行，或在等审批的运行）都返回一个结果；对
+        于应该由收件箱安排重试的失败，则抛出异常。
+        """
         app = self.app
         if app.identities is not None:
             # Ownership changes may happen between daemon ticks; don't use a cached former
             # owner as the default authority of system/legacy background events.
+            # 所有权可能在守护进程两次滴答之间改变；不要把缓存里的前一个所有者，当作系统或旧版后台事
+            # 件的默认授权者。
             app.space_owner_id = app.identities.space(app.space_id).owner_id
         active = [event for event in batch.events if self._event_authorized(event)]
         if not active:
             return RunOutcome("-", "silent", error="authorization changed")
         batch = Batch(batch.session_key, batch.owner, active, batch.lease_expires_at)
-        app.budget.check_day()  # deferred events stay exactly as they were
+        app.budget.check_day()  # deferred events stay exactly as they were / 被推迟的事件保持原样
 
         resumes = [e for e in batch.events if e.kind == Kind.APPROVAL_RESPONSE]
         done = app.runs.handled(
@@ -300,6 +341,8 @@ class Harness:
             outcomes.append(await self._resume(event))
         # Shared conversations may contain several people. Never grant the newest person's
         # authority or return address to somebody else's event in the same inbox claim.
+        # 共享的对话里可能有好几个人。绝不要把最新那个人的授权或回复地址，给同一次收件箱领取里别人的
+        # 事件。
         from itertools import groupby
 
         def actor_key(event: Event) -> tuple[Any, ...]:
@@ -326,6 +369,7 @@ class Harness:
         return RunOutcome(last.run_id, last.status, last.final_text, queued, last.error)
 
     # ---- a run triggered by new events ---------------------------------------------------
+    # ---- 由新事件触发的一次运行 ----
     async def _run_events(self, batch: Batch) -> RunOutcome:
         app = self.app
         profile = self.profile_for(batch)
@@ -376,7 +420,10 @@ class Harness:
         return outcome
 
     async def _with_deadline(self, work: Awaitable[RunOutcome]) -> RunOutcome:
-        """One deadline includes plugin preparation and compaction, not only model turns."""
+        """One deadline includes plugin preparation and compaction, not only model turns.
+
+        一个截止时间，同时包括插件的准备和压缩，而不只是模型的回合。
+        """
         seconds = self.app.config.runtime.run_timeout_s
         deadline = asyncio.timeout(seconds)
         try:
@@ -390,12 +437,16 @@ class Harness:
     async def _settle(
         self, ctx: RunContext, work: Awaitable[RunOutcome], *, resuming: bool = False
     ) -> RunOutcome:
-        """Await `work` and make sure the run record ends up truthful whatever happens."""
+        """Await `work` and make sure the run record ends up truthful whatever happens.
+
+        等待 `work`，并保证无论发生什么，运行记录最后都是真实的。
+        """
         app = self.app
         try:
             return await self._with_deadline(work)
         except asyncio.CancelledError:
             if resuming and ctx.profile != "dream":
+                # 仍然可以恢复
                 app.runs.set_status(ctx.run_id, "awaiting_approval")  # still resumable
             else:
                 with app.db.tx():
@@ -432,6 +483,7 @@ class Harness:
         app, cfg = self.app, self.app.config
         # The owner's rules are re-read at the start of every run. If they exist but cannot be
         # read, doing nothing is the only safe choice.
+        # 主人的规则在每次运行开始时重新读取。如果它们存在但读不了，什么都不做是唯一安全的选择。
         try:
             prefs = app.memory.load_preferences()
         except PreferencesUnavailable as exc:
@@ -447,7 +499,10 @@ class Harness:
         )
 
     async def _prepare_plugins(self) -> None:
-        """Bring the MCP tools up to date. A server that is down costs its own tools, not the run."""
+        """Bring the MCP tools up to date. A server that is down costs its own tools, not the run.
+
+        让 MCP 工具保持最新。一个挂掉的服务器，损失的是它自己的工具，不是整次运行。
+        """
         try:
             await self.app.mcp.prepare()
         except Exception:
@@ -458,12 +513,19 @@ class Harness:
         return tool is not None and self.guard.offered(tool, profile)
 
     def _skills_block(self, profile: str) -> str:
-        """The list of installed skills, only for runs that can load one."""
+        """The list of installed skills, only for runs that can load one.
+
+        已安装的技能列表，只给能加载技能的运行。
+        """
         return self.app.skills.catalog() if self._offers("skill", profile) else ""
 
     def _threads_block(self, ctx: RunContext) -> list[str]:
         """The tasks handed to other agents that are still open, for the runs that can act on them:
-        the owner's own conversations and the timers they set."""
+        the owner's own conversations and the timers they set.
+
+        交给别的 agent、仍未完成的任务，给那些能对它们采取行动的运行：主人自己的对话，和他们设的定时
+        器。
+        """
         keeper = self.app.threads
         if keeper is None or ctx.profile not in (FULL, SCHEDULED) or ctx.trust is not Trust.OWNER:
             return []
@@ -475,7 +537,11 @@ class Harness:
 
     def _requested_skills(self, event: Event) -> str:
         """Skills the owner asked for by name (`$name`) in a message: their instructions are put
-        into the same session item, as if the model had loaded them itself."""
+        into the same session item, as if the model had loaded them itself.
+
+        主人在消息里按名字（`$name`）要求的技能：它们的指令会放进同一个会话条目，就像模型自己加载了
+        它们一样。
+        """
         if event.kind != Kind.MESSAGE or event.trust is not Trust.OWNER:
             return ""
         app = self.app
@@ -521,16 +587,22 @@ class Harness:
         instructions = self._instructions(ctx.profile)
         # Build the model before touching any state: with no API key this raises, and a later
         # retry must find the session exactly as it was.
+        # 在碰任何状态之前先构建模型：没有 API 密钥时这里会抛出异常，而之后的重试必须发现会话和原来
+        # 一模一样。
         model = app.model_factory(model_name)
 
         # A new message from the owner means they moved on: requests still waiting for an answer
         # are closed (never executed) so the log has no unanswered tool calls.
+        # 主人发了新消息，说明他已经转向别处：仍在等待回答的请求会被关闭（绝不执行），这样日志里就没
+        # 有未回答的工具调用。
         if any(e.kind == Kind.MESSAGE and e.trust is Trust.OWNER for e in batch.events):
             self._supersede(key, run_id)
 
         # Tool calls left without a result by a crash get an explicit "interrupted" result.
         # This must happen before new items are appended so each result follows its call.
         # Calls that belong to a run waiting for approval are not crashes; leave them alone.
+        # 崩溃后没有结果的工具调用，会得到一个明确的“被中断”结果。这必须发生在追加新条目之前，让每个
+        # 结果都紧跟在它的调用后面。属于一次在等审批的运行的调用，不算崩溃；不要动它们。
         app.sessions.repair_dangling_calls(
             key, run_id=run_id, skip=app.approvals.suspended_call_ids(key)
         )
@@ -538,6 +610,8 @@ class Harness:
         # A wake-up that stands on its own starts a new conversation. Only on the first attempt:
         # a retry after a crash finds some of its events already in the log and must resume that
         # work, not hide it. A conversation waiting for the owner's approval is left alone too.
+        # 一次独立的唤醒，开始一段新对话。只在第一次尝试时这样：崩溃后的重试，会发现它的一些事件已经
+        # 在日志里了，必须接着做那项工作，而不是把它藏起来。一个在等主人批准的对话，也不动。
         fresh = [e for e in batch.events if not app.sessions.has_event(key, e.id)]
         if (
             len(fresh) == len(batch.events)
@@ -549,11 +623,15 @@ class Harness:
         elif len(fresh) == len(batch.events):
             # A conversation that carries on and has grown long is summarised before the new
             # words are added, so that the summary never covers them.
+            # 一个继续进行、且已经变得很长的对话，在加入新的话之前先做总结，这样摘要就不会把新的话也
+            # 包括进去。
             await Compactor(app).compact(key, run_id, authorize=ctx.require_authorized)
             ctx.require_authorized()
 
         # Persist the triggering events first (idempotently), then run on the log alone. A retry
         # after a crash therefore resumes instead of duplicating the owner's message.
+        # 先持久地（幂等地）保存触发它的事件，再只靠日志运行。这样崩溃后的重试会接着做，而不是把主人
+        # 的消息重复一遍。
         context = context_block(
             now=app.clock.now(),
             tz=app.tz,
@@ -579,6 +657,7 @@ class Harness:
         return await self._drive(agent, [], ctx, model_name)
 
     # ---- driving the SDK loop ----------------------------------------------------------------
+    # ---- 驱动 SDK 的循环 ----
     async def _drive(
         self, agent: Agent, run_input: Any, ctx: RunContext, model_name: str
     ) -> RunOutcome:
@@ -629,9 +708,14 @@ class Harness:
         return self._finish(ctx, str(result.final_output or "").strip())
 
     # ---- waiting for the owner ----------------------------------------------------------------
+    # ---- 等待主人 ----
     def _suspend(self, ctx: RunContext, result: RunResult | RunResultStreaming) -> RunOutcome:
         """Save the run and ask the owner. Everything happens in one transaction: either the run
-        is suspended *and* the owner has been queued a request, or neither."""
+        is suspended *and* the owner has been queued a request, or neither.
+
+        保存这次运行并询问主人。一切都在一个事务里发生：要么运行被挂起、并且主人那里排上了一条请求，
+        要么两者都没有。
+        """
         app = self.app
         ctx.require_authorized()
         state = result.to_state().to_string(context_serializer=lambda c: {"run_id": c.run_id})
@@ -668,11 +752,13 @@ class Harness:
         saved = app.approvals.load_run(run_id)
         if saved is None:
             # Already resumed, or the owner moved on and the request was closed. Nothing to do.
+            # 已经恢复了，或者主人已经转向别处、请求已被关闭。没有什么要做的。
             return RunOutcome(run_id or "-", "silent", error="nothing to resume")
         if not saved.accepts(event):
             return RunOutcome(run_id, "silent", error="stale approval response")
         if any(a.status == "pending" for a in app.approvals.for_run(run_id)):
             # A retry may find the next approval round already saved. Pending is never a refusal.
+            # 一次重试可能会发现下一轮审批已经保存了。待定，绝不等于拒绝。
             return RunOutcome(run_id, "awaiting_approval", error="approval still pending")
         run = app.runs.get(run_id)
         model_name = (run.model if run else None) or app.config.model.main
@@ -706,6 +792,8 @@ class Harness:
                 if name not in offered:
                     # Approved, but the tool is gone (its server is down, a plugin was removed).
                     # Say so, instead of letting the SDK report a missing tool.
+                    # 批准了，但工具已经没了（它的服务器挂了，或者插件被移除了）。要说明这一点，而不
+                    # 是让 SDK 报告一个缺失的工具。
                     state.reject(item, rejection_message=UNAVAILABLE_MESSAGE)
                     app.audit.set_outcome(ctx.run_id, call_id, "unavailable")
                     continue
@@ -720,7 +808,10 @@ class Harness:
         return await self._drive(agent, state, ctx, model_name)
 
     def _supersede(self, key: str, run_id: str) -> None:
-        """The owner sent a new message while a request was waiting: close it, never run it."""
+        """The owner sent a new message while a request was waiting: close it, never run it.
+
+        请求在等的时候，主人发了新消息：关闭它，绝不运行它。
+        """
         app = self.app
         with app.db.tx():
             closed = app.approvals.supersede_session(key)
@@ -732,6 +823,7 @@ class Harness:
             for run in {a.run_id for a in closed}:
                 for approval in app.approvals.for_run(run):
                     if approval.call_id in answered:
+                        # 前一轮已经运行过了；不要重复它的结果
                         continue  # an earlier round already ran; do not duplicate its result
                     app.sessions.append(
                         key,
@@ -752,10 +844,15 @@ class Harness:
                     Dreamer(app).finish_run(run, notify_interrupted=True)
 
     # ---- endings -----------------------------------------------------------------------
+    # ---- 结局 ----
     def _finish(self, ctx: RunContext, final_text: str) -> RunOutcome:
         """Queue the answer and close the run, all in one commit. Split in two, a crash between the
         steps would either send the answer again after the retry, or (once the saved state of a run
-        that waited for approval is gone) lose it."""
+        that waited for approval is gone) lose it.
+
+        把回答排进队列，并关闭这次运行，全在一次提交里。如果拆成两步，两步之间崩溃，要么在重试之后把
+        回答再发一遍，要么（等待审批的运行保存的状态没了之后）把回答丢掉。
+        """
         app = self.app
         ctx.require_authorized()
         queued = list(ctx.queued_messages)
@@ -776,6 +873,7 @@ class Harness:
                 if message_id is not None:
                     queued.append(message_id)
             # Background runs deliver nothing unless the agent explicitly called send_message.
+            # 后台运行不会投递任何东西，除非 agent 明确调用了 send_message。
             status = "completed" if queued else "silent"
             app.runs.finish(ctx.run_id, status, final_text=final_text or None)
         return RunOutcome(ctx.run_id, status, final_text, queued)
@@ -783,7 +881,11 @@ class Harness:
     def _stop(self, ctx: RunContext, *, text: str, key: str, error: str) -> RunOutcome:
         """End a run that was stopped on purpose: tell the owner, record why. The nightly memory
         pass is the exception: it is not the owner's task, `Dreamer` counts its failures and says
-        so once if they keep coming."""
+        so once if they keep coming.
+
+        结束一次有意停掉的运行：告诉主人，并记录原因。每晚的记忆整理是个例外：它不是主人的任务，
+        `Dreamer` 会统计它的失败，如果一直失败，就说一次。
+        """
         app = self.app
         with app.db.tx():
             app.approvals.drop_run(ctx.run_id)
@@ -838,7 +940,13 @@ class Harness:
 
         A conversation with the owner already has its own history, and they would not expect it to
         be recited. A background run that starts from nothing could otherwise report the same news
-        every time it wakes up."""
+        every time it wakes up.
+
+        主人最后被告知了什么，给一个背后没有对话的后台运行用。
+
+        和主人的对话，本来就有它自己的历史，他不会指望它被复述一遍。一个从零开始的后台运行，否则可能
+        在每次醒来时，都把同样的新闻报一遍。
+        """
         cfg = self.app.config.memory
         if any(e.kind == Kind.MESSAGE for e in batch.events):
             return []

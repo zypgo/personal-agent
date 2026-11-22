@@ -1,4 +1,7 @@
-"""A provider-independent API definition for an agent's own worker connection."""
+"""A provider-independent API definition for an agent's own worker connection.
+
+一份和服务商无关的 API 定义，供 agent 自己的 worker 连接使用。
+"""
 
 from __future__ import annotations
 

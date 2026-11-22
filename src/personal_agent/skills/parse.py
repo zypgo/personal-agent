@@ -7,6 +7,15 @@ description, a name that could break the prompt) skip it; cosmetic ones are reco
 and the skill still loads. The warnings are shown by `pa skills list` and `pa doctor`.
 
 Format: https://agentskills.io/specification (read from there; nothing is copied).
+
+读取一个 `SKILL.md`：YAML 前置信息加一段 Markdown 正文，按 Agent Skills 格式的定义。
+
+读取器是有意宽松的。为别的工具写的技能，前置信息常常有点小偏差（一个没加引号的冒号、一个和文件夹不同
+的名字），拒绝它们会让整个生态没法用。所以：会让一个技能没法用的问题（没有可读的前置信息、没有描述、
+一个可能破坏提示词的名字），就跳过它；表面上的问题只记成警告，技能仍然加载。警告由 `pa skills list`
+和 `pa doctor` 显示。
+
+格式：https://agentskills.io/specification（从那里读取；没有复制任何东西）。
 """
 
 from __future__ import annotations
@@ -37,7 +46,10 @@ _QUOTED = re.compile(r"""^(".*"|'.*'|[|>][+-]?\d*)$""")
 
 
 class SkillFormatError(Exception):
-    """This SKILL.md cannot be used; the message says why."""
+    """This SKILL.md cannot be used; the message says why.
+
+    这个 SKILL.md 用不了；消息里说明原因。
+    """
 
 
 @dataclass(frozen=True)
@@ -54,7 +66,10 @@ class Parsed:
 
 
 def split_front_matter(text: str) -> tuple[str, str]:
-    """(front matter, body). Raises SkillFormatError when the file has no front matter."""
+    """(front matter, body). Raises SkillFormatError when the file has no front matter.
+
+    （前置信息，正文）。文件没有前置信息时抛出 SkillFormatError。
+    """
     lines = text.lstrip("\ufeff").splitlines()
     index = 0
     while index < len(lines) and not lines[index].strip():
@@ -70,7 +85,12 @@ def split_front_matter(text: str) -> tuple[str, str]:
 def _quote_plain_values(front: str) -> str:
     """Wrap plain `key: value` entries whose value holds a colon in quotes.
 
-    `description: Use this when: the user asks` is not valid YAML but other tools accept it."""
+    `description: Use this when: the user asks` is not valid YAML but other tools accept it.
+
+    把值里带冒号的普通 `key: value` 条目，用引号包起来。
+
+    `description: Use this when: the user asks` 不是有效的 YAML，但别的工具能接受它。
+    """
     out: list[str] = []
     for line in front.splitlines():
         match = _PLAIN_ENTRY.match(line)
@@ -108,7 +128,10 @@ def _one_line(exc: Exception) -> str:
 
 def _text(value: Any) -> str | None:
     """A front matter value as one line of text; a list reads as its items, a table as nothing
-    (it has no text to give)."""
+    (it has no text to give).
+
+    一个前置信息的值，转成一行文本；列表按它的各项来读，表则当作什么都没有（它没有文本可给）。
+    """
     if value is None or isinstance(value, dict):
         return None
     if isinstance(value, list):
@@ -117,7 +140,10 @@ def _text(value: Any) -> str | None:
 
 
 def parse_skill(text: str, *, folder_name: str | None = None) -> Parsed:
-    """Parse the content of a SKILL.md. `folder_name` enables the "name matches folder" check."""
+    """Parse the content of a SKILL.md. `folder_name` enables the "name matches folder" check.
+
+    解析一个 SKILL.md 的内容。给了 `folder_name` 就启用“名字和文件夹一致”的检查。
+    """
     normalized = text.replace("\r\n", "\n")
     text = strip_invisible(normalized)
     front, body = split_front_matter(text)

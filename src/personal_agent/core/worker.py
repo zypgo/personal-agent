@@ -3,6 +3,11 @@
 The settle step is where failures are attributed: a problem with the environment (no network,
 rate limit, bad key) puts the events back without using up an attempt, while a problem that
 belongs to the events or the code counts toward the poison-pill limit.
+
+Worker：从收件箱领一批事件，运行 harness，把这一批处理完。
+
+处理的这一步，是把失败归因的地方：环境的问题（没网、被限流、密钥不对），会把事件放回去，而不消耗一次
+尝试；属于事件或代码本身的问题，则计入毒丸上限。
 """
 
 from __future__ import annotations
@@ -32,7 +37,10 @@ MIN_HEARTBEAT_S = 1.0
 
 
 def dropped_text(event: Event, count: int) -> str:
-    """What the owner is told when events from a source (a webhook, a timer) were given up on."""
+    """What the owner is told when events from a source (a webhook, a timer) were given up on.
+
+    当来自某个来源（webhook、定时器）的事件被放弃时，告诉主人什么。
+    """
     if count == 1:
         return f"来自「{event.source}」的一条事件（{event.kind}）反复出错，已经放弃处理。"
     return f"今天来自「{event.source}」的 {count} 条事件反复出错，已经放弃处理。"
@@ -60,12 +68,17 @@ class Worker:
 
         `on_failure="drop"` is for an interactive caller that shows the error itself and does not
         want the message retried behind the owner's back.
+
+        处理下一批已就绪的事件。没事可做时返回 None。
+
+        `on_failure="drop"` 给那种自己会显示错误、不希望消息在主人背后被重试的交互式调用方用。
         """
         app = self.app
         batch = app.inbox.claim(self.owner, session_key=session_key)
         self._settle_dead()
         if batch is None:
             return None
+        # 从领取到这里之间，没有任何 await
         with app.inbox.holding(batch):  # nothing awaits between the claim and here
             return await self._process(batch, on_failure)
 
@@ -78,6 +91,7 @@ class Worker:
         except asyncio.CancelledError:
             this = asyncio.current_task()
             if batch.lost and not (this and this.cancelling()):
+                # 是有意停的：这些事件现在是别人的了
                 return WorkResult(batch)  # stopped on purpose: the events are somebody else's now
             app.inbox.release(batch)
             raise
@@ -112,7 +126,10 @@ class Worker:
 
     @staticmethod
     def _asked_on(batch: Batch) -> str | None:
-        """The channel the owner wrote on, if this batch is an answer to something they said."""
+        """The channel the owner wrote on, if this batch is an answer to something they said.
+
+        主人在哪个渠道上写的，如果这一批事件是对他说的某句话的回答。
+        """
         for event in reversed(batch.events):
             if event.kind == Kind.MESSAGE and event.trust is Trust.OWNER:
                 return event.source
@@ -123,6 +140,11 @@ class Worker:
 
         If the lease is lost anyway (the events were dropped or taken over), stop the run: they
         are somebody else's now, and a second run of the same message would repeat its effects.
+
+        运行还活着的时候，延长租约，这样一次慢的运行不会被误认为崩溃。
+
+        如果租约还是丢了（事件被丢弃或被别人接管），就停掉这次运行：它们现在是别人的了，同一条消息再
+        运行一次，会重复它的效果。
         """
         interval = max(self.app.inbox.lease_s / 3, MIN_HEARTBEAT_S)
         while True:
@@ -134,9 +156,12 @@ class Worker:
                 return
 
     # ---- telling the owner -----------------------------------------------------------
+    # ---- 告诉主人 ----
     def _settle_dead(self) -> None:
         # Removing a pending notice and enqueuing its message (or dropping a suspended run)
         # commit together. A crash leaves this durable work available to the next process.
+        # 移除一条待发的通知，并把它的消息排进队列（或者丢掉一次被挂起的运行），这些一起提交。崩溃会
+        # 把这项持久的工作留给下一个进程。
         with self.app.db.tx():
             self._tell_owner_about_dead(self.app.inbox.take_dead())
 
@@ -165,6 +190,11 @@ class Worker:
 
         Always for an owner's message (someone is waiting). For background work only when the
         failure carries a `notice_key` (a paused budget), once per key and local day.
+
+        有东西失败时，说一次；否则主人只能自己猜。
+
+        主人的消息，总是要说（有人在等）。后台工作，只有在失败带着 `notice_key`（比如预算暂停）时才
+        说，每个 key 每个本地日历日一次。
         """
         origin = self.harness.origin_for(batch)
         hint = failure.user_hint or "出了点问题。"
@@ -206,10 +236,12 @@ class Worker:
                     interactive=True,
                 )
             elif is_dream(event):
+                # 整理记忆这件事，不值得为它发一条消息，除非它一直这样
                 Dreamer(app).gave_up()  # tidying memory is not worth a message until it goes on
             else:
                 count = self._dropped_today(event.source, day)
                 if count & (count - 1):
+                    # 在第 1、2、4、8…… 次时告诉：一个坏掉的来源，不该变成一连串的消息
                     continue  # told at 1, 2, 4, 8 ...: a source gone bad is not a stream of messages
                 self._notice(
                     channel=app.notify_channel(),
@@ -221,7 +253,11 @@ class Worker:
 
     def _dropped_today(self, source: str, day: int) -> int:
         """How many events from `source` were given up on today, this one included. One row per
-        source, started afresh each day, so what is kept does not grow."""
+        source, started afresh each day, so what is kept does not grow.
+
+        今天有多少个来自 `source` 的事件被放弃了，包括这一个。每个来源一行，每天重新开始，所以留下的
+        东西不会越积越多。
+        """
         db = self.app.db
         key = f"dropped:{source}"
         saved_day, _, saved = (db.kv_get(key) or "").partition(" ")
@@ -231,7 +267,11 @@ class Worker:
 
     def _abandon_resume(self, event: Event) -> None:
         """A suspended run that cannot be resumed after repeated attempts: give up on it, tell
-        the owner, and leave the session consistent (its pending calls get an explicit result)."""
+        the owner, and leave the session consistent (its pending calls get an explicit result).
+
+        一个被挂起的运行，反复尝试之后仍然无法恢复：放弃它，告诉主人，并让会话保持一致（它待处理的调
+        用得到一个明确的结果）。
+        """
         app = self.app
         run_id = str(event.payload.get("run_id") or "")
         saved = app.approvals.load_run(run_id)

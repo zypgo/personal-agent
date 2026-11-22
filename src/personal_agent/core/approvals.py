@@ -8,6 +8,15 @@ restores the run and continues with the owner's decision in hand.
 Nothing here executes a tool: it only records decisions. A decision that arrives after the owner
 moved on (a newer message superseded the request) or after it expired is reported as such and
 changes nothing.
+
+审批：等待主人的工具调用，以及和它们一起等待的、被挂起的运行。
+
+一次运行遇到需要审批的调用时，不会卡住一个进程。它的状态写进数据库，询问主人，然后进程继续往下走（或
+者退出）。主人什么时候回答都行，哪怕过了几天、重启之后，一个 `approval_response` 事件会唤醒 agent，
+它恢复这次运行，带着主人的决定继续往下做。
+
+这里没有任何东西会执行工具：它只记录决定。一个在主人已经转向别处之后才到的决定（更新的消息取代了这个
+请求），或者在请求过期之后才到的决定，会被如实报告，并且什么都不改变。
 """
 
 from __future__ import annotations
@@ -100,10 +109,14 @@ class SavedRun:
     generation: int
 
     def accepts(self, event: Event) -> bool:
-        """An old response may neither resume nor abandon a newer suspension."""
+        """An old response may neither resume nor abandon a newer suspension.
+
+        旧的响应既不能恢复、也不能放弃一次更新的挂起。
+        """
         generation = event.payload.get("generation")
         if generation is None and event.external_id:
             # Events written by older versions encoded the generation in this id only.
+            # 旧版本写入的事件，只在这个 id 里编码了代数。
             suffix = event.external_id.rsplit(":", 1)[-1]
             generation = int(suffix) if suffix.isdigit() else None
         return generation is None or generation == self.generation
@@ -136,8 +149,12 @@ class Approvals:
         self.timeout_s = timeout_hours * 3600
 
     # ---- creating ---------------------------------------------------------------------
+    # ---- 创建 ----
     def create(self, run_id: str, session_key: str, calls: Sequence[PendingCall]) -> list[Approval]:
-        """Open one approval per call. Safe to repeat for the same run and call."""
+        """Open one approval per call. Safe to repeat for the same run and call.
+
+        每次调用开一个审批。对同一次运行、同一次调用重复执行是安全的。
+        """
         now = self.clock.now()
         created: list[Approval] = []
         with self.db.tx():
@@ -164,6 +181,7 @@ class Approvals:
         return created
 
     # ---- reading ----------------------------------------------------------------------
+    # ---- 读取 ----
     def get(self, approval_id: int) -> Approval | None:
         row = self.db.one("SELECT * FROM approvals WHERE id = ?", (approval_id,))
         return _approval(row) if row else None
@@ -197,7 +215,10 @@ class Approvals:
 
     def suspended_call_ids(self, session_key: str) -> set[str]:
         """Tool calls of this session that belong to a suspended run and will be answered when
-        that run resumes. Crash repair must leave them alone."""
+        that run resumes. Crash repair must leave them alone.
+
+        这个会话里属于某次被挂起的运行的工具调用，会在那次运行恢复时得到回答。崩溃修复必须放过它们。
+        """
         rows = self.db.query(
             """SELECT a.call_id FROM approvals a JOIN run_states s ON s.run_id = a.run_id
                WHERE a.session_key = ?""",
@@ -206,6 +227,7 @@ class Approvals:
         return {r["call_id"] for r in rows}
 
     # ---- deciding ---------------------------------------------------------------------
+    # ---- 决定 ----
     def decide(
         self, approval_id: int, approve: bool, *, by: str, note: str | None = None
     ) -> DecideResult:
@@ -244,7 +266,10 @@ class Approvals:
             return DecideResult(self.get(current.id), True, queued, f"{verb} #{approval_id}.")
 
     def expire_due(self) -> list[Approval]:
-        """Close approvals nobody answered in time and wake the runs waiting on them."""
+        """Close approvals nobody answered in time and wake the runs waiting on them.
+
+        关闭没人及时回答的审批，并唤醒等着它们的运行。
+        """
         now = self.clock.now()
         expired: list[Approval] = []
         with self.db.tx():
@@ -261,7 +286,10 @@ class Approvals:
         return [self.get(a.id) or a for a in expired]
 
     def supersede_session(self, session_key: str) -> list[Approval]:
-        """The owner sent a new message: requests still waiting are closed, never executed."""
+        """The owner sent a new message: requests still waiting are closed, never executed.
+
+        主人发了新消息：仍在等待的请求被关闭，绝不会被执行。
+        """
         now = self.clock.now()
         with self.db.tx():
             rows = self.db.query(
@@ -282,7 +310,10 @@ class Approvals:
         )
 
     def _queue_resume_if_done(self, run_id: str, session_key: str) -> bool:
-        """Once every approval of a run is answered, queue the event that resumes it."""
+        """Once every approval of a run is answered, queue the event that resumes it.
+
+        一次运行的所有审批都有了回答之后，把恢复它的事件排进队列。
+        """
         waiting = self.db.scalar(
             "SELECT COUNT(*) FROM approvals WHERE run_id = ? AND status = 'pending'",
             (run_id,),
@@ -293,6 +324,8 @@ class Approvals:
             return False
         # A run can be suspended again after it resumes (the next call may also need approval),
         # so the idempotency key must differ per round: each round adds approvals.
+        # 一次运行恢复之后还可能再次被挂起（下一次调用也可能需要审批），所以幂等键必须每一轮都不一样：
+        # 每一轮都会新增审批。
         round_no = saved.generation
         self.inbox.add(
             NewEvent(
@@ -307,6 +340,7 @@ class Approvals:
         return True
 
     # ---- suspended runs ---------------------------------------------------------------
+    # ---- 被挂起的运行 ----
     def save_run(self, run_id: str, session_key: str, state: str, meta: dict[str, Any]) -> None:
         with self.db.tx():
             generation = max(
@@ -343,7 +377,12 @@ class Approvals:
 def plain(summary: str) -> str:
     """A summary as it may be stored and shown: on one line, with nothing in it that hides or
     reorders text or acts on a terminal. It was made so already (`guard.summarize`); doing it
-    again here costs nothing and means that no way of creating a request can do otherwise."""
+    again here costs nothing and means that no way of creating a request can do otherwise.
+
+    一份摘要，处理成可以存储和显示的样子：只占一行，里面没有任何会隐藏或重排文字、或者对终端起作用的
+    东西。它本来就已经是这样做出来的（`guard.summarize`）；在这里再做一遍不花什么，却保证了无论用什
+    么办法创建请求，都不会例外。
+    """
     return one_line(strip_invisible(summary, formatting=True))
 
 
@@ -353,13 +392,23 @@ def listing(approvals: Sequence[Approval]) -> str:
     A code block shows text as it is, in every place a message can end up (a terminal, a phone's
     chat, the web page): nothing in a summary can turn into a link or a heading, or look like a line
     of the message around it. Each line begins with `#id tool:`, so no line of it can be the one
-    that ends the block."""
+    that ends the block.
+
+    把这些请求放在一个代码块里，每个请求一行，完整地写出来。
+
+    代码块在消息可能到达的每个地方（终端、手机上的聊天、网页）都按原样显示文字：摘要里的任何东西，都
+    变不成链接或标题，也不会看起来像周围那条消息里的一行。每一行都以 `#id tool:` 开头，所以其中没有
+    哪一行能充当结束代码块的那一行。
+    """
     lines = [f"#{a.id} {a.tool}: {plain(a.summary)}" for a in approvals]
     return "```\n" + "\n".join(lines) + "\n```"
 
 
 def request_text(approvals: Sequence[Approval]) -> str:
-    """The message that asks the owner: what is to be approved, whole, then how to answer."""
+    """The message that asks the owner: what is to be approved, whole, then how to answer.
+
+    向主人提问的那条消息：要批准的是什么（完整地写），然后是怎么回答。
+    """
     ids = " ".join(str(a.id) for a in approvals)
     first = approvals[0].id
     lines = ["I need your approval before I continue:", "", listing(approvals), ""]
@@ -370,6 +419,8 @@ def request_text(approvals: Sequence[Approval]) -> str:
     if len(approvals) > 1:
         # `all` means what is waiting in the conversation it is typed in; these may be from
         # another one (a timer's run, a webhook's), so the numbers are named.
+        # `all` 指的是在它被输入的那个对话里正在等的；这些可能来自另一个对话（定时任务的运行、
+        # webhook 的运行），所以要点出编号。
         everything = "all" if all(a.session_key == DEFAULT_SESSION for a in approvals) else ids
         lines.append(f"Or answer them together: `/approve {everything}` / `/deny {everything}`.")
     return "\n".join(lines)
@@ -380,7 +431,11 @@ _APPROVAL_ID = re.compile(r"#?(\d+)$")
 
 def split_targets(words: Sequence[str]) -> tuple[list[str], str | None]:
     """ "3 4 not now" -> (["3", "4"], "not now"): leading numbers (or "all") pick the requests,
-    whatever follows is the note for the agent."""
+    whatever follows is the note for the agent.
+
+    "3 4 not now" -> (["3", "4"], "not now")：开头的数字（或 "all"）选出请求，后面跟的是给 agent 的
+    备注。
+    """
     targets: list[str] = []
     for index, word in enumerate(words):
         if word.lower() == "all" or _APPROVAL_ID.match(word):
@@ -394,7 +449,10 @@ NOTHING_WAITING = "Nothing is waiting for your answer."
 
 
 def elsewhere(pending: Sequence[Approval], *, skip: Sequence[int] = ()) -> str:
-    """The waiting requests that are not part of an answer, as the owner can name them."""
+    """The waiting requests that are not part of an answer, as the owner can name them.
+
+    不属于这次回答的、等待中的请求，按主人能点名的方式给出。
+    """
     return ", ".join(
         f"#{a.id} ({clipped(plain(a.session_key), 40)})" for a in pending if a.id not in skip
     )
@@ -411,7 +469,16 @@ def choose_approvals(
 
     `all` is what is waiting in the conversation it is said in (`session_key`), not whatever else
     the agent has asked about meanwhile: a request raised by a timer's run or by a webhook is
-    answered by naming it. Said where there is no conversation (the command line) it is all."""
+    answered by naming it. Said where there is no conversation (the command line) it is all.
+
+    主人的 `/approve` 或 `/deny` 指的是哪些请求。
+
+    返回 (ids, None)，或者 (None, 一句说明为什么不清楚的话)。即使那个请求已经不在等了（在旧消息上按
+    了按钮），数字也会照样传下去：`decide` 会说明它后来怎么样了，这比“没有任何东西在等”更有用。
+
+    `all` 指的是在它被说出的那个对话（`session_key`）里正在等的，而不是 agent 在这期间问的别的东西：
+    由定时任务的运行或 webhook 发起的请求，要靠点名来回答。在没有对话的地方（命令行）说，就是全部。
+    """
     if "all" in targets:
         here = [a for a in pending if session_key in (None, a.session_key)]
         if here:

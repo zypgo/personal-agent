@@ -4,6 +4,11 @@ The log is the source of truth and is never rewritten: removing, clearing or com
 history only appends a marker. What the model sees is a *projection* of the log, so a better
 compaction strategy can always be applied to the original transcript later, and dreaming and
 audits can read what really happened.
+
+只追加的会话日志，以及把它接入 Agents SDK 的适配器。
+
+日志是事实的来源，从不改写：删除、清空或压缩历史，只会追加一个标记。模型看到的是日志的一种*投影*，所
+以以后总能把更好的压缩策略用在原始的对话记录上，做梦和审计也能读到真正发生过的事。
 """
 
 from __future__ import annotations
@@ -37,7 +42,10 @@ INTERRUPTED_RESULT = (
 
 
 def _plain(item: Any) -> dict[str, Any]:
-    """Make an SDK input item JSON-safe (they are dicts; pydantic objects are dumped)."""
+    """Make an SDK input item JSON-safe (they are dicts; pydantic objects are dumped).
+
+    把 SDK 的输入项变成 JSON 安全的（它们是 dict；pydantic 对象会被导出）。
+    """
     if isinstance(item, dict):
         return item
     dump = getattr(item, "model_dump", None)
@@ -60,6 +68,7 @@ class SessionStore:
         self.clock = clock or SystemClock()
 
     # ---- writing ----------------------------------------------------------------------
+    # ---- 写入 ----
     def append(
         self,
         key: str,
@@ -68,7 +77,10 @@ class SessionStore:
         run_id: str | None = None,
         event_id: int | None = None,
     ) -> list[int]:
-        """Append items; returns their row ids. With `event_id`, a repeat is ignored."""
+        """Append items; returns their row ids. With `event_id`, a repeat is ignored.
+
+        追加条目；返回它们的行 id。给了 `event_id` 的话，重复追加会被忽略。
+        """
         now = self.clock.now()
         ids: list[int] = []
         with self.db.tx():
@@ -93,7 +105,10 @@ class SessionStore:
         )
 
     def pop(self, key: str) -> dict[str, Any] | None:
-        """Hide the newest visible item (a tombstone is appended; nothing is deleted)."""
+        """Hide the newest visible item (a tombstone is appended; nothing is deleted).
+
+        隐藏最新的一条可见条目（追加一个墓碑标记；什么都不删除）。
+        """
         rows = self._visible_rows(key)
         if not rows:
             return None
@@ -114,7 +129,10 @@ class SessionStore:
             )
 
     def add_compaction(self, key: str, summary: str, covers_up_to_id: int) -> None:
-        """Record that everything up to `covers_up_to_id` is represented by `summary`."""
+        """Record that everything up to `covers_up_to_id` is represented by `summary`.
+
+        记下：直到 `covers_up_to_id` 的一切，都由 `summary` 来代表。
+        """
         with self.db.tx():
             self.db.execute(
                 "INSERT INTO session_events(session_key, kind, item, created_at) VALUES (?, 'compaction', ?, ?)",
@@ -126,8 +144,12 @@ class SessionStore:
             )
 
     # ---- reading ----------------------------------------------------------------------
+    # ---- 读取 ----
     def _bounds(self, key: str) -> tuple[int, str | None]:
-        """(ids at or below this are hidden, summary of the hidden part if compacted)."""
+        """(ids at or below this are hidden, summary of the hidden part if compacted).
+
+        （小于或等于这个值的 id 都被隐藏了，如果压缩过，还有被隐藏部分的摘要。）
+        """
         clear_id = int(
             self.db.scalar(
                 "SELECT MAX(id) FROM session_events WHERE session_key = ? AND kind = 'clear'",
@@ -161,6 +183,11 @@ class SessionStore:
         With `limit`, only the newest items are returned, but never starting in the middle
         of a tool exchange: the slice is moved forward to the next user message. If the
         newest exchange alone exceeds the limit, keep it whole from its preceding user message.
+
+        模型可见的历史：[压缩摘要] + 可见的条目。
+
+        给了 `limit` 时，只返回最新的那些条目，但绝不从一次工具交互的中间开头：切片会向前移到下一条
+        用户消息。如果仅最新的一次交互就超过了限制，就从它前面的那条用户消息开始，整个保留下来。
         """
         _, summary = self._bounds(key)
         items = [loads(r["item"], {}) for r in self._visible_rows(key)]
@@ -185,15 +212,24 @@ class SessionStore:
         return items
 
     def visible(self, key: str) -> list[tuple[int, dict[str, Any]]]:
-        """(row id, item) of every item after the summary, oldest first: what a compaction can cut."""
+        """(row id, item) of every item after the summary, oldest first: what a compaction can cut.
+
+        摘要之后每一条条目的（行 id，条目），最旧的在前：也就是压缩可以切掉的部分。
+        """
         return [(r["id"], loads(r["item"], {})) for r in self._visible_rows(key)]
 
     def summary(self, key: str) -> str | None:
-        """The summary that stands in for the oldest part of the conversation, if there is one."""
+        """The summary that stands in for the oldest part of the conversation, if there is one.
+
+        代替对话最旧那部分的摘要，如果有的话。
+        """
         return self._bounds(key)[1]
 
     def is_blank(self, key: str) -> bool:
-        """Nothing for the model to see yet: no visible item and no summary of earlier ones."""
+        """Nothing for the model to see yet: no visible item and no summary of earlier ones.
+
+        模型还没有什么可看的：没有可见的条目，也没有更早条目的摘要。
+        """
         return not self._visible_rows(key) and self._bounds(key)[1] is None
 
     def last_id(self, key: str) -> int:
@@ -204,7 +240,10 @@ class SessionStore:
         )
 
     def transcript(self, key: str, *, after_id: int = 0, limit: int = 1000) -> list[dict[str, Any]]:
-        """Raw log rows (including hidden ones) for dreaming, search and audits."""
+        """Raw log rows (including hidden ones) for dreaming, search and audits.
+
+        给做梦、搜索和审计用的原始日志行（包括被隐藏的）。
+        """
         rows = self.db.query(
             """SELECT id, kind, item, event_id, run_id, created_at FROM session_events
                WHERE session_key = ? AND id > ? ORDER BY id LIMIT ?""",
@@ -230,6 +269,7 @@ class SessionStore:
         return [SessionInfo(r["session_key"], r["n"], r["last"]) for r in rows]
 
     # ---- crash recovery ---------------------------------------------------------------
+    # ---- 崩溃恢复 ----
     def repair_dangling_calls(
         self, key: str, *, run_id: str | None = None, skip: Collection[str] = ()
     ) -> int:
@@ -239,6 +279,11 @@ class SessionStore:
         that an action may already have happened. Calls in `skip` (those of a run waiting for the
         owner's approval) are left alone: their real result is coming. Returns the number of
         calls repaired.
+
+        给每一个没有记录结果的工具调用，一个明确的“被中断”结果。
+
+        SDK 会悄悄把这样的调用从模型的输入里丢掉，于是模型永远不会知道一个操作可能已经发生了。`skip`
+        里的调用（等待主人批准的那次运行的调用）不动：它们的真实结果正在路上。返回修复了多少个调用。
         """
         items = self.items(key)
         answered = {i.get("call_id") for i in items if i.get("type") == "function_call_output"}
@@ -266,7 +311,10 @@ class SessionStore:
 
 
 class SdkSession:
-    """Implements the Agents SDK `Session` protocol on top of `SessionStore`."""
+    """Implements the Agents SDK `Session` protocol on top of `SessionStore`.
+
+    在 `SessionStore` 之上实现 Agents SDK 的 `Session` 协议。
+    """
 
     session_settings: SessionSettings | None = None
 

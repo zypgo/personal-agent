@@ -2,6 +2,11 @@
 
 Nothing here writes a file. A secret is made and shown for you to put in `.env` yourself, so it
 never lands somewhere you did not look.
+
+`pa webhooks`：什么可以调用 agent，是否已经设置好，以及试一条路由的办法。
+
+这里没有任何东西会写文件。密钥只是生成并显示出来，由你自己放进 `.env`，这样它就不会落在你没看到的地
+方。
 """
 
 from __future__ import annotations
@@ -165,7 +170,7 @@ def send(
         usable = WebhookService(agent).routes[name]
         if not usable.usable:
             fail("This route cannot be used:", usable.problem)
-        secret_value = os.environ[route.secret_env]  # usable, so it is set
+        secret_value = os.environ[route.secret_env]  # usable, so it is set / 可用，所以是已设置
         payload = _body(body)
         wakes = not (route.scheme == "github" and (event or "ping") == "ping")
         if wakes and not yes:

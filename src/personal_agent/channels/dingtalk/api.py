@@ -3,6 +3,11 @@
 Stream receives messages; replies and proactive notifications use OpenAPI. No sessionWebhook
 bearer URL is stored or followed. An uncertain send never silently retries or changes transport.
 See docs/DINGTALK.md for the official protocol and API references.
+
+渠道用到的几个钉钉 OpenAPI 操作，投递结果都有明确的说法。
+
+消息从 Stream 收；回复和主动通知走 OpenAPI。不保存也不访问 sessionWebhook 这种带 bearer 的 URL。发送
+结果说不准时，绝不悄悄重试，也不换传输方式。官方协议和 API 的参考见 docs/DINGTALK.md。
 """
 
 from __future__ import annotations
@@ -36,7 +41,10 @@ _AUTH_CODES = frozenset(
 
 
 class DingTalkApiError(ChannelError):
-    """DingTalk explicitly refused an operation, or no message request was sent."""
+    """DingTalk explicitly refused an operation, or no message request was sent.
+
+    钉钉明确拒绝了某个操作，或者根本没有发出消息请求。
+    """
 
     def __init__(
         self,
@@ -56,13 +64,18 @@ class DingTalkApiError(ChannelError):
 
 
 class DeliveryUncertain(Exception):
-    """A send may have reached DingTalk. The dispatcher must not blindly send it again."""
+    """A send may have reached DingTalk. The dispatcher must not blindly send it again.
+
+    一次发送可能已经到了钉钉。分发器不能盲目再发一遍。
+    """
 
 
 def _code(body: dict[str, Any]) -> str:
     value = str(body.get("code") or "")
     # Keep only a bounded identifier for classification. Even a code can repeat credentials,
     # so response fields must not be interpolated into logged exception messages.
+    # 只保留一个有限长度的标识用于分类。就连错误码也可能带出凭据，所以响应字段不能拼进日志里的异常消
+    # 息。
     return value if re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", value) else ""
 
 
@@ -75,7 +88,10 @@ def _retry_after(response: httpx.Response) -> float:
 
 
 def stream_url(endpoint: object, ticket: object) -> str:
-    """Use the platform-issued endpoint, with credentials confined to DingTalk TLS hosts."""
+    """Use the platform-issued endpoint, with credentials confined to DingTalk TLS hosts.
+
+    用平台下发的端点，凭据只限在钉钉的 TLS 主机上使用。
+    """
     if not isinstance(endpoint, str) or not isinstance(ticket, str) or not ticket:
         raise DingTalkApiError("DingTalk returned an incomplete Stream connection")
     try:
@@ -155,6 +171,8 @@ class DingTalkApi:
         if sending and (status == 408 or (200 <= status < 400 and status not in (200, 201))):
             # An unexpected success/redirect can follow processing of a POST. Refusing to
             # follow the redirect prevents a credential leak, but doesn't prove non-delivery.
+            # POST 处理之后，可能出现意料之外的成功或重定向。不跟随重定向能防止凭据泄露，但不能证明
+            # “没送达”。
             raise DeliveryUncertain(f"DingTalk returned HTTP {status}; delivery is unknown")
         if status >= 500:
             if sending:
@@ -214,7 +232,10 @@ class DingTalkApi:
     async def send_message(
         self, robot_code: str, staff_id: str, text: str, *, markdown: bool = True
     ) -> str:
-        """Send to one staff ID; a batch-level receipt alone does not mean that user was accepted."""
+        """Send to one staff ID; a batch-level receipt alone does not mean that user was accepted.
+
+        发给一个员工 ID；只有批次级的回执，不代表这个人收下了。
+        """
         params = {"title": "栖序", "text": text} if markdown else {"content": text}
         payload = {
             "robotCode": robot_code,
@@ -223,18 +244,21 @@ class DingTalkApi:
             "msgParam": json.dumps(params, ensure_ascii=False),
         }
         for attempt in range(2):
+            # 在这里失败，不可能已经发出了 IM 消息。
             token = await self.access_token()  # Failing here cannot have sent an IM message.
             try:
                 body = await self._post(SEND_PATH, payload, token=token, sending=True)
             except DingTalkApiError as exc:
                 if attempt == 0 and exc.expired_token:
                     # A concurrent sender may already have refreshed it. Never invalidate its token.
+                    # 并发的发送方可能已经把它刷新过了。绝不要让它的 token 失效。
                     if self._token == token:
                         self._token, self._token_until = "", 0.0
                     continue
                 raise
             for key in ("invalidStaffIdList", "filteredStaffIdList", "flowControlledStaffIdList"):
                 values = body.get(key)
+                # 可选的结果列表可能缺省，也可能是 null。
                 if values is None:  # Optional result lists may be omitted or null.
                     values = []
                 if not isinstance(values, list) or any(

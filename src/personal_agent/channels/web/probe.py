@@ -2,6 +2,11 @@
 
 The public probe signs a fresh random challenge; it reveals neither a credential nor a stable
 home identifier. The signing key is only for this protocol, never a browser authentication key.
+
+在把一个监听中的 HTTP 服务暴露给手机之前，证明它确实属于这个 agent 的家目录。
+
+公开的探测会对一个新的随机挑战签名；它既不泄露凭据，也不泄露稳定的家目录标识。签名用的密钥只用于这个
+协议，绝不是浏览器的认证密钥。
 """
 
 from __future__ import annotations
@@ -23,6 +28,8 @@ PROBE_KEY = "web:connection-probe-key"
 def probe_signature(db: Database, challenge: str) -> str:
     # The health route needs no sign-in, so the common case is a plain read; only the first call
     # (and only once, even if two race) takes the write lock to create the key.
+    # 健康检查路由不需要登录，所以常见的情况是一次普通读取；只有第一次调用（即使两个同时到，也只有一
+    # 个）才会拿写锁去创建密钥。
     key = db.kv_get(PROBE_KEY)
     if key is None:
         with db.tx():
@@ -44,7 +51,10 @@ def verify_backend(db: Database, port: int, *, host: str = "127.0.0.1") -> None:
 
 
 def verify_endpoint(db: Database, url: str) -> None:
-    """Require a live response signed by this home; an unrelated HTTP 200 is not success."""
+    """Require a live response signed by this home; an unrelated HTTP 200 is not success.
+
+    要求拿到由这个家目录签名的实时响应；一个不相干的 HTTP 200 不算成功。
+    """
     challenge = secrets.token_hex(16)
     expected = probe_signature(db, challenge)
     deadline = time.monotonic() + 8

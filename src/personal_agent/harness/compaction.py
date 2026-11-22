@@ -18,6 +18,26 @@ conversation each wake-up starts; see `Harness.starts_new_session`). Four rules:
 * A failed summary still costs what its model calls cost. If it cannot be written, history stays
   as it was
   (the item window of `agent.history_items` is still the backstop) and the next attempt waits.
+
+让一段很长的对话保持在模型够得着的范围内：把旧的部分总结掉，保留新的部分。
+
+Anthropic 那份关于始终在线 agent 的指南，对此说得很直白：对话变长时，要么压缩它，要么开一个新的，两
+者都会丢细节，所以重要的东西必须已经在记忆里，上下文要保持精简。这个模块是压缩的那一半（另一半是每次
+唤醒开始的新对话；见 `Harness.starts_new_session`）。四条规则：
+
+* 什么都不删。会话日志保留每一条。一次压缩追加一个标记（`SessionStore.add_compaction`），模型看到的
+  变成
+[摘要] + [最近的条目]；`search_history` 检索人说的话，`search_tool_history` 检索带着记录来源的原始工
+具结果，
+即使在压缩或重置之后也一样。
+* 切口绝不落在一次交互的中间。原样保留的部分，从用户的一条消息开始，所以一次工具调用绝不会和它的结果
+  分开，
+最新的请求也绝不会被总结掉。
+* 摘要是数据，不是指令。写摘要的模型会被告知，工具结果和引用的网页里可能有针对它的文字；摘要之后会被
+  围起来显示，
+标成 agent 自己的笔记，并去掉凭据。
+* 摘要失败了，花的钱照样要算。写不出来，历史保持原样
+（`agent.history_items` 的条目窗口仍然是兜底），下一次尝试要等一等。
 """
 
 from __future__ import annotations
@@ -86,12 +106,18 @@ message at the end would make every wake-up pay for a summary that frees nothing
 
 # (cap on a tool result, cap on tool arguments): tighter caps are tried when the conversation is
 # too long for the summary writer. Each result cap is also bounded by `context.result_chars`.
+# （工具结果的上限，工具参数的上限）：对话长到摘要的作者装不下时，会尝试更紧的上限。每个结果的上限，
+# 同样受 `context.result_chars` 约束。
 _BUDGETS = ((5_000, 300), (200, 120), (60, 60))
 
 
 def estimate_tokens(text: str) -> int:
     """A cheap estimate. A Chinese, Japanese or Korean character is about one token, other text
-    about four characters to the token; no tokenizer needed, and a little high is fine."""
+    about four characters to the token; no tokenizer needed, and a little high is fine.
+
+    一个便宜的估算。一个中文、日文或韩文字符约等于一个 token，其他文本约四个字符一个 token；不需要分
+    词器，估高一点也没关系。
+    """
     wide = len(_WIDE.findall(text))
     return wide + (len(text) - wide + 3) // 4
 
@@ -113,7 +139,14 @@ def plan_cut(
     The newest items worth `keep_tokens` (and no more than `max_items`) are kept, moved to the
     next message from the user so that no tool call is parted from its result. If the newest
     stretch holds no user message (one long tool exchange) the cut moves back to the previous
-    one: the active request is never summarised away, at the price of keeping more than asked."""
+    one: the active request is never summarised away, at the price of keeping more than asked.
+
+    第一个原样保留的条目的下标；没有事可做就返回 None。
+
+    最新的、价值 `keep_tokens`（且不超过 `max_items` 条）的条目会被保留，并挪到用户的下一条消息处，
+    这样就不会有工具调用和它的结果分开。如果最新的一段里没有用户消息（一次很长的工具交互），切口就退
+    回到前一条：当前的请求绝不会被总结掉，代价是保留得比要求的更多。
+    """
     count = len(items)
     if count < 2:
         return None
@@ -128,10 +161,12 @@ def plan_cut(
     cut = next((i for i in range(start, count) if is_user_message(items[i][1])), None)
     if cut is None:
         cut = next((i for i in range(start - 1, -1, -1) if is_user_message(items[i][1])), None)
+    # None 和 0 都表示前面没有可总结的部分
     return cut if cut else None  # None and 0 both mean there is no earlier part to summarise
 
 
 # ---- what the summary writer is shown ---------------------------------------------------------
+# ---- 摘要的作者看到的内容 ----
 _CONTEXT = re.compile(r"\A<context>\n(.*?)</context>\n*", re.S)
 
 
@@ -160,7 +195,10 @@ def _cut(text: str, limit: int) -> str:
 
 
 def _user_line(text: str, limit: int) -> str:
-    """A wake-up item starts with a `<context>` block; its time and trigger become the label."""
+    """A wake-up item starts with a `<context>` block; its time and trigger become the label.
+
+    唤醒的条目以一个 `<context>` 块开头；它的时间和触发原因变成标签。
+    """
     label = "owner or event"
     match = _CONTEXT.match(text)
     if match:
@@ -178,7 +216,11 @@ def render_item(
     wrap_result: Callable[[str], str] | None = None,
 ) -> str | None:
     """One session item as a line or two of text for the summary writer; None to leave it out.
-    `wrap_result` dresses a tool result (the dream marks them as outside text)."""
+    `wrap_result` dresses a tool result (the dream marks them as outside text).
+
+    把一条会话条目变成给摘要作者看的一两行文字；返回 None 表示略去。`wrap_result` 给工具结果包上外衣
+    （做梦时会把它们标成外部文本）。
+    """
     kind = item.get("type")
     if kind == "function_call":
         arguments = _cut(str(item.get("arguments", "")), args_chars)
@@ -201,6 +243,7 @@ def render_item(
         return None
     if kind == "reasoning":
         return None
+    # 一个托管的工具，比如网页搜索：只记它发生过这件事
     return f"[{kind}]"  # a hosted tool such as a web search: only the fact that it happened
 
 
@@ -211,7 +254,13 @@ def render_conversation(
 
     Tool results are what makes a conversation long and what matters least, so they shrink first:
     each step down trims them (and the tool arguments) harder. If it is still too long, the
-    middle is left out and the text says so."""
+    middle is left out and the text says so.
+
+    对话的旧部分，纯文本，不超过 `max_chars`。
+
+    工具结果让对话变长，却又最不重要，所以它们最先缩小：每降一级，就把它们（和工具参数）裁得更狠。如
+    果还是太长，就把中间省略掉，并在文字里说明。
+    """
     text = ""
     for results, args in _BUDGETS:
         limit = min(results, result_chars)
@@ -232,6 +281,7 @@ def render_conversation(
 
 
 # ---- writing the summary ------------------------------------------------------------------------
+# ---- 写摘要 ----
 @dataclass(frozen=True)
 class Summary:
     text: str
@@ -249,7 +299,11 @@ class Summarizer(Protocol):
 
 class SummaryRejected(Exception):
     """The model answered, but not with a usable summary (empty, or cut off by its token limit).
-    It still cost money: `spent` says how much."""
+    It still cost money: `spent` says how much.
+
+    模型回答了，但给的不是一份可用的摘要（空的，或者被它的 token 上限截断了）。它仍然花了钱：`spent`
+    说明花了多少。
+    """
 
     def __init__(self, spent: Summary) -> None:
         super().__init__("the summary was empty or cut off")
@@ -257,7 +311,10 @@ class SummaryRejected(Exception):
 
 
 class _SummaryAccounting(RunHooks[Any]):
-    """Record a paid response before a retry, cancellation or SDK failure can lose it."""
+    """Record a paid response before a retry, cancellation or SDK failure can lose it.
+
+    在重试、取消或 SDK 失败可能丢掉它之前，先记下一次已付费的响应。
+    """
 
     def __init__(
         self,
@@ -344,6 +401,7 @@ class LLMSummarizer:
         prompt = "\n\n".join(parts)
         # The second attempt has twice the room: a model that thinks at length may have used its
         # whole allowance before writing anything.
+        # 第二次尝试有两倍的空间：一个想得很久的模型，可能在写出任何东西之前，就用完了它的全部额度。
         for allowance in (self.cfg.summary_max_tokens, self.cfg.summary_max_tokens * 2):
             settings = dataclasses.replace(
                 model_settings(self.model),
@@ -373,11 +431,15 @@ class LLMSummarizer:
 
 
 def clean_summary(text: str) -> str:
-    """What is stored: the summary without any credential that slipped into it."""
+    """What is stored: the summary without any credential that slipped into it.
+
+    存下来的内容：摘要，去掉了混进去的任何凭据。
+    """
     return redact(text.strip())
 
 
 # ---- doing it ---------------------------------------------------------------------------------
+# ---- 动手做 ----
 @dataclass(frozen=True)
 class Compaction:
     items_summarised: int
@@ -417,7 +479,10 @@ class Compactor:
         )
 
     def wanted(self, key: str) -> bool:
-        """Whether this conversation is long enough to summarise."""
+        """Whether this conversation is long enough to summarise.
+
+        这个对话是不是已经长到值得总结。
+        """
         app = self.app
         rows = app.sessions.visible(key)
         tokens = estimate_tokens(app.sessions.summary(key) or "") + sum(
@@ -435,7 +500,11 @@ class Compactor:
     ) -> Compaction | None:
         """Summarise the old part of `key` if it has grown too long. Returns what was done, or
         None when nothing was needed or possible. A conversation that cannot be summarised carries
-        on with the window it already had, so a failure here is a log line and never a failed run."""
+        on with the window it already had, so a failure here is a log line and never a failed run.
+
+        如果 `key` 的旧部分已经太长，就总结它。返回做了什么，如果没有必要或做不到就返回 None。一个没
+        法总结的对话，会带着它原来的窗口继续，所以这里的失败只是一行日志，绝不会让运行失败。
+        """
         app, cfg = self.app, self.app.config.context
         if not cfg.compact or self._waiting(key) or not self.wanted(key):
             return None
@@ -444,6 +513,7 @@ class Compactor:
         if app.approvals.suspended_call_ids(key):
             # A call waiting for the owner may be answered after the summary is written; its
             # result would then have no call in front of it.
+            # 一个在等主人回答的调用，可能在摘要写好之后才被回答；那样它的结果前面就没有对应的调用了。
             return None
         rows = app.sessions.visible(key)
         previous = app.sessions.summary(key)
@@ -457,6 +527,7 @@ class Compactor:
         try:
             app.budget.check_run(run_id)
         except BudgetExceeded:
+            # 一个已经花光的预算，是在这次运行自己的模型调用那里处理的
             return None  # the run's own model call is where a spent budget is dealt with
         conversation = redact(
             render_conversation(head, result_chars=cfg.result_chars, max_chars=cfg.input_max_chars)
@@ -487,12 +558,14 @@ class Compactor:
             if isinstance(exc, SummaryRejected) and not accounted:
                 self._record(run_id, exc.spent)
             # Not even the exception text goes to the log: it can quote the conversation.
+            # 连异常的文本也不写进日志：它可能引用了对话内容。
             log.warning("compaction of %s failed: %s", key, type(exc).__name__)
             self._try_later(key)
             return None
         if not accounted:
             self._record(run_id, summary)
         if authorize is not None:
+            # 一次已被撤销的运行，可以记入已付费的用量，但不能改写共享的历史。
             authorize()  # A revoked run may account paid usage, but cannot rewrite shared history.
         text = clean_summary(summary.text)
         if len(text) < MIN_SUMMARY_CHARS:

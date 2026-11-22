@@ -2,6 +2,11 @@
 
 The tool only exists when a sandbox does (see `SandboxProvider`): without one we do not offer a
 shell at all rather than quietly running commands with all of your access.
+
+`shell` 工具：在沙箱里运行一条命令，并报告发生了什么。
+
+只有存在沙箱时，这个工具才存在（见 `SandboxProvider`）：没有沙箱，我们干脆不提供 shell，而不是悄悄地
+带着你的全部权限去运行命令。
 """
 
 from __future__ import annotations
@@ -48,7 +53,10 @@ def _command(args: dict[str, Any]) -> str:
 
 def command_detail(args: dict[str, Any]) -> str:
     """The command as `allow` rules and the audit log see it: marked `[compound]` when it chains
-    or redirects, and never silently cut."""
+    or redirects, and never silently cut.
+
+    `allow` 规则和审计日志看到的命令：串联或重定向时标上 `[compound]`，绝不悄悄截断。
+    """
     command = _command(args)
     compound = bool(COMPOUND.search(command))
     if len(command) > RULE_CHARS:
@@ -59,7 +67,11 @@ def command_detail(args: dict[str, Any]) -> str:
 
 def command_review(args: dict[str, Any]) -> str:
     """The command as the owner reads it before approving: all of it (the one place that decides
-    how much is too much is `guard.summarize`), with the same `[compound]` mark."""
+    how much is too much is `guard.summarize`), with the same `[compound]` mark.
+
+    主人批准之前读到的命令：完整的一条（决定多少算太多的唯一地方是 `guard.summarize`），同样带
+    `[compound]` 标记。
+    """
     command = _command(args)
     return ("[compound] " if COMPOUND.search(command) else "") + command
 
@@ -67,7 +79,12 @@ def command_review(args: dict[str, Any]) -> str:
 def command_views(args: dict[str, Any]) -> list[str]:
     """What `deny` and `always_ask` rules are tried on besides the detail: the whole command, and
     each command inside it. A rule like `shell:rm -rf *` then also stops `cd build && rm -rf .`
-    and a command so long that its detail was cut before the part the rule is about."""
+    and a command so long that its detail was cut before the part the rule is about.
+
+    除了 detail 之外，`deny` 和 `always_ask` 规则还要拿去试的内容：整条命令，以及其中的每条命令。这
+    样，一条像 `shell:rm -rf *` 的规则，也能拦下 `cd build && rm -rf .`，以及长到 detail 在规则所针
+    对的那部分之前就被截断了的命令。
+    """
     command = _command(args)
     return [command, *simple_commands(command)]
 

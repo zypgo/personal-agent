@@ -3,6 +3,11 @@
 Both are saved in the owner's own folder (`PA_HOME/evals/reports`, private). Everything that came
 from the agent or from a scenario is scrubbed of secrets and shortened first: a report is the kind of
 file that ends up pasted into an issue.
+
+一次运行的结果，输出为 JSON（给工具用）和 Markdown（给人看）。
+
+两种都保存在主人自己的文件夹里（`PA_HOME/evals/reports`，私有）。来自 agent 或场景的一切，都先清洗掉
+秘密并缩短：报告正是那种会被贴到 issue 里的文件。
 """
 
 from __future__ import annotations
@@ -33,7 +38,10 @@ def _clean(text: str) -> str:
 
 
 def noise_of(trials: list[TrialResult]) -> dict[str, Any]:
-    """How often the agent spoke when it was asked to stay quiet: messages per quiet step."""
+    """How often the agent spoke when it was asked to stay quiet: messages per quiet step.
+
+    agent 被要求保持安静时，它多频繁地开了口：每个安静的步骤平均几条消息。
+    """
     quiet = sum(t.quiet_steps for t in trials)
     spoken = sum(t.noise for t in trials)
     return {
@@ -44,6 +52,7 @@ def noise_of(trials: list[TrialResult]) -> dict[str, Any]:
 
 
 # ---- live --------------------------------------------------------------------------------------------
+# ---- 真实模型 ----
 def _trial_dict(trial: TrialResult) -> dict[str, Any]:
     return {
         "index": trial.index,
@@ -141,6 +150,7 @@ def live_markdown(data: dict[str, Any]) -> str:
 
 
 # ---- scripted ----------------------------------------------------------------------------------------
+# ---- 脚本化 ----
 def checked_dict(checked: list[CheckedScenario], *, when: datetime) -> dict[str, Any]:
     def status(c: CheckedScenario) -> str:
         return "unscripted" if c.unscripted else ("ok" if c.ok else "failed")
@@ -209,8 +219,12 @@ def checked_markdown(data: dict[str, Any]) -> str:
 
 
 # ---- files ---------------------------------------------------------------------------------------------
+# ---- 文件 ----
 def save(paths: Paths, data: dict[str, Any], markdown: str, *, when: datetime) -> tuple[Path, Path]:
-    """Write `<time>-<mode>.json` and `.md`, readable by the owner only."""
+    """Write `<time>-<mode>.json` and `.md`, readable by the owner only.
+
+    写出 `<time>-<mode>.json` 和 `.md`，只有所有者能读。
+    """
     folder = reports_dir(paths)
     folder.mkdir(parents=True, exist_ok=True)
     for parent in (folder.parent, folder):
@@ -221,6 +235,7 @@ def save(paths: Paths, data: dict[str, Any], markdown: str, *, when: datetime) -
     base = f"{when.strftime('%Y%m%d-%H%M%S')}-{data['mode']}"
     stem, counter = base, 1
     while any((folder / f"{stem}{suffix}").exists() for suffix in (".json", ".md")):
+        # 同一秒里的两次运行，不能互相覆盖
         counter += 1  # two runs in the same second must not overwrite each other
         stem = f"{base}-{counter}"
     written = []

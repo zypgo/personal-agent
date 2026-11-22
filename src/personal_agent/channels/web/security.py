@@ -20,6 +20,27 @@ place, in front of everything:
 And every response gets headers that stop the browser doing things we never meant: running anything
 but our own scripts, loading anything from elsewhere (which is also how an injected "image" would
 carry a secret out), framing the page, sniffing a type, or leaking the address.
+
+对网页的每个请求，在我们的任何代码看到它之前，必须先过的那些关。
+
+页面能运行 agent，而浏览器会很乐意替主人当前打开的任何网站，把页面的请求发往任何地址，包括这一个。所
+以这些检查集中在一处，放在一切的前面：
+
+* **Host。** `Host` 头必须是这个服务器应该被访问的名字。DNS 重绑定就是这样被挡住的：一个恶意网站，
+它的域名忽然指向了 127.0.0.1，发出的 `Host` 里仍然是它自己的名字。
+* **Origin 要精确。** cookie 属于一个*主机*，不属于某个端口，所以从 `localhost:3000` 提供的页面，
+和这个页面是“同站”，它的请求会带上我们的 cookie。只有完整的 origin（协议、主机和端口）才能把它们区分
+开，
+所以：声明了 origin 的请求，必须声明我们自己的某一个；每个会修改东西的请求，都必须声明一个。
+* **Fetch 元数据。** 浏览器会说明一个请求是否来自别的站点（`Sec-Fetch-Site`）。API 请求，
+除非来自这个页面，或者来自主人自己输入地址，否则一律拒绝。
+* **表单发不出来的一个头。** 会改变状态的请求还需要 `X-PA`，对任何其他 origin，浏览器都必须先征求许
+  可
+（预检），而这个服务器永远不会同意。
+* **大小。** 请求体在读取的过程中就在限制处被截断，而不是读完之后。
+
+每个响应还会带上一些头，让浏览器不去做我们没打算让它做的事：运行除我们自己脚本之外的任何东西，从别处
+加载任何东西（被注入的“图片”也是这样把秘密带出去的），把页面嵌进框架，猜测类型，或泄露地址。
 """
 
 from __future__ import annotations
@@ -70,7 +91,10 @@ WORKER_PATH = re.compile(r"/api/v4/agents/[A-Za-z0-9_.:-]+/worker/[^?#]*\Z")
 
 
 def hostname(value: str | None) -> str:
-    """The host part of a `Host` header (no port), lowercase; brackets kept for IPv6."""
+    """The host part of a `Host` header (no port), lowercase; brackets kept for IPv6.
+
+    `Host` 头里的主机部分（不含端口），小写；IPv6 保留方括号。
+    """
     if not value:
         return ""
     value = value.strip().lower()
@@ -81,7 +105,11 @@ def hostname(value: str | None) -> str:
 
 def allowed_hosts(host: str, public_url: str | None, extra: Iterable[str] = ()) -> frozenset[str]:
     """The names the page may be reached under: this machine, the public address, and what the
-    owner listed. A server listening on a specific address answers to that address too."""
+    owner listed. A server listening on a specific address answers to that address too.
+
+    页面可以通过哪些名字访问：这台机器、公开地址，以及主人列出的那些。监听在某个具体地址上的服务器，
+    对那个地址同样应答。
+    """
     names = {"localhost", "127.0.0.1", "[::1]"}
     if host not in ("0.0.0.0", "::", ""):  # noqa: S104 - comparing, not binding
         names.add(hostname(f"[{host}]" if ":" in host else host))
@@ -95,7 +123,11 @@ def allowed_origins(
     host: str, port: int, public_url: str | None, extra_hosts: Iterable[str] = ()
 ) -> frozenset[str]:
     """Full origins, port included. Both spellings of this machine, the listener's own address, and
-    the public address; nothing else, however similar it looks."""
+    the public address; nothing else, however similar it looks.
+
+    完整的 origin，包含端口。这台机器的两种写法、监听器自己的地址，以及公开地址；其他的一律不行，不
+    管看起来多像。
+    """
     origins = {f"http://localhost:{port}", f"http://127.0.0.1:{port}", f"http://[::1]:{port}"}
     if host not in ("0.0.0.0", "::", "", "localhost", "127.0.0.1", "::1"):  # noqa: S104
         origins.add(f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}")
@@ -112,7 +144,10 @@ def _refuse(status: int, message: str) -> tuple[int, bytes]:
 
 
 class Guard:
-    """ASGI middleware: the checks above, then the response headers."""
+    """ASGI middleware: the checks above, then the response headers.
+
+    ASGI 中间件：先做上面这些检查，再加响应头。
+    """
 
     def __init__(
         self,
@@ -168,6 +203,8 @@ class Guard:
         # Native API/MCP clients carry explicit per-agent credentials, never browser cookies.
         # Endpoints authenticate before reading bodies; Host, supplied Origin and Fetch
         # Metadata checks remain in force for this narrow machine interface.
+        # 原生的 API/MCP 客户端带的是明确的、每个 agent 一份的凭据，绝不是浏览器 cookie。端点在读请
+        # 求体之前先认证；对这个窄小的机器接口，Host、给出的 Origin 和 Fetch 元数据的检查依然有效。
         machine = (
             WORKER_PATH.fullmatch(scope["path"]) is not None
             and headers.get("authorization", "").startswith("Bearer ")
@@ -209,6 +246,7 @@ class Guard:
                 message.setdefault("headers", [])
                 headers = MutableHeaders(scope=message)
                 for key, value in SECURITY_HEADERS.items():
+                    # 某条路由可以更严格（图片是沙箱化的）
                     if key not in headers:  # a route may be stricter (an image is sandboxed)
                         headers[key] = value
             await send(message)
@@ -217,7 +255,10 @@ class Guard:
 
 
 def _limited(receive: Receive, limit: int) -> Receive:
-    """`receive`, but a body that grows past `limit` stops the request (413) however it is sent."""
+    """`receive`, but a body that grows past `limit` stops the request (413) however it is sent.
+
+    `receive`，但请求体长到超过 `limit` 时，无论它怎么发送，都会终止请求（413）。
+    """
     seen = 0
 
     async def limited() -> Message:

@@ -2,6 +2,10 @@
 
 Pure shaping of what the vault returns, kept apart from the request handling so that the same
 views serve the page and the command line.
+
+浏览器能看到的知识库内容：笔记、列表、历史和检查结果。
+
+只做对 vault 返回内容的整形，和请求处理分开，好让页面和命令行共用同一套视图。
 """
 
 from __future__ import annotations
@@ -19,7 +23,10 @@ ISSUE_LIMIT = 200
 
 
 def is_generated(vault: Vault, path: str) -> bool:
-    """Notes the product writes again by itself: whatever is typed into them is lost."""
+    """Notes the product writes again by itself: whatever is typed into them is lost.
+
+    产品会自己重新写的笔记：往里面输入的任何内容都会丢失。
+    """
     entry = vault.entries().get(path)
     return path in GENERATED or bool(entry and entry.generated)
 
@@ -34,7 +41,10 @@ def _linked(vault: Vault, paths: tuple[str, ...]) -> list[dict[str, str]]:
 
 
 def note_view(vault: Vault, note: Note, *, local: bool) -> dict[str, Any]:
-    """`local` is true when the browser may be told where the folder is on this machine."""
+    """`local` is true when the browser may be told where the folder is on this machine.
+
+    `local` 为 true 时，可以告诉浏览器这个文件夹在这台机器上的什么位置。
+    """
     return {
         "path": note.path,
         "title": note.title,

@@ -3,6 +3,11 @@
 One `Database` object owns one connection. The agent's I/O volume is tiny and every
 statement is a local file operation, so synchronous calls are fine even from async code;
 an RLock keeps the connection safe if a tool runs in a worker thread.
+
+SQLite 访问：WAL、很短的忙等待超时、显式事务、只向前的迁移。
+
+一个 `Database` 对象拥有一个连接。agent 的 I/O 量很小，每条语句都只是对本地文件的操作，所以即使在异
+步代码里，同步调用也没问题；如果一个工具在工作线程里运行，RLock 能保证连接是安全的。
 """
 
 from __future__ import annotations
@@ -39,7 +44,16 @@ def _transcript_search_index(conn: sqlite3.Connection) -> None:
 
     Skipped, not failed, when this SQLite was built without FTS5 or without that tokenizer: the
     search scans the table then, which is slower and unranked but finds the same messages. The
-    triggers keep the index in step with the table, and an index added later is filled from it."""
+    triggers keep the index in step with the table, and an index added later is filled from it.
+
+    对主人和 agent 说过的话做的全文索引（`Transcript.search`）。
+
+    三元组分词器：任何三个字符以上的词，都能作为更长的词的一部分被找到，没有空格可以切分的中文、日文
+    和韩文，也同样可以。比这更短的词，改用扫描来查。
+
+    如果这个 SQLite 编译时没带 FTS5，或没带这种分词器，就跳过，不算失败：这时搜索改为扫描整张表，更
+    慢、没有排序，但能找到同样的消息。触发器让索引和表保持同步，以后才加上的索引，会用表里的数据填充。
+    """
     try:
         conn.execute(
             "CREATE VIRTUAL TABLE transcript_fts USING fts5("
@@ -69,9 +83,12 @@ def _transcript_search_index(conn: sqlite3.Connection) -> None:
 # --------------------------------------------------------------------------------------
 # Migrations. Append only; never edit a released migration. A step is a SQL script, or a function
 # for the rare change that has to look at what this SQLite can do before it acts.
+# 迁移。只追加，绝不修改已经发布的迁移。一个步骤是一个 SQL 脚本，或者一个函数，用于那种少见的、在动
+# 手之前必须先看这个 SQLite 能做什么的改动。
 # --------------------------------------------------------------------------------------
 MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     # ---- 1: iteration 1 kernel ----------------------------------------------------------
+    # ---- 1：第 1 轮迭代，内核 ----
     """
     -- Event inbox: everything that can wake the agent lands here first.
     CREATE TABLE events (
@@ -178,6 +195,7 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     );
     """,
     # ---- 2: iteration 2 always-on loop ----------------------------------------------------
+    # ---- 2：第 2 轮迭代，一直开着的循环 ----
     """
     -- Timers: follow-ups the agent sets for itself, and recurring schedules.
     CREATE TABLE timers (
@@ -255,6 +273,7 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     CREATE UNIQUE INDEX audit_call ON audit(run_id, call_id) WHERE call_id IS NOT NULL;
     """,
     # ---- 3: iteration 3b, MCP tool pins -------------------------------------------------
+    # ---- 3：第 3b 轮迭代，MCP 工具的固定 ----
     """
     -- What the owner reviewed of each MCP tool: a tool whose definition differs from its pin
     -- (a changed description is how a server turns hostile after an update) is withheld.
@@ -269,6 +288,7 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     );
     """,
     # ---- 4: iteration 4a, chat channels --------------------------------------------------
+    # ---- 4：第 4a 轮迭代，聊天渠道 ----
     """
     -- Who may talk to the agent on a chat channel. Only the owner, at this machine, adds rows.
     CREATE TABLE senders (
@@ -318,6 +338,7 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     CREATE INDEX spend_at ON spend(at);
     """,
     # ---- 5: iteration 4b, the web page ----------------------------------------------------
+    # ---- 5：第 4b 轮迭代，网页 ----
     """
     -- A pairing link from `pa web pair`. Only a hash of the code is kept, and it works once.
     CREATE TABLE web_invites (
@@ -342,8 +363,10 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     );
     """,
     # ---- 6: iteration 5, searching what was said --------------------------------------------
+    # ---- 6：第 5 轮迭代，搜索说过的话 ----
     _transcript_search_index,
     # ---- 7: iteration 9, the question every worker asks every second ----------------------------
+    # ---- 7：第 9 轮迭代，每个 worker 每秒都要问的那个问题 ----
     """
     -- "Has a lease run out?" asks about the few events that are leased, among the many that were
     -- handled long ago. `events_ready` cannot answer it: it counts three kinds of status and so
@@ -352,6 +375,7 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
     CREATE INDEX events_leased ON events(lease_expires_at) WHERE status = 'leased';
     """,
     # ---- recovery identities, usage ledger, durable notifications and memory journal -----
+    # ---- 恢复身份、用量账本、持久通知和记忆日志 ----
     """
     ALTER TABLE run_states ADD COLUMN generation INTEGER NOT NULL DEFAULT 1;
     UPDATE run_states SET generation = MAX(1, (
@@ -430,7 +454,10 @@ MIGRATIONS: list[str | Callable[[sqlite3.Connection], None]] = [
 
 
 def migrate_notes_and_threads(conn: sqlite3.Connection) -> None:
-    """The change history of the knowledge notes, and the table of task threads."""
+    """The change history of the knowledge notes, and the table of task threads.
+
+    知识笔记的变更历史，以及任务线索的表。
+    """
     migrate_vault_versions(conn)
     migrate_threads(conn)
 
@@ -465,7 +492,10 @@ WAL_KEEP_BYTES = 64 * 1024 * 1024
 
 
 class DatabaseTooNew(RuntimeError):
-    """The file was last written by a newer version of this program, which this one must not touch."""
+    """The file was last written by a newer version of this program, which this one must not touch.
+
+    这个文件最后是由本程序的更新版本写的，这个版本不能碰它。
+    """
 
 
 CHECKPOINT_MODES = ("PASSIVE", "FULL", "RESTART", "TRUNCATE")
@@ -476,9 +506,16 @@ def _create_private(path: str) -> None:
 
     SQLite would create it with the process's umask (usually readable by the whole group), and
     copies the permissions of the database to its write-ahead log. Everything the agent has been
-    told and has done is in here."""
+    told and has done is in here.
+
+    建一个只有所有者能读的空文件，除非已经有了。
+
+    SQLite 会按进程的 umask 创建它（通常整个用户组都能读），并且把数据库的权限复制给它的预写日志。
+    agent 被告知的和做过的一切都在这里面。
+    """
     try:
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    # 已经存在，或者建不出来：SQLite 会说明是哪里不对
     except OSError:  # there already, or cannot be made: SQLite says what is wrong
         pass
 
@@ -493,7 +530,7 @@ class Database:
             _create_private(self.path)
         self._conn = sqlite3.connect(
             self.path,
-            isolation_level=None,  # autocommit; transactions are explicit
+            isolation_level=None,  # autocommit; transactions are explicit / 自动提交；事务是显式的
             check_same_thread=False,
             timeout=busy_timeout_ms / 1000,
         )
@@ -506,17 +543,26 @@ class Database:
                 self._conn.execute("PRAGMA synchronous = NORMAL")
                 # A busy minute can swell the write-ahead log; once it is checkpointed it is cut
                 # back to this size instead of keeping the disk space for as long as the agent runs.
+                # 忙碌的一分钟可能让预写日志膨胀；做完检查点之后，把它裁回这个大小，而不是只要 agent
+                # 在运行就一直占着这些磁盘空间。
                 self._conn.execute(f"PRAGMA journal_size_limit = {WAL_KEEP_BYTES}")
+        # 不是数据库，或者是一个损坏的：不要让文件一直开着
         except sqlite3.Error:  # not a database, or a damaged one: do not leave the file open
             self._conn.close()
             raise
 
     # ---- statements -------------------------------------------------------------------
+    # ---- 语句 ----
     def _run(self, sql: str, params: Sequence[Any] | dict[str, Any]) -> sqlite3.Cursor:
         """One statement. A string that SQLite cannot encode (a lone surrogate, see
         `scrub_surrogates`) is saved with U+FFFD in its place rather than refused: refusing it
         would mean the same message fails on every retry. Binding happens before anything is
-        executed, so trying again changes nothing twice."""
+        executed, so trying again changes nothing twice.
+
+        一条语句。SQLite 无法编码的字符串（孤立的代理字符，见 `scrub_surrogates`），会用 U+FFFD 代替
+        后保存，而不是被拒绝：拒绝它，意味着同一条消息每次重试都会失败。绑定发生在任何东西执行之前，
+        所以重试不会让任何东西改变两次。
+        """
         try:
             return self._conn.execute(sql, params)
         except UnicodeEncodeError:
@@ -540,14 +586,20 @@ class Database:
         return row
 
     def row(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> sqlite3.Row:
-        """The one row a query must find (what a statement just wrote, say)."""
+        """The one row a query must find (what a statement just wrote, say).
+
+        查询必须找到的那一行（比如一条语句刚写进去的）。
+        """
         found = self.one(sql, params)
         if found is None:
             raise LookupError(f"expected a row: {' '.join(sql.split())[:120]}")
         return found
 
     def insert(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> int | None:
-        """Run an INSERT; the new row's id, or None when `OR IGNORE` skipped it."""
+        """Run an INSERT; the new row's id, or None when `OR IGNORE` skipped it.
+
+        运行一条 INSERT；返回新行的 id，如果被 `OR IGNORE` 跳过了就返回 None。
+        """
         cur = self.execute(sql, params)
         return cur.lastrowid if cur.rowcount == 1 else None
 
@@ -558,6 +610,7 @@ class Database:
         return default if row is None or row[0] is None else row[0]
 
     # ---- small key/value state ---------------------------------------------------------
+    # ---- 小型的键值状态 ----
     def kv_get(self, key: str, default: str | None = None) -> str | None:
         row = self.one("SELECT value FROM kv WHERE key = ?", (key,))
         return default if row is None else row["value"]
@@ -571,9 +624,13 @@ class Database:
             )
 
     # ---- transactions -----------------------------------------------------------------
+    # ---- 事务 ----
     @contextmanager
     def tx(self) -> Iterator[Database]:
-        """`BEGIN IMMEDIATE` transaction; nested use becomes a savepoint."""
+        """`BEGIN IMMEDIATE` transaction; nested use becomes a savepoint.
+
+        `BEGIN IMMEDIATE` 事务；嵌套使用时变成保存点。
+        """
         callbacks: list[Callable[[], None]] = []
         with self._lock:
             if self._depth == 0:
@@ -612,10 +669,15 @@ class Database:
             except Exception:
                 # The database already committed. Durable projection work remains pending;
                 # report it honestly, and let recovery retry instead of pretending rollback.
+                # 数据库已经提交了。持久的投影工作仍在待办；要如实报告，让恢复流程去重试，而不是假装
+                # 回滚了。
                 log.exception("post-commit projection failed; recovery will retry")
 
     def after_commit(self, callback: Callable[[], None]) -> None:
-        """Run a recoverable projection only after the outermost transaction commits."""
+        """Run a recoverable projection only after the outermost transaction commits.
+
+        只有在最外层事务提交之后，才运行一个可恢复的投影。
+        """
         with self._lock:
             if self._depth:
                 self._after_commit.append(callback)
@@ -623,12 +685,16 @@ class Database:
         callback()
 
     # ---- schema -----------------------------------------------------------------------
+    # ---- 表结构 ----
     @property
     def version(self) -> int:
         return int(self.scalar("PRAGMA user_version", default=0))
 
     def migrate(self) -> int:
-        """Apply pending migrations; returns the resulting schema version."""
+        """Apply pending migrations; returns the resulting schema version.
+
+        应用待执行的迁移；返回得到的表结构版本。
+        """
         current = self.version
         if current > SCHEMA_VERSION:
             raise DatabaseTooNew(
@@ -640,6 +706,8 @@ class Database:
             with self._lock:
                 # executescript() runs in autocommit mode here; wrap it in one transaction so a
                 # failed migration leaves the database untouched.
+                # executescript() 在这里是在自动提交模式下运行的；把它包进一个事务里，这样迁移失败时
+                # 数据库保持原样。
                 try:
                     if callable(script):
                         self._conn.execute("BEGIN IMMEDIATE")
@@ -657,22 +725,34 @@ class Database:
         return self.version
 
     # ---- upkeep -----------------------------------------------------------------------
+    # ---- 维护 ----
     def checkpoint(self, mode: str = "PASSIVE") -> None:
         """Move what the write-ahead log holds into the database file. `PASSIVE` never waits for
-        anyone; `TRUNCATE` also empties the log file, waiting (up to the busy timeout) for readers."""
+        anyone; `TRUNCATE` also empties the log file, waiting (up to the busy timeout) for readers.
+
+        把预写日志里的内容挪进数据库文件。`PASSIVE` 从不等任何人；`TRUNCATE` 还会清空日志文件，并等
+        待读取者（最多等忙等待超时那么久）。
+        """
         if mode not in CHECKPOINT_MODES:
             raise ValueError(f"unknown checkpoint mode {mode!r}")
         with self._lock:
             self._conn.execute(f"PRAGMA wal_checkpoint({mode})")
 
     def optimize(self) -> None:
-        """Refresh the statistics the query planner relies on, where they have gone stale."""
+        """Refresh the statistics the query planner relies on, where they have gone stale.
+
+        刷新查询规划器依赖的统计信息，只处理已经过时的那些。
+        """
         with self._lock:
             self._conn.execute("PRAGMA optimize")
 
     def vacuum(self) -> None:
         """Rewrite the file without the pages that deleted rows left empty. It needs the whole
-        database to itself for as long as it takes, and room for a second copy on disk."""
+        database to itself for as long as it takes, and room for a second copy on disk.
+
+        重写文件，去掉被删除的行留下的空页。它在运行期间需要独占整个数据库，并且磁盘上要有放得下第二
+        份副本的空间。
+        """
         with self._lock:
             if self._depth:
                 raise RuntimeError("VACUUM cannot run inside a transaction")
@@ -680,7 +760,11 @@ class Database:
 
     def backup(self, dest: str | Path) -> None:
         """A consistent copy of the database in a new file that only the owner can read, taken
-        while other connections keep working. An existing file is never overwritten."""
+        while other connections keep working. An existing file is never overwritten.
+
+        数据库的一份一致的副本，写到一个只有所有者能读的新文件里，拍摄时其他连接可以继续工作。已经存
+        在的文件绝不会被覆盖。
+        """
         fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
         copy = sqlite3.connect(str(dest))
@@ -689,6 +773,8 @@ class Database:
                 self._conn.backup(copy)
             # One self-contained file: without this the copy remembers it was in WAL mode and
             # opening it would leave a `-wal` and a `-shm` file next to it.
+            # 一个自包含的文件：没有这一步，副本会记得自己处于 WAL 模式，打开它时，旁边会留下一个
+            # `-wal` 和一个 `-shm` 文件。
             copy.execute("PRAGMA journal_mode = DELETE")
         except BaseException:
             copy.close()

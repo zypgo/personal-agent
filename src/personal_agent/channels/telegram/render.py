@@ -10,6 +10,17 @@ other bots get this wrong:
 3. Never trust the conversion: it produces a plain-text version of each piece as well, and the
    channel falls back to it if Telegram says it cannot parse the markup. A message that arrives
    with a few stray asterisks beats one that does not arrive.
+
+把模型写的 Markdown 变成 Telegram 能显示好的样子。
+
+Telegram 每条消息最多 4096 个字符，只认一小部分 HTML（`<b>`、`<i>`、`<s>`、`<code>`、`<pre>`、`<a>`、
+`<blockquote>`），不认 Markdown。三条规则，是从别的机器人怎么出错中学来的：
+
+1. 先拆 *Markdown*，再逐块转换。渲染会让文本变长（`&` 变成 `&amp;`），所以去切已经生成好的 HTML，
+有可能把一个标签切成两半。
+2. 切在代码块中间时，在第一条消息里把代码块关上，在下一条里重新打开。
+3. 永远不要相信转换的结果：每一块同时还会生成一份纯文本版本，如果 Telegram 说解析不了标记，
+渠道就退回用它。到了但有几个多余星号的消息，好过没到的消息。
 """
 
 from __future__ import annotations
@@ -25,6 +36,8 @@ SPLIT_AT = 3500
 # A fence is a few backticks (or tildes) and a short language. Anything longer is just text: a fence
 # that is cut by a split is written out again at the top of the next piece, and one that could be
 # thousands of characters long would make the pieces no shorter than what they came from.
+# 围栏是几个反引号（或波浪线）加一个简短的语言名。更长的一律当普通文本：被切开的围栏，会在下一块的开
+# 头重新写一遍，而一个可能有几千个字符长的围栏，会让切出来的块并不比原来的更短。
 _FENCE = re.compile(r"^\s*(`{3,10}|~{3,10})\s*([\w+#.-]{0,30})\s*$")
 _HEADING = re.compile(r"\s{0,3}#{1,6}\s+")
 _BULLET = re.compile(r"^(\s*)[-*+]\s+(.*)$")
@@ -46,12 +59,18 @@ _ALLOWED_TAGS = frozenset({"b", "i", "s", "code", "pre", "a", "blockquote"})
 def _heading(line: str) -> str | None:
     """The text of a `# heading` line, without the closing `##` and the spaces around it, or None.
     Done by hand: one pattern for the closing marks and the spaces is cubic in the length of a
-    line with a long run of spaces in it (a line of 3,000 characters took half a minute)."""
+    line with a long run of spaces in it (a line of 3,000 characters took half a minute).
+
+    `# 标题` 这一行的文字，去掉结尾的 `##` 以及它周围的空格；没有就返回 None。手工实现：用一个正则同
+    时匹配结尾的标记和空格，处理一行里带一长串空格的文本时，耗时会随长度的三次方增长（一行 3000 个字
+    符曾经花了半分钟）。
+    """
     opened = _HEADING.match(line)
     if opened is None:
         return None
     text = line[opened.end() :].rstrip()
     bare = text.rstrip("#")
+    # `C#` 保留它的 #；`## a ##` 会去掉它们
     if bare != text and (not bare or bare[-1] in " \t"):  # `C#` keeps its #; `## a ##` loses them
         text = bare.rstrip()
     return text
@@ -66,8 +85,9 @@ class Piece:
 
 
 # ---- splitting ---------------------------------------------------------------------------
+# ---- 切分 ----
 def _hard_wrap(line: str, limit: int) -> list[str]:
-    """Cut one over-long line at spaces where possible."""
+    """Cut one over-long line at spaces where possible.  把一行过长的内容尽量在空格处切开。"""
     pieces: list[str] = []
     while len(line) > limit:
         cut = line.rfind(" ", limit // 2, limit)
@@ -82,10 +102,16 @@ def split_markdown(text: str, limit: int = SPLIT_AT) -> list[str]:
     """`text` in pieces of at most about `limit` characters, cut at a blank line when there is
     one in the second part of a piece, otherwise between lines, otherwise inside a long line.
     A code block that is cut is closed in the first piece and reopened in the next, so every
-    piece stands on its own."""
+    piece stands on its own.
+
+    把 `text` 切成最多约 `limit` 个字符的块：如果一块的后半部分里有空行，就切在空行上，否则切在行与
+    行之间，再不行就切在一行长文本的里面。被切开的代码块，在第一块里关上，在下一块里重新打开，让每一
+    块都能独立成立。
+    """
     if len(text) <= limit:
         return [text]
     # Every line, with the code fence that is open once the line has been read.
+    # 每一行，以及读完这一行之后仍然打开着的代码围栏。
     items: list[tuple[str, tuple[str, str] | None]] = []
     fence: tuple[str, str] | None = None
     for original in text.split("\n"):
@@ -107,6 +133,7 @@ def split_markdown(text: str, limit: int = SPLIT_AT) -> list[str]:
         end = start
         while end < len(items):
             line, state = items[end]
+            # 如果这一块在这一行之后结束，就需要
             closing = len(state[0]) + 1 if state else 0  # needed if the piece stops after this line
             if end > start and size + len(line) + 1 + closing > limit:
                 break
@@ -117,11 +144,13 @@ def split_markdown(text: str, limit: int = SPLIT_AT) -> list[str]:
             floor = start + (end - start) // 3
             for k in range(end - 1, floor, -1):
                 if not items[k][0].strip() and items[k][1] is None:
+                    # 切在空行上，并把它丢掉
                     end, next_start = k, k + 1  # cut at the blank line and drop it
                     break
         lines += [line for line, _ in items[start:end]]
         state = items[end - 1][1] if end > start else None
         if state is not None:
+            # 把我们正在切的这个代码块关上
             lines.append(state[0])  # close the block we are cutting through
         pieces.append("\n".join(lines))
         reopen = state
@@ -130,8 +159,9 @@ def split_markdown(text: str, limit: int = SPLIT_AT) -> list[str]:
 
 
 # ---- converting --------------------------------------------------------------------------
+# ---- 转换 ----
 def _inline(text: str) -> str:
-    """One line of Markdown as Telegram HTML."""
+    """One line of Markdown as Telegram HTML.  一行 Markdown，转成 Telegram 的 HTML。"""
     out: list[str] = []
     last = 0
     for match in _CODE_SPAN.finditer(text):
@@ -172,7 +202,10 @@ def _code_block(lines: list[str], language: str) -> str:
 
 
 def balanced(markup: str) -> bool:
-    """Whether every tag in `markup` is closed in order and only allowed tags are used."""
+    """Whether every tag in `markup` is closed in order and only allowed tags are used.
+
+    `markup` 里的每个标签是否都按顺序闭合，并且只用了允许的标签。
+    """
     stack: list[str] = []
     for match in _TAG.finditer(markup):
         name = match.group(1)
@@ -188,7 +221,12 @@ def balanced(markup: str) -> bool:
 
 def to_html(markdown: str) -> str:
     """Markdown (the subset models actually write) as Telegram HTML. May return markup that is not
-    well formed for unusual input; `balanced()` tells, and the caller falls back to plain text."""
+    well formed for unusual input; `balanced()` tells, and the caller falls back to plain text.
+
+    Markdown（模型实际写出来的那个子集）转成 Telegram 的 HTML。遇到不寻常的输入，可能返回格式不良好
+    的标记；`balanced()` 能判断，调用方再退回用纯文本。
+    """
+    # NUL：见 `_emphasis`
     lines = markdown.replace("\x00", "").replace("\r\n", "\n").split("\n")  # NUL: see `_emphasis`
     out: list[str] = []
     i = 0
@@ -236,15 +274,23 @@ def to_html(markdown: str) -> str:
 
 def _plain_pieces(text: str) -> list[Piece]:
     """`text` as it is, in pieces that stay under `LIMIT` however much escaping makes of them (a
-    character grows to at most five: `&` becomes `&amp;`)."""
+    character grows to at most five: `&` becomes `&amp;`).
+
+    原样的 `text`，切成不管转义后变多长都不超过 `LIMIT` 的块（一个字符最多变成五个：`&` 变成 `&amp;`）。
+    """
     return [Piece(html.escape(part, quote=False), part) for part in _hard_wrap(text, LIMIT // 5)]
 
 
 def render(text: str) -> list[Piece]:
-    """The message as pieces ready to send, each short enough for Telegram."""
+    """The message as pieces ready to send, each short enough for Telegram.
+
+    把消息渲染成可以直接发送的若干块，每块都短到 Telegram 能接受。
+    """
     pieces: list[Piece] = []
     # NUL stands in for a link's markup while a line is converted; a NUL in the text would be taken
     # for one of those stand-ins. Telegram cannot show it anyway.
+    # 转换一行时，用 NUL 代替链接的标记；文本里本身有 NUL，会被当成这些替身。反正 Telegram 也显示不
+    # 了它。
     pending = split_markdown(text.replace("\x00", "").strip() or "(empty message)")
     while pending:
         chunk = pending.pop(0)
@@ -252,6 +298,7 @@ def render(text: str) -> list[Piece]:
         if len(markup) > LIMIT or len(chunk) > LIMIT:
             # Too long once rendered: cut the Markdown smaller and retry, unless that makes no
             # headway (then nothing short of plain text will do).
+            # 渲染之后太长了：把 Markdown 切得更小再试，除非这样也没有进展（那就只剩纯文本一条路了）。
             smaller = split_markdown(chunk, max(100, len(chunk) // 2)) if len(chunk) > 200 else []
             if smaller and max(len(piece) for piece in smaller) < len(chunk):
                 pending = [*smaller, *pending]

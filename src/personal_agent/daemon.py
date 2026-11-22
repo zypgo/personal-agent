@@ -13,6 +13,20 @@ The agent sleeps most of the time. This process does a few cheap things in a loo
 Nothing is held in memory that the database does not also hold, so killing the process at any
 moment loses nothing: leases expire, interrupted runs are repaired by the next run, and
 messages whose delivery is unclear are surfaced instead of resent.
+
+一直开着的循环，以及一次性命令用来运行 agent 的引擎。
+
+agent 大部分时间在睡觉。这个进程在一个循环里做几件廉价的事：
+
+- worker 从收件箱领取已就绪的事件，运行 harness（同时跑几个会话，每个会话同一时间只有一次运行）；
+- 调度器把到期的定时器变成事件（并且每晚把记忆整理排进队列）；
+- 分发器投递发件箱里的消息（安静时段和限流在那里生效）；
+- 日常维护关掉没人回答的审批，并写下心跳；
+- 每天一次，维护把超过保留期的已完成记录清掉（maintenance.py），每小时把没有别的东西在轮转的日志裁小
+  （logs.py）。
+
+内存里不放任何数据库里没有的东西，所以任何时刻杀掉进程都不会丢东西：租约会过期，被打断的运行由下一次
+运行修复，投递情况不明的消息会被呈现出来，而不是被重发。
 """
 
 from __future__ import annotations
@@ -53,7 +67,10 @@ ARTIFACT_CHECK_S = 86400.0
 
 
 class _Wakeups:
-    """Lets any part of the process wake every idle loop at once (new event, new message)."""
+    """Lets any part of the process wake every idle loop at once (new event, new message).
+
+    让进程里的任何部分，都能一次唤醒所有空闲的循环（新事件、新消息）。
+    """
 
     def __init__(self) -> None:
         self._events: set[asyncio.Event] = set()
@@ -74,7 +91,11 @@ class _Wakeups:
 
 class Service(Protocol):
     """Something that runs next to the loops for as long as the daemon does: a chat-app poller,
-    the web server. It is restarted with backoff if it crashes, and cancelled on shutdown."""
+    the web server. It is restarted with backoff if it crashes, and cancelled on shutdown.
+
+    在守护进程存在期间，和各个循环并排运行的东西：聊天应用的轮询器、web 服务器。崩溃时会带退避地重启，
+    关闭时被取消。
+    """
 
     name: str
 
@@ -121,8 +142,12 @@ class Daemon:
         self._ready = asyncio.Event()
 
     # ---- control ----------------------------------------------------------------------
+    # ---- 控制 ----
     def wake(self) -> None:
-        """Something new is waiting: every idle loop checks right now instead of at its next tick."""
+        """Something new is waiting: every idle loop checks right now instead of at its next tick.
+
+        有新东西在等：每个空闲的循环现在就检查，而不是等到下一次滴答。
+        """
         self._wake.fire()
 
     @property
@@ -134,7 +159,10 @@ class Daemon:
         self._wake.fire()
 
     def submit(self, event: NewEvent) -> AddResult:
-        """The way channels hand work to the agent: records the event durably, then wakes a worker."""
+        """The way channels hand work to the agent: records the event durably, then wakes a worker.
+
+        渠道把工作交给 agent 的方式：先持久地记下事件，再唤醒一个 worker。
+        """
         result = self.app.inbox.add(event)
         self.wake()
         return result
@@ -143,6 +171,7 @@ class Daemon:
         await self._ready.wait()
 
     # ---- the loop ---------------------------------------------------------------------
+    # ---- 循环 ----
     async def run(self) -> None:
         if not self.lock.acquire():
             raise AlreadyRunning(self.lock.holder_pid())
@@ -180,6 +209,8 @@ class Daemon:
             # Cancellation and a failed service startup take the same shutdown path as stop().
             # Releasing the engine lock while its workers survive would let a replacement
             # recover their leases and execute the same work concurrently.
+            # 取消和服务启动失败，走的是和 stop() 同一条关闭路径。如果在它的 worker 还活着时就释放引
+            # 擎锁，替代的进程就会接手它们的租约，并同时执行同样的工作。
             self.stop()
             shutdown = asyncio.create_task(
                 self._finish_shutdown(tasks), name=f"shutdown-{self.app.space_id}"
@@ -189,6 +220,8 @@ class Daemon:
                 try:
                     # A parent may cancel a child that already entered its own finally block.
                     # The engine lock remains held until that child's workers actually stop.
+                    # 父任务可能会取消一个已经进入自己 finally 块的子任务。引擎锁一直保持到那个子任
+                    # 务的 worker 真正停下为止。
                     await asyncio.shield(shutdown)
                     break
                 except asyncio.CancelledError:
@@ -210,7 +243,10 @@ class Daemon:
                 log.info("daemon stopped")
 
     async def _start_mcp(self) -> None:
-        """Connect the MCP servers in the background, so the first run does not wait for them."""
+        """Connect the MCP servers in the background, so the first run does not wait for them.
+
+        在后台连接 MCP 服务器，这样第一次运行就不用等它们。
+        """
         try:
             await self.app.mcp.prepare()
         except Exception:
@@ -222,6 +258,9 @@ class Daemon:
             # Let runs that are in flight finish; anything slower is cancelled, which releases its
             # events untouched (no attempt used) for the next process. The upkeep stops between two
             # batches and is waited for too: the database must not be closed under it.
+            # 让正在进行的运行跑完；更慢的就取消，取消会把它的事件原封不动地放回去（不消耗尝试次数），
+            # 留给下一个进程。日常维护在两批之间停下，也要等它结束：不能在它还在用数据库时就把数据库
+            # 关掉。
             _, pending = await asyncio.wait(workers, timeout=self.grace_s)
             for task in pending:
                 task.cancel()
@@ -238,6 +277,7 @@ class Daemon:
             await asyncio.wait_for(event.wait(), seconds)
 
     # ---- loops ------------------------------------------------------------------------
+    # ---- 各个循环 ----
     async def _worker_loop(self, index: int) -> None:
         worker = Worker(self.app, owner=f"daemon-{os.getpid()}-{index}")
         with self._wake.listener() as event:
@@ -258,6 +298,7 @@ class Daemon:
 
     def _after_batch(self, result: WorkResult) -> None:
         self.stats.batches += 1
+        # 这次运行可能排了消息或后续事件
         self.wake()  # the run may have queued messages or follow-up events
 
     async def _scheduler_loop(self) -> None:
@@ -321,7 +362,11 @@ class Daemon:
     async def _upkeep_loop(self) -> None:
         """Once a day, remove finished records past their retention; once an hour, cut back the
         logs nothing rotates. It runs on a thread, in small batches, so that nothing else waits for
-        it for long, and apart from housekeeping so that the heartbeat does not stop while it works."""
+        it for long, and apart from housekeeping so that the heartbeat does not stop while it works.
+
+        每天一次，清掉超过保留期的已完成记录；每小时一次，把没有别的东西在轮转的日志裁小。它跑在一个
+        线程里，分成小批，这样别的东西不会因它等很久，并且和日常维护分开，这样它工作时心跳不会停。
+        """
         logs_checked = float("-inf")
         artifacts_checked = float("-inf")
         with self._wake.listener() as event:
@@ -379,9 +424,14 @@ class Daemon:
 
 
 # ---- who runs the agent for a CLI command --------------------------------------------------
+# ---- 谁来给一个 CLI 命令运行 agent ----
 class Engine:
     """Either this process runs the agent (inline), or an already-running daemon does and this
-    process only submits events and shows what comes back (client mode)."""
+    process only submits events and shows what comes back (client mode).
+
+    要么是这个进程自己运行 agent（内联），要么是一个已经在运行的守护进程来运行，而这个进程只提交事件、
+    显示回来的结果（客户端模式）。
+    """
 
     def __init__(self, app: App, lock: EngineLock | None, holder_pid: int | None = None) -> None:
         self.app = app
@@ -424,6 +474,11 @@ class Engine:
 
         Inline: run it here. Client mode: wait for the daemon to do it, calling `tick` (deliver
         messages) as time passes. Events waiting to retry later are not waited for.
+
+        把一个会话里准备好的一切处理完。
+
+        内联：就在这里运行。客户端模式：等守护进程去做，随着时间流逝调用 `tick`（投递消息）。在等着
+        稍后重试的事件，不会去等。
         """
         if self.inline:
             try:

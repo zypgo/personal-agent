@@ -1,4 +1,7 @@
-"""Offline whole-instance snapshots: directory + checked manifest, no unsafe archive extraction."""
+"""Offline whole-instance snapshots: directory + checked manifest, no unsafe archive extraction.
+
+离线的整个实例快照：一个目录加一份经过校验的清单，不做不安全的归档解压。
+"""
 
 from __future__ import annotations
 
@@ -60,7 +63,10 @@ def _check_database(path: Path) -> None:
 
 
 def create_snapshot(root: App, target: Path) -> dict[str, Any]:
-    """All engines must be stopped. Secrets are retained privately, never printed."""
+    """All engines must be stopped. Secrets are retained privately, never printed.
+
+    所有引擎都必须已经停止。密钥私下保留，绝不打印。
+    """
     source, target = root.paths.home.resolve(), target.expanduser().absolute()
     target = target.parent.resolve() / target.name
     if target.exists() or target.is_symlink():
@@ -86,6 +92,7 @@ def create_snapshot(root: App, target: Path) -> dict[str, Any]:
                 base = Path(directory)
                 relative = base.relative_to(source)
                 # Omit operational output only at a space's data root, never inside workspaces.
+                # 只在一个空间的数据根目录里省略运行产生的输出，绝不在工作区里省略。
                 is_home = base == source or any(base == app.paths.home for app in apps)
                 children[:] = sorted(
                     child for child in children if not (is_home and child in omitted)
@@ -191,9 +198,13 @@ def verify_snapshot(source: Path) -> dict[str, Any]:
 
 
 def restore_snapshot(source: Path, target: Path) -> dict[str, Any]:
-    """Verify first, restore only to a new home; the source is never altered."""
+    """Verify first, restore only to a new home; the source is never altered.
+
+    先校验，只还原到一个新的家目录；源头绝不会被改动。
+    """
     source, target = source.expanduser().absolute(), target.expanduser().absolute()
     # Resolve parent aliases without accepting a symlink as the snapshot itself.
+    # 解析父路径上的别名，但不接受把符号链接本身当作快照。
     source = source.parent.resolve() / source.name
     target = target.parent.resolve() / target.name
     manifest = verify_snapshot(source)
@@ -221,7 +232,10 @@ def restore_snapshot(source: Path, target: Path) -> dict[str, Any]:
 
 
 def _fence_restored_authority(home: Path, databases: list[str]) -> None:
-    """An older snapshot must never resurrect a revoked device or authorize a past action."""
+    """An older snapshot must never resurrect a revoked device or authorize a past action.
+
+    旧的快照绝不能让一台已撤销的设备复活，也不能授权一个过去的操作。
+    """
     now = time.time()
     root = sqlite3.connect(home / "state.db")
     try:

@@ -2,6 +2,10 @@
 
 Shared by the commands (`pa status`) and by the chat's slash commands (`/status`), so the two can
 never say different things.
+
+终端里显示的 agent 状态。
+
+由各个命令（`pa status`）和聊天里的斜杠命令（`/status`）共用，所以两边永远不会说出不同的话。
 """
 
 from __future__ import annotations
@@ -20,7 +24,10 @@ if TYPE_CHECKING:
 
 
 def show_status(app: App) -> None:
-    """The agent, its queues, its runs and what it has cost."""
+    """The agent, its queues, its runs and what it has cost.
+
+    agent、它的队列、它的运行，以及花了多少钱。
+    """
     now = app.clock.now()
     cfg = app.config
     say(
@@ -73,7 +80,7 @@ def _counts(counts: dict[str, int]) -> str:
 
 
 def show_runs(app: App, limit: int) -> None:
-    """The most recent runs, newest first."""
+    """The most recent runs, newest first.  最近的几次运行，最新的在前。"""
     now = app.clock.now()
     rows = table("id", "when", "session", "profile", "status", "calls", "tools", "cost")
     for run in app.runs.recent(limit):
@@ -91,7 +98,10 @@ def show_runs(app: App, limit: int) -> None:
 
 
 def show_approvals(app: App, *, include_decided: bool) -> None:
-    """The actions waiting for the owner's yes or no (and, if asked, the answered ones too)."""
+    """The actions waiting for the owner's yes or no (and, if asked, the answered ones too).
+
+    等着主人回答“可以”或“不可以”的操作（如果要求，也包括已经回答过的）。
+    """
     now = app.clock.now()
     found = app.approvals.recent(30) if include_decided else app.approvals.pending()
     if not found:

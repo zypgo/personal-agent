@@ -1,4 +1,7 @@
-"""Explicit encrypted whole-instance backup operations; imports stay light for CLI help."""
+"""Explicit encrypted whole-instance backup operations; imports stay light for CLI help.
+
+明确的加密整实例备份操作；导入保持轻量，不拖慢 CLI 的帮助。
+"""
 
 from __future__ import annotations
 

@@ -11,6 +11,10 @@ class ChannelError(Exception):
 
     Anything else a channel raises means the outcome is unknown (the message may have gone
     out), and the dispatcher will not blindly resend it.
+
+    `Channel.send` 在消息确定没有送达时抛出。
+
+    渠道抛出的其他任何异常，都表示结果未知（消息可能已经发出去了），分发器不会盲目重发。
     """
 
     def __init__(
@@ -33,6 +37,11 @@ class ChannelCapabilities:
 
     Optional metadata: third-party channels without it retain their existing contract and their
     capabilities are unknown. Adding a flag never grants permission or changes delivery policy.
+
+    声明的功能，不代表某个已配置的渠道已经连上。
+
+    可选的元数据：没有它的第三方渠道沿用原来的约定，它们的能力视为未知。加一个标志，绝不会授予权限，
+    也不会改变投递策略。
     """
 
     text: bool = True
@@ -49,5 +58,8 @@ class Channel(Protocol):
     name: str
 
     async def send(self, message: OutMessage) -> None:
-        """Deliver one message. Returning normally means the channel confirmed delivery."""
+        """Deliver one message. Returning normally means the channel confirmed delivery.
+
+        投递一条消息。正常返回，表示渠道确认已送达。
+        """
         ...

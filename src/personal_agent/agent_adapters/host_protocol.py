@@ -1,6 +1,10 @@
 """Small provider boundary shared by local/remote agent hosts.
 
 Providers execute an existing native agent. They never acquire work or grant approvals.
+
+本地和远端 agent host 共用的一道小小的提供方边界。
+
+提供方只负责执行一个现成的原生 agent。它们从不自己领活，也从不授予审批。
 """
 
 from __future__ import annotations
@@ -44,5 +48,10 @@ class NativeProvider(Protocol):
 
         Persist phase/process/session/turn changes with callbacks.state. Never restart a
         lost turn automatically. A denied or unavailable approval cannot become consent.
+
+        只有提供方进程已经结束，才返回确定的结果。
+
+        阶段、进程、会话、轮次的变化，通过 callbacks.state 持久化。丢了的一轮，绝不自动重启。被拒绝
+        或用不了的审批，不能变成同意。
         """
         ...
