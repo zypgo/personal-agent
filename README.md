@@ -25,6 +25,17 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zypgo/personal-agent/releases/download/product-film-v2/Qixu_Product_Film_1080p.mp4">
+    <img src="docs/assets/qixu-product-film.png" alt="Watch the Qixu product film: delegate from your phone, connect AI agents, and follow through" width="860">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/zypgo/personal-agent/releases/download/product-film-v2/Qixu_Product_Film_1080p.mp4"><strong>▶ Meet Qixu in 80 seconds · Watch / download</strong></a><br>
+  1:20 · 1080p · Mandarin narration and Chinese captions
+</p>
+
+<p align="center">
   <img src="docs/assets/qixu-desktop.png" alt="Qixu in a desktop browser: the conversation in the middle, the task panel docked on the right" width="860">
 </p>
 

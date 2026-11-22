@@ -25,6 +25,17 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zypgo/personal-agent/releases/download/product-film-v2/Qixu_Product_Film_1080p.mp4">
+    <img src="docs/assets/qixu-product-film.png" alt="Qixu の製品紹介動画：スマートフォンで依頼、AI が連携、進捗を追跡" width="860">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/zypgo/personal-agent/releases/download/product-film-v2/Qixu_Product_Film_1080p.mp4"><strong>▶ 80 秒でわかる Qixu · 視聴 / ダウンロード</strong></a><br>
+  1:20 · 1080p · 中国語ナレーション・字幕
+</p>
+
+<p align="center">
   <img src="docs/assets/qixu-desktop.png" alt="デスクトップのブラウザで見る栖序：中央に会話、右側にタスクパネル" width="860">
 </p>
 

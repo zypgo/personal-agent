@@ -25,6 +25,17 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zypgo/personal-agent/releases/download/product-film-v2/Qixu_Product_Film_1080p.mp4">
+    <img src="docs/assets/qixu-product-film.png" alt="觀看栖序產品宣傳片：手機派工、AI 接力、持續跟進" width="860">
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/zypgo/personal-agent/releases/download/product-film-v2/Qixu_Product_Film_1080p.mp4"><strong>▶ 80 秒，認識栖序 · 觀看 / 下載</strong></a><br>
+  1:20 · 1080p · 中文旁白與字幕
+</p>
+
+<p align="center">
   <img src="docs/assets/qixu-desktop.png" alt="桌面瀏覽器裡的栖序：對話在中間，任務面板固定在右側" width="860">
 </p>
 

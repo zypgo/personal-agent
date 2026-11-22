@@ -524,7 +524,23 @@ def test_the_env_file_of_the_checkout_itself_is_always_looked_at(world):
 
 
 @pytest.mark.parametrize(
-    "name", [".env", "app/.env.local", "id.pem", "tls/server.key", "data/app.sqlite3", "cache.db"]
+    "name",
+    [
+        ".env",
+        "app/.env.local",
+        "id.pem",
+        "tls/server.key",
+        "tls/client.p12",
+        "tls/client.pfx",
+        "data/app.sqlite",
+        "data/app.sqlite3",
+        "cache.db",
+        *[
+            f"data/app.{extension}-{sidecar}"
+            for extension in ("db", "sqlite", "sqlite3")
+            for sidecar in ("wal", "shm", "journal")
+        ],
+    ],
 )
 def test_files_that_must_not_be_published_are_refused(world, name):
     world.commit("one", {"README.md": "one\n"})
@@ -536,6 +552,36 @@ def test_files_that_must_not_be_published_are_refused(world, name):
 
     assert result.code == 1 and name in result.err
     assert world.remote_tip() is None
+
+
+def test_deleted_database_journal_in_history_still_blocks_an_update(world):
+    world.plain()
+    assert world.export().code == 0
+    published = world.remote_tip()
+    world.commit("save local journal", {"data/app.sqlite3-wal": "private local rows\n"})
+    world.commit("remove local journal", {"data/app.sqlite3-wal": None})
+
+    result = world.export()
+
+    assert result.code == 1 and "data/app.sqlite3-wal" in result.err
+    assert world.remote_tip() == published
+
+
+def test_git_ignores_local_databases_sidecars_and_certificate_bundles(world):
+    (world.local / ".gitignore").write_bytes((ROOT / ".gitignore").read_bytes())
+    private_files = [
+        "tls/client.p12",
+        "tls/client.pfx",
+        *[
+            f"data/app.{extension}{suffix}"
+            for extension in ("db", "sqlite", "sqlite3")
+            for suffix in ("", "-wal", "-shm", "-journal")
+        ],
+    ]
+
+    ignored = sh("check-ignore", "--no-index", "--", *private_files, cwd=world.local)
+
+    assert set(ignored.splitlines()) == set(private_files)
 
 
 @pytest.mark.parametrize("name", [".env.example", ".env.sample", "docs/env.md", "keys.md"])

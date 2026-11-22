@@ -69,7 +69,8 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ".github/workflows"
 NOREPLY = re.compile(r"[0-9]+\+[A-Za-z0-9-]+@users\.noreply\.github\.com", re.IGNORECASE)
 FORBIDDEN_PATH = re.compile(
-    r"(^|/)\.env($|\.(?!example$|sample$|template$))|\.(pem|key|p12|pfx|sqlite3?|db)$",
+    r"(^|/)\.env($|\.(?!example$|sample$|template$))|\.(pem|key|p12|pfx)$"
+    r"|\.(sqlite3?|db)(-(wal|shm|journal))?$",
     re.IGNORECASE,
 )
 MAX_BLOB_BYTES = 5 * 1024 * 1024
