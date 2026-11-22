@@ -1,4 +1,5 @@
 # Allowlist build inputs: never upload the agent's data, credential files or reference clones.
+# 用白名单列出构建输入：绝不上传 agent 的数据、凭据文件或参考克隆。
 **
 !Dockerfile
 !pyproject.toml

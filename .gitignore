@@ -1,4 +1,4 @@
-# --- secrets (never commit) ---
+# --- secrets (never commit) / 秘密（绝不提交）---
 .env
 .env.*
 !.env.example
@@ -7,7 +7,7 @@
 secrets.*
 auth.json
 
-# --- local agent state (personal data!) ---
+# --- local agent state (personal data!) / 本地 agent 状态（个人数据！）---
 .pa-home/
 *.db
 *.db-wal
@@ -15,11 +15,12 @@ auth.json
 *.sqlite3
 
 # --- third-party reference clones (read-only study material; see references/README.md) ---
+# --- 第三方参考克隆（只读的学习材料；见 references/README.md）---
 /references/*
 !/references/README.md
 !/references/SOURCES.lock
 
-# --- python ---
+# --- python / Python ---
 __pycache__/
 *.py[cod]
 .venv/
@@ -33,10 +34,10 @@ dist/
 build/
 *.egg-info/
 
-# --- node (web tooling, if any) ---
+# --- node (web tooling, if any) / node（网页工具，如果有）---
 node_modules/
 
-# --- editors / os ---
+# --- editors / os / 编辑器和操作系统 ---
 .DS_Store
 .idea/
 .vscode/
