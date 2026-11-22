@@ -37,6 +37,7 @@ const PAGE_VERSION = new URL(import.meta.url).searchParams.get("v") ?? "";
 const STICK_PX = 140;
 const KEPT_NOTHING =
   "配对已完成，但浏览器没有保留登录状态。请允许此网站使用 Cookie，并确认使用的是同一个访问地址。";
+const INCOMPLETE_PAIRING = "配对链接不完整，或不是当前助理的链接。请重新复制完整链接或代码。";
 const THEMES = ["auto", "light", "dark"];
 
 const root = document.getElementById("app");
@@ -171,9 +172,43 @@ async function main() {
   await start();
 }
 
-async function start(notice = "", { paired = false } = {}) {
-  const code = takePairingCode();
-  let problem = notice;
+let starting = null;
+let startingCode = "";
+function hasPairingFragment() { return new URLSearchParams(location.hash.slice(1)).has("pair"); }
+
+// A hash change or a repeated click must not redeem the same one-time link twice. A different
+// fragment arriving during sign-in is left in the address until the current request finishes.
+// 地址里的片段变了，或者重复点击，都不能把同一条一次性链接兑换两次。登录过程中又来了一个不同的
+// 片段，就先留在地址栏里，等当前这次请求结束再处理。
+function start(notice = "", options = {}) {
+  if (starting) return options.code && options.code !== startingCode ? starting.then(() => start(notice, options)) : starting;
+  startingCode = options.code || parsePairing(location.hash, location.origin) || "";
+  starting = startOnce(notice, options).finally(() => {
+    const completedCode = startingCode;
+    startingCode = "";
+    starting = null;
+    if (hasPairingFragment()) {
+      if (parsePairing(location.hash, location.origin) === completedCode) takePairingCode();
+      else void start();
+    }
+  });
+  return starting;
+}
+
+async function startOnce(notice = "", { paired = false, code: suppliedCode = "" } = {}) {
+  const hadPairing = hasPairingFragment();
+  const code = suppliedCode || takePairingCode();
+  if (suppliedCode && parsePairing(location.hash, location.origin) === suppliedCode) takePairingCode();
+  let problem = hadPairing && !code ? INCOMPLETE_PAIRING : notice;
+  if (code || hadPairing) {
+    // This may replace an existing account. Stop its stream and cancel every old response before
+    // changing the cookie; otherwise equal turn IDs in two personal spaces can reveal old text.
+    // 这可能会换掉一个已有的账号。先停掉它的事件流、取消所有旧的响应，再去改 cookie；否则两个个人
+    // 空间里相同的 turn id，可能让旧的文字露出来。
+    teardownChat();
+    session = null;
+    root.replaceChildren(h("main", { class: "pair" }, h("p", { role: "status", text: "正在连接你的账号…" })));
+  }
   if (code) {
     try {
       await api("/api/pair", { method: "POST", json: { code } });
@@ -193,7 +228,9 @@ async function start(notice = "", { paired = false } = {}) {
     return showPairing(paired ? KEPT_NOTHING : problem);
   }
   document.title = pageTitle(session.agent);
-  await showChat(problem);
+  // A bad/used link must not pretend that an existing login is the identity from that link.
+  // 一条坏掉的、或者已经用过的链接，不能让人以为当前已有的登录，就是那条链接所代表的身份。
+  await showChat(problem ? `当前设备已有登录。${problem} 请在菜单中核对当前账号。` : "");
 }
 
 /**
@@ -202,7 +239,7 @@ async function start(notice = "", { paired = false } = {}) {
  * 地址里的配对码（`#pair=...`），立刻从地址栏和历史记录里取走。
  */
 function takePairingCode() {
-  const code = parsePairing(location.hash);
+  const code = parsePairing(location.hash, location.origin);
   if (location.hash && location.hash !== "#assistant-inbox") history.replaceState(null, "", location.pathname + location.search);
   return code;
 }
@@ -224,16 +261,16 @@ function showPairing(problem = "") {
   const form = h("form", { class: "pair-form" }, input, button);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const code = parsePairing(input.value);
+    if (button.disabled) return;
+    const code = parsePairing(input.value, location.origin);
     if (!code) {
-      error.textContent = "配对链接或代码不完整，请复制完整内容。";
+      error.textContent = INCOMPLETE_PAIRING;
       return;
     }
     button.disabled = true;
     error.textContent = "";
     try {
-      await api("/api/pair", { method: "POST", json: { code } });
-      await start("", { paired: true });
+      await start("", { code });
     } catch (failure) {
       error.textContent = failure.message;
       button.disabled = false;
@@ -1612,4 +1649,5 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) { live?.reconnect(); void ui?.cards?.refresh(); }
 });
 
+window.addEventListener("hashchange", () => { if (hasPairingFragment()) void start(); });
 main();

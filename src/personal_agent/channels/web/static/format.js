@@ -89,17 +89,42 @@ export function pageTitle(agent, unread = 0) {
   return (unread ? `(${unread}) ` : "") + name;
 }
 
+// The two server-issued formats: legacy browser links and identity-bound device links.
+// 服务器签发的两种格式：旧的浏览器链接，和绑定了身份的设备链接。
+const PAIRING_CODE = /^(?:[A-Za-z0-9_-]{32}|[A-Za-z0-9_-]{43})$/;
+
 /**
- * A pairing code out of whatever the owner pasted: the whole link, or just the code.
+ * A complete pairing link, never a recovery code or a partial token from a wrapped URL.
  *
- * 从主人粘贴的任何东西里取出配对码：整个链接，或者只有码。
+ * 一个完整的配对链接；恢复码，或者被换行折断的网址里的半截令牌，都不算。
  */
-export function parsePairing(text) {
+export function parsePairingLink(text, origin = "") {
+  // A terminal may wrap a long URL onto another line. Validate the complete rejoined URL;
+  // spaces, encoded whitespace and a missing tail still fail, instead of sending a prefix.
+  // 终端可能把很长的网址折到下一行。这里校验拼回去的完整网址；
+  // 有空格、编码过的空白、或者缺了结尾，仍然不通过，而不是把一个前缀发出去。
+  const value = String(text ?? "").trim().replace(/[\r\n]/g, "");
+  if (!value || /\s/.test(value)) return null;
+  let hash = value;
+  if (!value.startsWith("#")) {
+    try {
+      const url = new URL(value);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || (origin && url.origin !== origin)) return null;
+      hash = url.hash;
+    } catch { return null; }
+  }
+  const codes = new URLSearchParams(hash.slice(1)).getAll("pair");
+  return codes.length === 1 && PAIRING_CODE.test(codes[0]) ? codes[0] : null;
+}
+
+/**
+ * A complete link for this instance, or a bare pairing code.
+ *
+ * 属于这个实例的完整链接，或者一个单独的配对码。
+ */
+export function parsePairing(text, origin = "") {
   const value = String(text ?? "").trim();
-  if (!value) return null;
-  const inLink = /[#&?]pair=([A-Za-z0-9_-]{16,128})(?![A-Za-z0-9_-])/.exec(value);
-  if (inLink) return inLink[1];
-  return /^[A-Za-z0-9_-]{16,128}$/.test(value) ? value : null;
+  return parsePairingLink(value, origin) || (PAIRING_CODE.test(value) ? value : null);
 }
 
 /**

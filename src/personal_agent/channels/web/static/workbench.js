@@ -1,5 +1,6 @@
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
 import { createProductShell } from "./product-shell.js";
+import { parsePairingLink } from "./format.js";
 // API boundaries are documented in workbench.d.ts. No credential is stored in browser storage.
 // API 边界记录在 workbench.d.ts 里。浏览器存储里不保存任何凭据。
 /** @typedef {{id:string, display_name:string, is_admin:boolean, authz_version?:number}} Principal */
@@ -39,7 +40,19 @@ const artifactUrls = new Set();
 // 在做任何网络工作之前，先把 URL 片段取走。它绝不进入存储或 API 的 URL。
 const fragment = new URLSearchParams(location.hash.slice(1));
 state.pendingInvite = fragment.get("invite") || "";
-if (location.hash) history.replaceState(null,"",location.pathname + location.search);
+// Pairing belongs to the chat's login route. Do not silently erase its one-time credential
+// when a copied link was opened from the workspace instead of the home page.
+// 配对属于聊天页的登录流程。复制来的链接如果是在工作台、而不是首页打开的，不能悄悄把里面那个
+// 一次性凭据抹掉。
+function forwardPairingLink() {
+  if (!new URLSearchParams(location.hash.slice(1)).has("pair")) return false;
+  const target = "/" + location.hash;
+  history.replaceState(null,"",location.pathname + location.search);
+  location.replace(target);
+  return true;
+}
+const pairingRedirect = forwardPairingLink();
+if (!pairingRedirect && location.hash) history.replaceState(null,"",location.pathname + location.search);
 
 function node(tag, text = "", className = "") {
   const result = document.createElement(tag);
@@ -68,6 +81,7 @@ function readable(error) {
   if(error?.status === 409) return "内容已经变化，请刷新后再试。填写的内容还在。";
   if(error?.status === 422) return "请检查填写的内容后再提交。";
   if(error?.status === 429) return "试得有点频繁了，过一分钟再试。";
+  if(error?.status === 403 && error.about === "pairing") return "这条配对链接无效、已过期或已经使用。请重新生成本人设备配对链接。";
   if(error?.status === 400 && error.message === DEAD_CODE) return error.about === "recovery" ? "恢复码不对，或者已经用过了。" : "这条邀请已经失效：用过了，或者超过 24 小时。请让邀请你的人重新发一条。";
   if(error?.status === 400 && error.message === TOO_MANY_INVITES) return "还没用的邀请太多了。等对方用掉，或者到“项目与成员”页点“撤销还没用的邀请”，再生成新的。";
   if(error?.status === 401 || error?.status === 403) return "没有权限，请重新登录或换个空间。";
@@ -242,7 +256,7 @@ function renderInvite() {
   // 码是随链接来的，已经填好了：没有什么需要输入的。
   $("enroll-code-field").hidden = Boolean(code) && !dead;
   $("enroll-submit").textContent = known ? "加入并开始对话" : "创建账号并加入";
-  $("recover-hint").textContent = known ? "也可以在已登录的设备上生成配对链接，在这台设备打开它，再回来打开这条邀请。" : "还有已登录的设备？在那台设备的「设备与账号」页面生成配对链接，在这里打开。";
+  $("recover-hint").textContent = known ? "也可以在这里粘贴本人设备的完整配对链接，登录后继续加入项目。" : "还有已登录的设备？在那台设备的「设备与账号」页面生成配对链接，在这里粘贴完整链接也能登录。";
   if (dead) input("enroll-code").value = "";
   $("join-banner").hidden = !code;
   $("join-title").textContent = dead ? "这条邀请已经失效" : inside ? `你已经在「${seen.space_name}」里了` : known ? `加入「${seen.space_name}」` : "加入新的项目";
@@ -851,16 +865,30 @@ bindForm("enroll-form",async f => {
   else enterProject(joined);
 });
 bindForm("recover-form",async f => {
-  try {await api("/api/v3/recover",{method:"POST",body:{code:field(f,"code").value.trim()}});}
-  catch(error) {error.about="recovery";throw error;}
-  f.reset();state.space="";
+  const value = field(f,"code").value.trim();
+  const pairing = parsePairingLink(value, location.origin);
+  if (!pairing && (/^(?:#|[a-z][a-z\d+.-]*:)/i.test(value) || /[#&?]pair=/.test(value))) {
+    throw new Error("配对链接不完整，或不是当前助理的链接。请重新复制完整链接；恢复码只需粘贴代码本身。");
+  }
+  try {await api(pairing ? "/api/pair" : "/api/v3/recover",{method:"POST",body:{code:pairing || value}});}
+  catch(error) {error.about=pairing ? "pairing" : "recovery";throw error;}
+  state.space="";
+  // A successful exchange does not prove that this browser retained its new session cookie.
+  // Keep the entered link and invitation until the authenticated follow-up confirms access.
+  // 兑换成功，并不能证明这个浏览器保留了新的会话 cookie。输入的链接和邀请先留着，等带登录态的
+  // 后续请求确认能访问了，再清掉。
+  if (!await loadMe()) throw new Error("浏览器没有保留登录状态。请允许此网站使用 Cookie，并使用同一个访问地址后重新生成登录链接或恢复码。");
+  f.reset();
   // They came with an invitation and have just shown who they are: go on into the project.
   // 他们是带着邀请来的，刚刚证明了自己是谁：继续进入项目。
   if(state.pendingInvite) {
     try {await acceptInvite();return;}
-    catch(error) {state.pendingInvite="";state.invite=null;if(await loadMe()) await refresh();notice(`已恢复访问，但没能加入项目：${readable(error)}`,true);return;}
+    catch(error) {
+      if (!await loadMe()) throw new Error("当前设备的登录状态已丢失，尚未加入项目。请重新登录后再接受邀请。");
+      state.pendingInvite="";state.invite=null;renderInvite();await refresh();notice(`已恢复访问，但没能加入项目：${readable(error)}`,true);return;
+    }
   }
-  if(await loadMe()) await refresh();notice("已恢复访问。请在设备页撤销丢失设备，并生成新的恢复码。");
+  await refresh();notice(pairing ? "已登录原账号。" : "已恢复访问。请在设备页撤销丢失设备，并生成新的恢复码。");
 });
 bindButton("accept-invite",async () => {
   if(state.invite?.unavailable) {state.pendingInvite="";state.invite=null;renderInvite();return;}
@@ -915,10 +943,11 @@ document.querySelector(".masthead").prepend(productShell.toggle);
 $("space-control-source").remove();
 $("notice").addEventListener("click",()=>notice(""));
 window.addEventListener("popstate",()=>run(followLocation));
+window.addEventListener("hashchange",forwardPairingLink);
 window.addEventListener("beforeunload",event=>{if(hasDrafts()){event.preventDefault();event.returnValue="";}});
 for(const id of ["task-form","space-form","invite-form","device-pair-form","node-invite-form"]) form(id).addEventListener("input",()=>{form(id).dataset.dirty="1";});
 showPanel();
 const syncScrolled=()=>{const scrolled=String(window.scrollY>64);if(document.documentElement.dataset.scrolled!==scrolled) document.documentElement.dataset.scrolled=scrolled;};
 window.addEventListener("scroll",syncScrolled,{passive:true});
 syncScrolled();
-run(openWorkspace);
+if (!pairingRedirect) run(openWorkspace);

@@ -69,6 +69,12 @@
 - 很长的“常用功能”“开发环境”“版本记录”，搬进了 [命令行常用功能](CLI.md)、[开发环境](DEVELOPMENT.md) 和 [版本记录](../CHANGELOG.md)，内容没有删。README 本身只留下认识它、跑起来、找到文档要的东西。
 - `tests/test_readme_languages.py` 看四个版本：链接和图片都在、语言切换互相指向、版本号是当前的、指向的文档一致、图片一致。
 
+### 合进来的：GitHub 上的 0.9.5（登录链接）
+
+- 这一天，GitHub 上的 `main` 也有人推了一个叫 0.9.5 的版本，修的是登录链接的复制、打开和账号恢复入口（[RELEASE_0_9_5_PAIRING.md](RELEASE_0_9_5_PAIRING.md)）。它和这边的 0.9.5（Host，[RELEASE_0_9_5.md](RELEASE_0_9_5.md)）重名，改的也不是同一处。
+- 0.10.0 把它合了进来：那个提交留在历史里，改动落在 `app.js`、`workbench.js`、`format.js` 和它们的测试上。两边自动合上了，要人来定的只有三处：`format.js` 里的 `parsePairing`、两处测试断言（都用 GitHub 上的写法），以及版本号和 README（用 0.10.0 的）。
+- 重名的两份说明都留着：这边的还叫 `RELEASE_0_9_5.md`，GitHub 上那份挪到了 `RELEASE_0_9_5_PAIRING.md`；版本记录里两条都有。
+
 ### 代码注释，英文和中文各一遍
 
 - 原来的英文注释一个字没动，中文紧跟在后面；行内注释写成“英文 / 中文”，一行放不下，中文放到上一行。涵盖：`src/personal_agent` 下的全部 Python（215 个文件）、`scripts/`、网页的 JS、TS、CSS、`tests/` 下的 218 个测试文件、`examples/`，以及 `pyproject.toml`、`railway.toml`、`.env.example`、`Dockerfile`、`.dockerignore`、`.gitignore`、两个场景文件和两个 shell 脚本里的注释。
@@ -102,4 +108,4 @@ uv tool install --python 3.13 --reinstall /path/to/personal-agent
 pa --version
 ```
 
-要回退到 0.9.5，换回代码就行：数据库没有变化。回退之后，任务回到对话的最下面，派给 Codex 的活又用 Codex 自己的设置。
+要回退到 0.9.5，换回代码就行：数据库没有变化。回退之后，任务回到对话的最下面，派给 Codex 的活又用 Codex 自己的设置。（0.9.5 有两个，登录链接的修复和 Host 的修复都在 0.10.0 里；只想回到其中一个，要按提交来，不是按版本号。）
