@@ -1,4 +1,7 @@
-"""`pa skills`, the starter skills that `pa init` adds, and what `pa doctor` says about skills."""
+"""`pa skills`, the starter skills that `pa init` adds, and what `pa doctor` says about skills.
+
+`pa skills`、`pa init` 添加的入门技能，以及 `pa doctor` 对技能说了什么。
+"""
 
 from __future__ import annotations
 
@@ -47,6 +50,7 @@ def test_init_adds_the_starter_skills_once(home):
 
 
 # ---- list / show --------------------------------------------------------------------------------
+# ---- 列出 / 查看 ----
 def test_with_no_skills_the_list_says_how_to_add_some(wired):
     wired()
     result = invoke("skills")
@@ -77,7 +81,7 @@ def test_show_prints_the_instructions_and_the_files(wired):
     assert "pdf-tools" in out and "license: MIT" in out
     assert "files: scripts/extract.py" in out
     assert "Run the extractor, then summarise." in out
-    assert "name: pdf-tools" not in out  # the front matter is not repeated
+    assert "name: pdf-tools" not in out  # the front matter is not repeated / 头部信息不会被重复
 
 
 def test_show_for_an_unknown_name_fails(wired):
@@ -113,6 +117,7 @@ def test_validate_rejects_a_bad_folder(tmp_path):
 
 
 # ---- install / remove -------------------------------------------------------------------------------
+# ---- 安装 / 移除 ----
 def test_install_shows_the_review_and_asks_first(wired, tmp_path):
     app = wired()
     source = make_source(tmp_path / "src", **{"scripts/run.py": "print(1)"})

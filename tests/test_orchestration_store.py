@@ -1,4 +1,7 @@
-"""State-machine, authority and crash recovery boundaries for remote orchestration."""
+"""State-machine, authority and crash recovery boundaries for remote orchestration.
+
+远程编排的状态机、权限和崩溃恢复的边界。
+"""
 
 from __future__ import annotations
 

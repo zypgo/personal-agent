@@ -2,6 +2,10 @@
 that says why. Skills come from other people (a download, a folder someone dropped in), and the
 loader reads every one of them each time the agent starts: a file that makes the reader raise
 something else, or take minutes, would stop the agent for the sake of one bad skill.
+
+不管 SKILL.md 里是什么，读取它都以两种方式之一结束：一个技能，或者一个说明了原因的
+`SkillFormatError`。技能来自别人（一次下载，一个有人丢进来的文件夹），而加载器在 agent 每次启动时，
+都会读每一个：一个让读取器抛出别的异常、或者要花上几分钟的文件，会为了一个坏技能，把 agent 停下来。
 """
 
 from __future__ import annotations
@@ -81,7 +85,10 @@ def document(entries: list[tuple[str, str]], body: str = "Do the thing.") -> str
 
 
 def read(text: str):
-    """What the reader gives for `text`: a skill, or None for a refusal. Nothing else is allowed."""
+    """What the reader gives for `text`: a skill, or None for a refusal. Nothing else is allowed.
+
+    读取器对 `text` 给出什么：一个技能，或者拒绝时给出 None。别的都不允许。
+    """
     try:
         with within(10):
             return parse_skill(text)

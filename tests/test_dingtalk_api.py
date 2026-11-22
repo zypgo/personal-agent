@@ -22,7 +22,10 @@ from personal_agent.channels.dingtalk.api import (
 
 
 class FakeDingTalk:
-    """Exercise the real HTTP adapter without connecting to DingTalk or holding credentials."""
+    """Exercise the real HTTP adapter without connecting to DingTalk or holding credentials.
+
+    演练真实的 HTTP 适配器，而不连接钉钉，也不持有凭据。
+    """
 
     def __init__(self):
         self.requests: list[httpx.Request] = []
@@ -255,6 +258,7 @@ async def test_token_failure_cannot_be_mistaken_for_an_uncertain_message_send(ri
 
 
 # ---- Gaps found by breaking the code on purpose (scripts/mutation/lists/v02_channels_files.py) ----
+# ---- 故意破坏代码找出的漏洞（scripts/mutation/lists/v02_channels_files.py） ----
 
 
 @pytest.mark.parametrize(

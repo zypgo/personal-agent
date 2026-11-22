@@ -1,4 +1,7 @@
-"""The config.toml that `pa init` writes is documentation: its examples must be valid."""
+"""The config.toml that `pa init` writes is documentation: its examples must be valid.
+
+`pa init` 写下的 config.toml 就是文档：它里面的示例必须有效。
+"""
 
 from __future__ import annotations
 
@@ -11,7 +14,10 @@ EXAMPLE = re.compile(r"^# ?((?:\[{1,2}[A-Za-z_.]+\]{1,2})|(?:[a-z_]+ = .*))$")
 
 
 def uncommented(toml: str) -> str:
-    """Turn every commented-out table header or assignment into a live one."""
+    """Turn every commented-out table header or assignment into a live one.
+
+    把每一个被注释掉的表头或赋值，都变成生效的。
+    """
     return "\n".join(
         m.group(1) if (m := EXAMPLE.match(line)) else line for line in toml.splitlines()
     )
@@ -23,6 +29,7 @@ def test_the_default_file_is_valid_as_it_is():
 
 def test_every_commented_example_is_valid_when_switched_on():
     live = uncommented(DEFAULT_CONFIG_TOML)
+    # 这些示例真的被打开了
     assert live != DEFAULT_CONFIG_TOML  # the examples were really switched on
     config = Config.model_validate(tomllib.loads(live))
     assert config.policy.allow_when_tainted and config.net.allow_private and config.secrets

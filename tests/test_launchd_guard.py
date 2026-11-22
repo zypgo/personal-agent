@@ -3,6 +3,12 @@
 On this machine a CLI test that was meant to stop at "run `pa init` first" once installed and
 loaded a real job (a mutation had removed the check it relied on). The guard in `conftest.py`
 makes that impossible whatever the code under test does; this file checks the guard itself.
+
+每个测试都在其下运行的那道防护：launchd 可以被查看，绝不能被改动。
+
+在这台机器上，有一个本该停在“先运行 `pa init`”的命令行测试，有一次安装并加载了一个真实的任务（一个变
+异删掉了它所依赖的检查）。`conftest.py` 里的防护，无论被测的代码做什么，都让这件事不可能发生；这个文
+件检查的是防护本身。
 """
 
 from __future__ import annotations

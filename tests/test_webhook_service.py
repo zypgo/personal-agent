@@ -1,4 +1,7 @@
-"""Webhooks: what a sender is told, and what reaches the agent."""
+"""Webhooks: what a sender is told, and what reaches the agent.
+
+Webhook：发送方被告知什么，以及什么会到达 agent。
+"""
 
 from __future__ import annotations
 
@@ -47,7 +50,10 @@ DEFAULT_EVENT = {"github": "push", "gitlab": "Push Hook"}
 
 
 class Hooks:
-    """The webhook server on a test client, with what it queued."""
+    """The webhook server on a test client, with what it queued.
+
+    一个跑在测试客户端上的 webhook 服务器，连同它排进队的东西。
+    """
 
     def __init__(self, make_app, *, routes=None, env=None, **settings) -> None:
         webhooks = WebhooksConfig(enabled=True, routes=routes or ROUTES, **settings)
@@ -110,6 +116,7 @@ def hooks(make_app) -> Hooks:
 
 
 # ---- what a stranger is told ------------------------------------------------------------------
+# ---- 一个陌生人被告知什么 ----
 def test_a_stranger_learns_nothing_not_even_which_routes_exist(hooks):
     forged = {"X-Hub-Signature-256": "sha256=" + "0" * 64, "X-GitHub-Event": "push"}
     answers = [
@@ -164,6 +171,7 @@ def test_a_slash_at_the_end_of_the_address_does_not_matter(hooks):
 
 
 # ---- a delivery that is accepted ----------------------------------------------------------------
+# ---- 一次被接受的投递 ----
 def test_a_delivery_becomes_an_untrusted_event_of_its_own_route(hooks):
     answer = hooks.post("github", BODY, event="pull_request", delivery="d-1")
     assert (answer.status_code, answer.json()) == (202, {"status": "queued"})
@@ -254,6 +262,7 @@ def test_a_route_with_no_prompt_sends_empty_instructions(hooks):
 
 
 # ---- what was sent ------------------------------------------------------------------------------
+# ---- 发送了什么 ----
 def test_a_body_that_is_not_json_is_kept_as_text(hooks):
     hooks.post("script", "build 42 failed\non main", content_type="text/plain")
     assert hooks.events()[0]["payload"]["body"] == "build 42 failed\non main"
@@ -281,7 +290,11 @@ def test_a_body_that_is_not_text_at_all_does_not_break_anything(hooks):
 
 
 def test_json_nested_beyond_any_real_payload_is_kept_as_text(hooks):
-    """Not parsed: whatever handles it later cannot be made to run out of stack."""
+    """Not parsed: whatever handles it later cannot be made to run out of stack.
+
+    嵌套得超过任何真实载荷的 JSON，会被当作文字保留：不解析它，之后处理它的东西，就不可能被弄得耗尽
+    栈。
+    """
     for depth, delivery in ((service_module.MAX_DEPTH + 1, "a"), (5_000, "b"), (100_000, "c")):
         deep = (
             b'{"a":' * depth + b"1" + b"}" * depth
@@ -317,6 +330,7 @@ def test_json_that_is_not_an_object_still_works(hooks):
 
 
 # ---- GitHub's ping --------------------------------------------------------------------------------
+# ---- GitHub 的 ping ----
 def test_githubs_ping_is_answered_and_nothing_is_queued(hooks):
     answer = hooks.post("github", {"zen": "Keep it logically awesome.", "hook_id": 1}, event="ping")
     assert (answer.status_code, answer.json()) == (200, {"status": "pong"})
@@ -342,6 +356,7 @@ def test_only_github_has_a_ping(hooks):
 
 
 # ---- the list of events a route wants ---------------------------------------------------------------
+# ---- 一条路由想要的事件清单 ----
 def wanting(make_app, scheme, *events, **settings) -> Hooks:
     env = {"github": "GH_HOOK", "gitlab": "GL_HOOK", "generic": "SCRIPT_HOOK"}[scheme]
     route = WebhookRoute(scheme=scheme, secret_env=env, events=list(events))
@@ -406,6 +421,7 @@ def test_ignored_deliveries_do_not_use_up_the_rate_limit(make_app):
 
 
 # ---- how often ------------------------------------------------------------------------------------
+# ---- 多频繁 ----
 def limited(make_app, rate=3) -> Hooks:
     return Hooks(make_app, rate_per_minute=rate)
 
@@ -433,7 +449,7 @@ def test_the_window_slides_it_is_not_a_fixed_minute(make_app):
     hooks.post("github", delivery="a")
     hooks.clock.advance(40)
     hooks.post("github", delivery="b")
-    hooks.clock.advance(21)  # "a" is 61 s old now, "b" 21 s
+    hooks.clock.advance(21)  # "a" is 61 s old now, "b" 21 s / “a”现在是 61 秒前的，“b”是 21 秒前的
     assert hooks.post("github", delivery="c").status_code == 202
     assert hooks.post("github", delivery="d").status_code == 429
 
@@ -461,6 +477,7 @@ def test_strangers_cannot_use_up_the_limit_of_the_real_sender(make_app):
 
 
 # ---- how large ------------------------------------------------------------------------------------
+# ---- 多大 ----
 def test_a_body_over_the_limit_is_refused_before_anything_else(make_app):
     hooks = Hooks(make_app, max_body_bytes=1_024)
     answer = hooks.post("github", b"x" * 1_025)
@@ -477,6 +494,7 @@ def test_a_body_exactly_at_the_limit_is_fine(make_app):
 async def test_the_size_is_checked_whether_or_not_the_sender_says_what_it_is(make_app):
     hooks = Hooks(make_app, max_body_bytes=1_024)
     asgi = hooks.service.asgi(hooks._submit)
+    # 2000 字节，没有给长度
     in_pieces = await drive(asgi, chunks=[b"y" * 100] * 20)  # 2000 bytes, no length given
     assert status_of(in_pieces) == 413
     lying_low = await drive(asgi, chunks=[b"{}"], headers=[("content-length", "5000")])
@@ -490,11 +508,15 @@ def test_a_route_that_does_not_exist_is_not_told_about_the_limit(make_app):
 
 
 # ---- driving the server by hand -----------------------------------------------------------------
+# ---- 手工驱动服务器 ----
 async def drive(
     asgi, *, chunks=(), headers=(), method="POST", path="/hook/github", unfinished=False
 ):
     """One request, by hand: everything the server sent back. `unfinished`: the last piece says
-    more is coming, and then nothing does."""
+    more is coming, and then nothing does.
+
+    手工的一次请求：服务器发回的一切。`unfinished`：最后一块说后面还有，然后什么也没有来。
+    """
     sent: list[dict] = []
     pending = list(chunks)
 
@@ -677,6 +699,7 @@ def test_a_route_with_no_secret_is_not_served_and_the_owner_is_told_why(make_app
     assert hooks.service.problems == ["github: GH_HOOK is not set (put it in .env)"]
     assert hooks.post("gitlab").status_code == 202, "the other routes are not affected"
     # What an empty secret would have signed: anyone can compute it.
+    # 一个空的秘密会签出什么：任何人都能算出来。
     forged = hmac.new(b"", b"{}", hashlib.sha256).hexdigest()
     answer = hooks.client.post(
         "/hook/github",
@@ -712,6 +735,7 @@ def test_a_standard_webhooks_secret_that_is_not_base64_is_refused_with_a_reason(
 def test_the_secret_is_read_from_the_environment_the_service_is_given(make_app, monkeypatch):
     monkeypatch.setenv("GH_HOOK", "from-the-process-environment-0123456789")
     app = make_app(config=Config(webhooks=WebhooksConfig(enabled=True, routes=ROUTES)))
+    # 没有给 environ：用进程自己的
     service = WebhookService(app)  # no environ given: the process's own
     assert service.routes["github"].usable
     assert not service.routes["gitlab"].usable
@@ -720,6 +744,7 @@ def test_the_secret_is_read_from_the_environment_the_service_is_given(make_app, 
 def test_webhook_secrets_are_scrubbed_from_output_even_under_an_unusual_name(make_app, monkeypatch):
     from personal_agent.security import redact
 
+    # 它是整个进程范围的
     monkeypatch.setattr(redact, "_EXTRA_SECRET_ENV", set())  # it is process-wide
     route = WebhookRoute(scheme="github", secret_env="MY_OWN_NAME_FOR_IT")
     make_app(config=Config(webhooks=WebhooksConfig(enabled=True, routes={"x": route})))
@@ -748,6 +773,7 @@ def test_the_address_shown_is_one_a_sender_can_use(make_app, host, shown):
 
 
 # ---- inside a daemon, on a real network connection -----------------------------------------------
+# ---- 在一个守护进程里面，走一条真实的网络连接 ----
 @contextlib.asynccontextmanager
 async def serving(app, *, services=(), env=None):
     service = WebhookService(app, environ=ENV if env is None else env, port=0)
@@ -887,6 +913,7 @@ async def test_nothing_listens_when_no_route_can_be_served(make_app, caplog):
         config=Config(runtime=FAST, webhooks=WebhooksConfig(enabled=True, routes=ROUTES))
     )
     service = WebhookService(app, environ={}, port=0)
+    # 立刻返回：没有什么可服务的
     await asyncio.wait_for(service.run(None), 2)  # returns at once: there is nothing to serve
     assert service.listener is None
     assert "no route can be served" in caplog.text

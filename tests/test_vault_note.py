@@ -1,4 +1,7 @@
-"""Reading and writing Obsidian-style Markdown on plain strings."""
+"""Reading and writing Obsidian-style Markdown on plain strings.
+
+在纯字符串上，读写 Obsidian 风格的 Markdown。
+"""
 
 from __future__ import annotations
 
@@ -39,8 +42,9 @@ def test_properties_that_are_not_a_mapping_are_reported():
 def test_a_properties_block_cannot_grow_when_it_is_walked():
     bomb = "---\n" + "a: &a [x]\n" + "".join(f"b{i}: &b{i} [*a, *a]\n" for i in range(1)) + "---\n"
     deep = "---\nk: " + "[" * 50 + "]" * 50 + "\n---\n"
+    # 解析了或者被拒绝了，但它会返回
     assert md.parse(bomb).body == ""  # parsed or refused, but it returns
-    assert md.parse(deep).front_error  # too deeply nested
+    assert md.parse(deep).front_error  # too deeply nested / 嵌套得太深
 
 
 def test_dates_become_text():
@@ -138,6 +142,7 @@ def test_masking_code_keeps_every_line_and_length(text):
     st.text(alphabet=st.characters(blacklist_characters="#\r"), max_size=200),
     st.text(min_size=1, max_size=30).filter(lambda s: s.strip()),
 )
+# 一个只有代码片段的标题，没有被再次找到
 @example(content="", heading="`0`")  # a heading that is only a code span was not found again
 def test_replacing_a_section_twice_equals_once(content, heading):
     heading = " ".join(heading.replace("#", "").split()) or "x"
@@ -164,6 +169,7 @@ def test_properties_are_rendered_one_to_a_line_and_read_back_the_same():
 
 
 # ---- hostile text: reading a note must always come back quickly -------------------------------
+# ---- 敌意的文字：读一条笔记，必须总是很快就回来 ----
 def _within(seconds: float, fn, *args):
     started = time.perf_counter()
     result = fn(*args)
@@ -174,10 +180,10 @@ def _within(seconds: float, fn, *args):
 @pytest.mark.parametrize(
     "line",
     [
-        "# a" + " " * 30_000 + "x",  # a heading with a long gap in it
+        "# a" + " " * 30_000 + "x",  # a heading with a long gap in it / 一个中间有很大空隙的标题
         "## " + "x " * 15_000 + "#" * 15_000 + " y",
-        "a" + "`" * 60_000 + "b",  # one long run of backticks
-        "[a" * 30_000,  # brackets that never close
+        "a" + "`" * 60_000 + "b",  # one long run of backticks / 一长串反引号
+        "[a" * 30_000,  # brackets that never close / 永远不会闭合的括号
         "[[a" * 30_000,
         "# " + "[[a" * 30_000,
     ],
@@ -199,9 +205,10 @@ def test_a_hostile_line_cannot_make_reading_a_note_take_minutes(line):
         ("###### 六级", (6, "六级")),
         ("## 标题 ##", (2, "标题")),
         ("### 标题 ###   ", (3, "标题")),
+        # 一个紧挨着单词的 #，是那个单词的一部分
         ("# C#", (1, "C#")),  # a # that touches the word is part of it
         ("# 标题 #号", (1, "标题 #号")),
-        ("#标题", None),  # a tag, not a heading
+        ("#标题", None),  # a tag, not a heading / 一个标签，不是标题
         ("####### 七级", None),
         ("# ", None),
         ("# #", None),

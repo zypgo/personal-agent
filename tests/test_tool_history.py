@@ -1,4 +1,7 @@
-"""Tool details remain retrievable after compaction, without laundering old trust or credentials."""
+"""Tool details remain retrievable after compaction, without laundering old trust or credentials.
+
+压缩之后，工具的细节依然可以取回，却不会把旧的信任或凭据洗白。
+"""
 
 from __future__ import annotations
 
@@ -82,6 +85,7 @@ async def test_raw_output_and_provenance_survive_history_projection(make_app, hi
     assert hit["session"] == "old" and hit["run_id"] == "old-run" and hit["call_id"] == "c-old"
     assert hit["recorded_at"] == app.clock.now()
     assert "https://example.test/report" in hit["source_arguments"]
+    # 不要从存下来的输出里，编造出成功
     assert hit["outcome"] == "not recorded"  # don't invent success from a stored output
     assert rc.tainted and app.runs.get(rc.run_id).tainted
 

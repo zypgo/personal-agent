@@ -1,4 +1,7 @@
-"""The shell tool inside real runs: when it is offered, how it is governed, what the model sees."""
+"""The shell tool inside real runs: when it is offered, how it is governed, what the model sees.
+
+真实运行里的 shell 工具：什么时候提供它，如何管理它，模型看到什么。
+"""
 
 from __future__ import annotations
 
@@ -17,7 +20,10 @@ from tooling import drain, outputs
 
 
 class FakeSandbox:
-    """Records what it was asked to run and answers from a script."""
+    """Records what it was asked to run and answers from a script.
+
+    记录它被要求运行什么，并按剧本回答。
+    """
 
     name = "fake"
 
@@ -60,6 +66,7 @@ def names(model: ScriptedModel) -> set[str]:
 
 
 # ---- offered or not ---------------------------------------------------------------------------------
+# ---- 提供或不提供 ----
 async def test_the_shell_is_only_offered_when_a_sandbox_works(make_app):
     with_box = ScriptedModel([[assistant_message("hi")]])
     app = make_app(with_box, sandbox=SandboxProvider.fixed(FakeSandbox()))
@@ -96,6 +103,7 @@ async def test_the_command_runs_in_the_sandbox_and_the_model_sees_exit_code_and_
 
     assert result.outcome.status == "completed" and box.commands == ["make build"]
     assert outputs(app)["c1"] == "exit code: 2\n--- stdout ---\npartial\n--- stderr ---\nboom"
+    # 命令失败了，工具调用没有
     assert app.audit.recent()[0].outcome == "ok"  # the command failed, the tool call did not
 
 
@@ -139,6 +147,7 @@ def test_results_say_what_happened():
 
 
 # ---- rules see the whole command ------------------------------------------------------------------------
+# ---- 规则看到整条命令 ----
 def test_detail_marks_commands_that_chain_redirect_or_substitute():
     plain = ["git status", "ls -la src", "python3 -m pytest -q", "echo 'a b'"]
     chained = [
@@ -154,7 +163,7 @@ def test_detail_marks_commands_that_chain_redirect_or_substitute():
 def test_a_long_command_is_never_silently_cut():
     detail = command_detail({"command": "echo " + "a" * 400})
     assert detail.startswith("[compound] echo ") and "more characters]" in detail
-    assert len(detail) < 300  # fits what the approval message shows
+    assert len(detail) < 300  # fits what the approval message shows / 符合审批消息显示的内容
 
 
 async def test_a_rule_for_a_command_does_not_cover_that_command_chained_with_another(make_app):
@@ -167,6 +176,7 @@ async def test_a_rule_for_a_command_does_not_cover_that_command_chained_with_ano
     )
     [result] = await run(app)
     assert result.outcome.status == "awaiting_approval"
+    # 普通的那条运行了，链式的那条在等
     assert box.commands == ["git status"]  # the plain one ran, the chained one waits
     [pending] = app.approvals.pending()
     assert pending.summary == "[compound] git status; cat notes.txt"
@@ -192,6 +202,7 @@ async def test_a_deny_rule_is_written_against_the_marked_command(make_app):
         "sh -c 'rm -rf build'",
         "env A=1 /bin/rm -rf build",
         "echo $(rm -rf build)",
+        # 比一条规则显示出来的更长：结尾依然算数
         "echo " + "z" * 300 + "; rm -rf build",  # longer than a rule is shown: the end still counts
         "echo " + "z" * 3_000 + " && rm -rf build",
     ],
@@ -253,6 +264,7 @@ async def test_a_floor_refuses_even_when_everything_is_allowed(make_app):
     got = outputs(app)
     assert got["c1"].startswith("Denied: recursive rm on the root, a home directory")
     assert "cannot be approved" in got["c1"] and "a disk device" in got["c2"]
+    # 主人不会被问到不可能的事
     assert app.approvals.pending() == []  # the owner is not asked about the impossible
     rows = {r.call_id: r for r in app.audit.recent()}
     assert (rows["c1"].verdict, rows["c1"].layer, rows["c1"].outcome) == ("deny", "floor", "denied")
@@ -266,6 +278,7 @@ async def test_a_floor_added_after_the_owner_was_asked_still_wins(make_app):
     assert first.outcome.status == "awaiting_approval"
     [pending] = app.approvals.pending()
 
+    # 在问题还开着的时候，一次升级带来了一条新规则
     tool = app.tools.get("shell")  # an upgrade ships a new rule while the question is open
     app.tools.unregister("shell")
     app.tools.register(
@@ -291,7 +304,10 @@ async def test_commands_are_not_run_when_the_sandbox_disappears_after_the_tool_w
     make_app,
 ):
     class Vanishing:
-        """A sandbox that works when the tool list is built and is gone when it is used."""
+        """A sandbox that works when the tool list is built and is gone when it is used.
+
+        一个在建工具清单时可以用、而在使用时已经没了的沙箱。
+        """
 
         reason = "docker stopped"
 
@@ -307,11 +323,12 @@ async def test_commands_are_not_run_when_the_sandbox_disappears_after_the_tool_w
     app = make_app(model, config=policy(allow=["shell"]))
     app.sandbox = Vanishing()
     await run(app)
-    assert "shell" in names(model)  # it really was offered
+    assert "shell" in names(model)  # it really was offered / 它确实被提供了
     assert outputs(app)["c1"] == "Error: the shell is not available: docker stopped"
 
 
 # ---- the real thing ---------------------------------------------------------------------------------------
+# ---- 真实的东西 ----
 needs_seatbelt = pytest.mark.skipif(
     sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").exists(),
     reason="needs macOS sandbox-exec",
@@ -320,7 +337,7 @@ needs_seatbelt = pytest.mark.skipif(
 
 @needs_seatbelt
 async def test_shell_and_file_tools_share_the_sandboxed_workspace(make_app, tmp_path):
-    escape = tmp_path / "escape.txt"  # outside the workspace
+    escape = tmp_path / "escape.txt"  # outside the workspace / 在工作区之外
     secret = tmp_path / "secret.txt"
     secret.write_text("TOP-SECRET")
     model = ScriptedModel(
@@ -347,6 +364,7 @@ async def test_shell_and_file_tools_share_the_sandboxed_workspace(make_app, tmp_
 async def test_a_command_built_at_run_time_still_cannot_leave_the_workspace(make_app, tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("TOP-SECRET")
+    # 运行时才拼出来：没有任何文字检查看得到 `cat`
     sneaky = f"x=c; y=at; $x$y '{secret}'"  # assembled at run time: no text check sees `cat`
     model = ScriptedModel([[sh(sneaky)], [assistant_message("done")]])
     app = make_app(model, config=policy(allow=["shell"]))

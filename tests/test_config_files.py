@@ -3,6 +3,12 @@ what is wrong in words, and never fails with a traceback.
 
 The usual way to break them is an editor that saves "ANSI" (GBK on a Chinese system) instead of
 UTF-8, which used to end in a raw `UnicodeDecodeError` at start-up.
+
+主人手工编辑的那些文件（`config.toml`、`.env`）：不管里面是什么，程序都会用话说出哪里不对，绝不会带
+着 traceback 失败。
+
+弄坏它们最常见的办法，是一个把文件存成“ANSI”（中文系统上是 GBK）而不是 UTF-8 的编辑器，过去这会以一
+个原始的 `UnicodeDecodeError` 在启动时收场。
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ def clean_env(monkeypatch):
 
 
 # ---- reading text ----------------------------------------------------------------------------
+# ---- 读取文字 ----
 def test_text_that_is_not_utf8_is_an_error_that_says_how_to_fix_it(paths):
     paths.config_file.write_bytes(b"[agent]\nname = '" + GBK + b"'\n")
 
@@ -50,7 +57,7 @@ def test_a_byte_order_mark_is_not_part_of_the_text(paths):
 
 
 def test_a_file_that_cannot_be_read_at_all_is_a_config_error(paths):
-    paths.config_file.mkdir()  # a directory where the file should be
+    paths.config_file.mkdir()  # a directory where the file should be / 本该是文件的地方，是一个目录
     with pytest.raises(ConfigError, match="cannot read"):
         load_config(paths)
 
@@ -127,6 +134,7 @@ def test_an_env_file_that_is_not_utf8_is_a_config_error(paths):
 
 
 # ---- what the commands say -------------------------------------------------------------------
+# ---- 命令说什么 ----
 def test_doctor_reports_an_env_file_that_is_not_utf8_instead_of_crashing(paths):
     paths.env_file.write_bytes(b"OPENAI_API_KEY=\xff\xfe\n")
     paths.env_file.chmod(0o600)
@@ -160,6 +168,7 @@ def test_static_checks_name_the_env_file_when_it_cannot_be_read(paths):
         ("env_file", ["timers"], 2),
         ("config_file", ["timers"], 2),
         ("env_file", ["service", "status"], 2),
+        # 依然会说服务的状况如何
         ("config_file", ["service", "status"], 0),  # still says how the service is doing
     ],
 )

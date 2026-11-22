@@ -15,6 +15,7 @@ def test_migrate_fresh_and_idempotent(tmp_path):
     assert {"events", "session_events", "outbox", "runs", "memory_versions", "kv"} <= tables
     db.close()
     # re-open: nothing to do, nothing breaks
+    # 重新打开：没什么要做，什么也不会坏
     db2 = open_database(path)
     assert db2.version == SCHEMA_VERSION
     db2.close()
@@ -28,7 +29,11 @@ def test_wal_enabled_for_file_databases(tmp_path):
 
 def test_a_new_database_and_its_log_are_private_whatever_the_umask(tmp_path):
     """Everything the agent was told and did is in this file; SQLite would make it with the
-    process's umask (readable by the group) and give the write-ahead log the same permissions."""
+    process's umask (readable by the group) and give the write-ahead log the same permissions.
+
+    agent 被告知的和做过的一切，都在这个文件里；SQLite 会按进程的 umask 来建它（组可读），并给预写日
+    志同样的权限。
+    """
     before = os.umask(0o022)
     try:
         db = open_database(tmp_path / "state.db")
@@ -47,6 +52,7 @@ def test_an_existing_database_keeps_the_permissions_it_has(tmp_path):
     open_database(path).close()
     path.chmod(0o640)
     open_database(path).close()
+    # `pa init` 会收紧它，打开它则不会
     assert path.stat().st_mode & 0o777 == 0o640  # `pa init` tightens it, opening does not
 
 
@@ -69,6 +75,7 @@ def test_failed_migration_rolls_back(tmp_path, monkeypatch):
     with pytest.raises(sqlite3.OperationalError):
         db.migrate()
     # the failing migration left no trace and the version did not advance past the good one
+    # 失败的迁移没有留下痕迹，版本也没有越过好的那一个往前走
     assert db.one("SELECT name FROM sqlite_master WHERE name='ok_table'") is None
     assert db.version == len(MIGRATIONS)
     db.close()
@@ -133,7 +140,7 @@ def test_a_message_can_enter_the_history_only_once(db):
     with pytest.raises(sqlite3.IntegrityError):
         add(5)
     add(None)
-    add(None)  # inbound lines have no outbox id and may repeat
+    add(None)  # inbound lines have no outbox id and may repeat / 入站的行没有发件箱 id，可能重复
 
 
 def test_insert_gives_the_new_id_or_none_when_or_ignore_skipped_the_row(db):
@@ -143,6 +150,7 @@ def test_insert_gives_the_new_id_or_none_when_or_ignore_skipped_the_row(db):
     assert isinstance(first, int) and second == first + 1
 
     assert db.insert("INSERT OR IGNORE INTO scratch(name) VALUES(?)", ("a",)) is None
+    # 重复的那个什么也没写
     assert db.scalar("SELECT COUNT(*) FROM scratch") == 2  # the duplicate wrote nothing
 
 
@@ -183,8 +191,12 @@ def test_a_database_that_cannot_be_migrated_is_not_left_open(tmp_path):
 
 
 # ---- an upgrade keeps what the older version stored ---------------------------------------------
+# ---- 一次升级，保留旧版本存下的东西 ----
 def _database_at(path, version: int) -> sqlite3.Connection:
-    """A database as the program left it at `version`: only the migrations up to it have run."""
+    """A database as the program left it at `version`: only the migrations up to it have run.
+
+    程序在 `version` 版本时留下的一个数据库：只运行了到它为止的那些迁移。
+    """
     conn = sqlite3.connect(path)
     for number in range(1, version + 1):
         script = MIGRATIONS[number - 1]
@@ -201,7 +213,10 @@ def _database_at(path, version: int) -> sqlite3.Connection:
 
 
 def _one_row_in_every_table(conn: sqlite3.Connection) -> dict[str, int]:
-    """A row with a plausible value in each column of each table that takes one this way."""
+    """A row with a plausible value in each column of each table that takes one this way.
+
+    在每张表里，每一个这样接受一个值的列里，放一个看起来合理的值的行。
+    """
     conn.execute("PRAGMA foreign_keys = OFF")
     tables = [
         r[0]
@@ -230,6 +245,7 @@ def _one_row_in_every_table(conn: sqlite3.Connection) -> dict[str, int]:
                 f"INSERT INTO {table} ({names}) VALUES ({','.join('?' * len(columns))})", values
             )
         except sqlite3.Error:
+            # 一张带着一条规则的表，一个编造出来的行不满足它
             continue  # a table with a rule a made-up row does not meet
         filled[table] = 1
     conn.commit()
@@ -241,6 +257,7 @@ def test_a_database_from_an_older_version_keeps_every_row_when_it_is_upgraded(tm
     path = tmp_path / "old.db"
     old = _database_at(path, version)
     stored = _one_row_in_every_table(old)
+    # 这项检查，只有在有行可以丢的时候才有价值
     assert len(stored) >= 6  # the check is only worth something if it has rows to lose
     old.close()
     db = open_database(path)
@@ -248,6 +265,7 @@ def test_a_database_from_an_older_version_keeps_every_row_when_it_is_upgraded(tm
         assert db.version == SCHEMA_VERSION
         assert db.scalar("PRAGMA integrity_check") == "ok"
         for table in stored:
+            # 有些是预先放进去的
             assert db.scalar(f"SELECT COUNT(*) FROM {table}") >= 1, table  # some are seeded
     finally:
         db.close()

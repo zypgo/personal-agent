@@ -1,4 +1,7 @@
-"""A short chat reply goes out as a few messages a beat apart; anything with structure stays whole."""
+"""A short chat reply goes out as a few messages a beat apart; anything with structure stays whole.
+
+一条简短的聊天回复，会拆成几条消息，一拍一拍地发出去；任何有结构的东西，则保持完整。
+"""
 
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ def message(app, text, **kw):
 
 
 # ---- what is split, and when ---------------------------------------------------------------
+# ---- 什么会被拆开，什么时候拆 ----
 def test_paragraphs_become_messages_up_to_the_limit_and_the_rest_joins_the_last():
     assert pacing.bubbles(THREE, 3) == [
         "好的，我看了一下。",
@@ -39,6 +43,7 @@ def test_paragraphs_become_messages_up_to_the_limit_and_the_rest_joins_the_last(
         "报价比上次低了 8%。\n\n要我现在回复他们吗？",
     ]
     assert pacing.bubbles(THREE, 1) == [THREE]
+    # 一个换行不是一次断开
     assert pacing.bubbles("一\n\n\n \n二\n三", 3) == ["一", "二\n三"]  # a line break is not a break
 
 
@@ -76,6 +81,7 @@ def test_only_a_plain_short_reply_to_someone_waiting_is_split(make_app):
         return message(app, text, **kw)
 
     assert pacing.chatty(ask(), cfg)
+    # 一条后台消息：没有人在等
     assert not pacing.chatty(ask(extra={}), cfg)  # a background message: nobody is waiting
     assert not pacing.chatty(ask(urgency="urgent"), cfg)
     assert not pacing.chatty(ask(kind="notice"), cfg)
@@ -109,6 +115,7 @@ async def test_a_reply_arrives_as_separate_messages_with_typing_in_between(tg):
     app, channel, fake, sleeps = tg
     await channel.send(message(app, THREE))
     assert fake.texts() == ["好的，我看了一下。", "报价比上次低了 8%。", "要我现在回复他们吗？"]
+    # 在第二条和第三条之前，不在第一条之前
     assert fake.count("sendChatAction") == 2  # before the second and the third, not the first
     assert sleeps.waited == [
         pacing.pause("报价比上次低了 8%。"),
@@ -165,10 +172,12 @@ async def test_buttons_stay_on_the_last_message(tg):
         app, THREE, kind="approval_request", extra={"interactive": True, "approval_ids": [3]}
     )
     await channel.send(approval)
+    # 一条消息，原样不动
     assert len(fake.sent()) == 1 and "reply_markup" in fake.sent()[0]  # one message, as it was
 
 
 # ---- DingTalk ------------------------------------------------------------------------------
+# ---- 钉钉 ----
 async def test_in_dingtalk_the_messages_are_a_beat_apart(make_app):
     owner = recipient_key("offline-app", "corp", "owner")
     fake = FakeDingTalk()

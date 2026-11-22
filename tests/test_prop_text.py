@@ -5,6 +5,13 @@ is what a truncated string leaves behind: a webhook payload whose commit title w
 limit, a web page's JSON, tool arguments from a model. SQLite and the file system refuse to store
 it, so before this was handled one such message could never be saved, and the same event failed
 again on every retry.
+
+不能写成 UTF-8 的文字，不能有办法让 agent 停下来。
+
+一个孤立的代理项，是半个 emoji。它是合法的 Python 字符串，也是合法的 JSON，而且正是一个被截断的字符
+串留下的东西：一个 webhook 载荷，它的提交标题被字节上限切掉了；一个网页的 JSON；模型给出的工具参数。
+SQLite 和文件系统都拒绝存储它，所以在处理这件事之前，一条这样的消息永远存不下来，而同一个事件，在每
+一次重试时都会再失败一次。
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ from personal_agent.security.sanitize import scrub_surrogates, scrub_tree
 from personal_agent.tools.base import Category, ToolDef
 from tooling import drain, outputs
 
-HALF = "\ud83d"  # the first half of a surrogate pair, on its own
+HALF = "\ud83d"  # the first half of a surrogate pair, on its own / 一个代理对的前半，单独一个
 BAD = f"before {HALF} after"
 CLEAN = "before \ufffd after"
 
@@ -45,11 +52,13 @@ def encodable(text: str) -> bool:
 
 
 # ---- the scrubber ---------------------------------------------------------------------------
+# ---- 擦洗器 ----
 @given(TEXT)
 def test_scrubbed_text_can_always_be_written_and_scrubbing_twice_changes_nothing(text):
     once = scrub_surrogates(text)
     assert encodable(once)
     assert scrub_surrogates(once) == once
+    # 每个孤立的代理项，换成一个替换字符
     assert len(once) == len(text)  # one replacement character per lone surrogate
 
 
@@ -89,6 +98,7 @@ def test_a_whole_structure_comes_out_writable(value):
 
 
 # ---- the database --------------------------------------------------------------------------
+# ---- 数据库 ----
 @given(TEXT, TEXT)
 def test_the_database_keeps_any_text_with_the_broken_halves_replaced(key, value):
     db = open_database(":memory:")
@@ -104,7 +114,7 @@ def test_the_database_keeps_any_text_with_the_broken_halves_replaced(key, value)
         )
         assert db.query(
             "SELECT key FROM kv WHERE key = ?", (key,)
-        )  # a lookup by broken text works too
+        )  # a lookup by broken text works too / 用坏文字去查找，也行得通
     finally:
         db.close()
 
@@ -142,6 +152,7 @@ def test_a_batch_of_rows_is_saved_whole_or_not_at_all():
 
 
 # ---- through the whole agent --------------------------------------------------------------------
+# ---- 穿过整个 agent ----
 async def test_a_message_with_half_an_emoji_is_saved_answered_and_not_retried_forever(make_app):
     model = ScriptedModel([[assistant_message("fine")]])
     app = make_app(model)
@@ -183,6 +194,8 @@ async def test_half_an_emoji_the_model_writes_into_a_tool_call_fails_the_attempt
     # The Agents SDK itself cannot read such arguments (it fails while fingerprinting the call,
     # before any code of ours runs), so the attempt fails; the event stays to be retried, and the
     # model will not write the same thing twice.
+    # Agents SDK 自己读不了这样的参数（它在给这次调用做指纹时就失败了，在我们的任何代码运行之前），
+    # 所以这次尝试失败；事件留着等待重试，而模型不会把同样的东西写两遍。
     model = ScriptedModel(
         [
             ModelStep(
@@ -226,6 +239,7 @@ async def test_a_tool_result_with_half_an_emoji_reaches_the_model_repaired(make_
 
 
 # ---- the memory store, used directly ------------------------------------------------------------
+# ---- 记忆存储，直接使用 ----
 def test_the_memory_store_writes_text_with_half_an_emoji(make_app):
     app = make_app()
     memory = app.memory

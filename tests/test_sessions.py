@@ -27,6 +27,7 @@ def test_a_conversation_that_is_only_a_summary_is_not_blank(store):
     assert not store.is_blank("s")
     store.add_compaction("s", "notes about the old part", covers_up_to_id=ids[-1])
     assert store.visible("s") == []
+    # 模型仍然会被展示这些笔记
     assert not store.is_blank("s")  # the model would still be shown the notes
     store.clear("s")
     assert store.is_blank("s")
@@ -34,10 +35,12 @@ def test_a_conversation_that_is_only_a_summary_is_not_blank(store):
 
 def test_append_for_event_is_idempotent(store):
     assert store.append("s", [user("hi")], event_id=7)
+    # 重试什么也不加
     assert store.append("s", [user("hi")], event_id=7) == []  # a retry adds nothing
     assert len(store.items("s")) == 1
     assert store.has_event("s", 7) and not store.has_event("s", 8)
     # same event id in another session is independent
+    # 另一个会话里同样的事件 id，是相互独立的
     assert store.append("t", [user("hi")], event_id=7)
 
 
@@ -47,6 +50,7 @@ def test_pop_hides_without_deleting(store):
     assert popped["content"] == "b"
     assert [i["content"] for i in store.items("s")] == ["a"]
     raw = [r["kind"] for r in store.transcript("s")]
+    # 原件依然在日志里
     assert raw.count("item") == 2 and "tombstone" in raw  # the original is still in the log
     assert store.pop("s")["content"] == "a"
     assert store.pop("s") is None
@@ -73,6 +77,7 @@ def test_compaction_replaces_prefix_with_summary(store):
     )
     assert [i["content"] for i in items[1:]] == ["c", "d"]
     # originals are still there for dreaming / audits
+    # 原件依然在那里，供做梦和审计使用
     assert sum(1 for r in store.transcript("s") if r["kind"] == "item") == 4
 
 
@@ -118,6 +123,7 @@ def test_limit_never_starts_inside_a_tool_exchange(store):
         ],
     )
     # a naive "last 4" would start at the function_call_output and orphan it
+    # 一个朴素的“取最后 4 条”，会从 function_call_output 开始，并让它成为孤儿
     items = store.items("s", limit=4)
     assert items[0]["role"] == "user" and items[0]["content"] == "q2"
     assert store.items("s", limit=100)[0]["content"] == "q1"
@@ -137,6 +143,7 @@ def test_limit_keeps_a_long_tool_exchange_whole(store, with_user):
 
     # The latest request exceeds the window. Keeping only the tail would orphan c1's result
     # and hide the request the tools were carrying out.
+    # 最新的请求超出了窗口。只保留尾部，会让 c1 的结果成为孤儿，并隐藏工具正在执行的那个请求。
     assert store.items("s", limit=2) == exchange
 
 
@@ -169,6 +176,7 @@ def test_list_sessions(store, clock):
 
 
 # ---- SDK integration ---------------------------------------------------------------------
+# ---- SDK 集成 ----
 def test_adapter_satisfies_the_sdk_protocol(store):
     assert isinstance(SdkSession(store, "s"), Session)
 
@@ -197,6 +205,7 @@ async def test_sdk_run_persists_to_our_log_and_resumes_from_it(store):
     assert {r["run_id"] for r in store.transcript("s")} == {"r1"}
 
     # a second run (empty input, history already holds the next user message) sees the history
+    # 第二次运行（输入为空，历史里已经有下一条用户消息）能看到历史
     store.append("s", [user("again")], event_id=99)
     model2 = ScriptedModel([[assistant_message("ok")]])
     agent2 = Agent(name="a", instructions="sys", model=model2)
@@ -218,5 +227,5 @@ async def test_sdk_session_window_limits_what_the_model_sees_but_not_the_log(db,
     seen = await session.get_items()
     assert len(seen) <= 10
     assert seen[0]["role"] == "user" and seen[-1]["content"] == "a29"
-    assert len(await session.get_items(limit=4)) <= 4  # an explicit limit wins
-    assert len(store.items("s")) == 60  # nothing was deleted
+    assert len(await session.get_items(limit=4)) <= 4  # an explicit limit wins / 明确的上限胜出
+    assert len(store.items("s")) == 60  # nothing was deleted / 什么都没有被删除

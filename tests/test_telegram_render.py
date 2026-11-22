@@ -71,6 +71,7 @@ def test_a_hostile_language_name_does_not_become_an_attribute():
     assert "<script>" not in out and "language-" not in out
     assert balanced(out)
     # A language the fence grammar accepts but that is not a plain name never reaches the attribute.
+    # 一个围栏语法接受、但不是普通名字的语言名，绝不会到达那个属性。
     assert to_html("```c++\nx\n```") == '<pre><code class="language-c++">x</code></pre>'
 
 
@@ -98,6 +99,7 @@ def test_chinese_and_emoji_survive():
 
 
 # ---- well-formedness ----------------------------------------------------------------------
+# ---- 格式良好 ----
 def test_balanced_markup_is_recognised():
     assert balanced("<b>a</b> <pre><code>x</code></pre>")
     assert balanced("plain")
@@ -162,6 +164,7 @@ def test_text_after_a_closed_block_is_not_inside_a_block():
 
 
 # ---- the whole path ------------------------------------------------------------------------
+# ---- 整条路径 ----
 def test_render_gives_html_and_a_plain_fallback_for_each_piece():
     [piece] = render("Hello **there**")
     assert piece.html == "Hello <b>there</b>"
@@ -174,6 +177,7 @@ def test_an_empty_message_still_says_something():
 
 def test_markup_that_would_not_be_well_formed_is_sent_as_escaped_text():
     # `_BOLD` and `_ITALIC` can overlap on odd input; whatever happens, what is sent is balanced.
+    # `_BOLD` 和 `_ITALIC` 在古怪的输入上可能重叠；不管发生什么，发出去的东西都是平衡的。
     for nasty in ["***a** b*", "**a *b** c*", "*a **b* c**", "__a _b__ c_"]:
         for piece in render(nasty):
             assert balanced(piece.html), (nasty, piece.html)
@@ -191,6 +195,7 @@ def test_a_message_of_a_hundred_kilobytes_arrives_in_valid_pieces():
 
 def test_rendering_expansion_cannot_push_a_piece_past_the_limit():
     # Every "&" becomes "&amp;" (5x) and every "<" "&lt;" (4x).
+    # 每个“&”都变成“&amp;”（5 倍），每个“<”变成“&lt;”（4 倍）。
     pieces = render("&<" * 4000)
     assert len(pieces) > 1
     assert all(len(p.html) <= LIMIT for p in pieces)
@@ -198,6 +203,7 @@ def test_rendering_expansion_cannot_push_a_piece_past_the_limit():
 
 
 # ---- fuzz: whatever the model writes, what is sent is well formed and fits ---------------------
+# ---- 模糊测试：不管模型写什么，发出去的都是格式良好的，而且放得下 ----
 ATOMS = [
     "plain words here", "**bold**", "*it*", "_it_", "~~s~~", "`code`", "```", "```python", "~~~",
     "# head", "- item", "> quote", "| a | b |", "---", "[l](https://x.example)", "<b>", "</b>", "&",
@@ -218,9 +224,11 @@ def test_random_markdown_always_renders_into_valid_pieces(seed):
 
 
 # ---- a heading line is read by hand: the pattern for it was cubic ------------------------------
+# ---- 标题行是手工读的：它原来的那个正则是立方级的 ----
 @pytest.mark.parametrize(
     ("markdown", "expected"),
     [
+        # 一个紧挨着单词的 #，属于那个单词
         ("# C#", "<b>C#</b>"),  # a # that touches the word belongs to it
         ("## Using C# ##", "<b>Using C#</b>"),
         ("### Sub ###   ", "<b>Sub</b>"),

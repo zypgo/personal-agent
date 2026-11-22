@@ -1,4 +1,7 @@
-"""The workspace file tools: what they do, and that they cannot be talked out of their box."""
+"""The workspace file tools: what they do, and that they cannot be talked out of their box.
+
+工作区文件工具：它们做什么，以及它们不可能被说动，走出它们的盒子。
+"""
 
 from __future__ import annotations
 
@@ -87,6 +90,7 @@ def test_the_agents_secrets_are_not_reachable_even_by_absolute_path(app):
 
 
 # ---- a folder changed after the check --------------------------------------------------------------
+# ---- 检查之后被改动的文件夹 ----
 @pytest.fixture
 def outside(tmp_path):
     folder = tmp_path / "outside"
@@ -96,7 +100,10 @@ def outside(tmp_path):
 
 
 def swap_for_a_link(ws, name, target):
-    """What a command running in the sandbox at the same moment could do inside the workspace."""
+    """What a command running in the sandbox at the same moment could do inside the workspace.
+
+    一条在沙箱里同时运行的命令，在工作区里面能做什么。
+    """
     path = ws / name
     shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
     path.symlink_to(target)
@@ -104,7 +111,9 @@ def swap_for_a_link(ws, name, target):
 
 def test_a_folder_swapped_for_a_link_after_the_check_is_not_followed_when_reading(app, ws, outside):
     put(ws, "d/secret.txt", "inside")
+    # 检查的时候 d 是一个文件夹
     real = resolve_path(app, "d/secret.txt", write=False)  # checked while d was a folder
+    # ……而在文件被打开之前被换掉了
     swap_for_a_link(ws, "d", outside)  # ... and swapped before the file is opened
     with pytest.raises(FileProblem, match="changed while it was being opened"):
         files._read(app, real, 1, 10)
@@ -141,6 +150,7 @@ def test_a_folder_swapped_for_a_link_after_the_check_is_not_written_through(app,
         files._write(app, real, "overwritten")
     with pytest.raises(FileProblem, match="changed while it was being opened"):
         files._edit(app, real, "a", "b", False)
+    # 没有任何东西被创建或改动
     assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]  # nothing made or changed
     assert (outside / "secret.txt").read_text() == "OUTSIDE-SECRET"
 
@@ -252,6 +262,7 @@ def test_binary_files_and_folders_are_refused(app, ws):
 def test_output_is_bounded_and_the_footer_still_lets_the_model_continue(make_app):
     app = make_app(config=Config.model_validate({"runtime": {"tool_output_chars": 1_000}}))
     ws = app.paths.workspace_dir.resolve()
+    # 每行 95 个字符
     put(ws, "big.txt", "".join(f"{i:04} " + "x" * 90 + "\n" for i in range(200)))  # 95 chars a line
     text = read(app, "big.txt")
     assert len(text) <= 1_000 and "continue with start_line=" in text
@@ -259,7 +270,7 @@ def test_output_is_bounded_and_the_footer_still_lets_the_model_continue(make_app
     assert resume > 1
     assert read(app, "big.txt", resume).startswith(
         f"{resume - 1:04} "
-    )  # nothing skipped, nothing repeated
+    )  # nothing skipped, nothing repeated / 没有跳过，没有重复
     assert f"{resume - 2:04} " in text and f"{resume - 1:04} " not in text
 
 
@@ -329,7 +340,7 @@ def test_a_link_swapped_in_at_the_last_moment_is_replaced_not_followed(app, ws, 
     (ws / "x.txt").symlink_to(outside)
     files._write_atomic(
         app, ws / "x.txt", b"new data"
-    )  # what happens if a link appears after the check
+    )  # what happens if a link appears after the check / 如果一个链接在检查之后才出现，会怎样
     assert outside.read_text() == "untouched"
     assert not (ws / "x.txt").is_symlink() and (ws / "x.txt").read_text() == "new data"
 
@@ -373,11 +384,13 @@ def test_edit_explains_every_way_it_can_fail(app, ws):
 
 def test_edit_keeps_windows_line_endings(app, ws):
     put(ws, "w.txt", binary=b"one\r\ntwo\r\nthree\r\n")
+    # 模型在 read_file 里看到了 \n
     edit(app, "w.txt", "one\ntwo\n", "uno\ndos\n")  # the model saw \n in read_file
     assert (ws / "w.txt").read_bytes() == b"uno\r\ndos\r\nthree\r\n"
 
 
 # ---- inside real runs --------------------------------------------------------------------------------
+# ---- 在真实的运行里面 ----
 def call(name, call_id="c1", **args):
     return function_call(name, args, call_id=call_id)
 

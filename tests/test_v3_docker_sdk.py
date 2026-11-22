@@ -1,4 +1,7 @@
-"""The SDK adapter preserves receipt ownership, isolation and uncertain outcomes."""
+"""The SDK adapter preserves receipt ownership, isolation and uncertain outcomes.
+
+SDK 适配器保留回执的归属、隔离和不确定的结果。
+"""
 
 from __future__ import annotations
 
@@ -58,7 +61,10 @@ class Stream:
 
 
 class FakeDocker:
-    """Only the SDK operations allowed by our adapter exist on this fake."""
+    """Only the SDK operations allowed by our adapter exist on this fake.
+
+    这个替身上，只存在我们的适配器允许的那些 SDK 操作。
+    """
 
     base_url = "http+docker://localhost"
     trust_env = True
@@ -95,6 +101,7 @@ class FakeDocker:
 
     def create_host_config(self, **kwargs):
         # Exercise the installed SDK's actual serialization without contacting Docker.
+        # 演练已安装 SDK 的真实序列化，而不联系 Docker。
         return HostConfig(version="1.47", **kwargs)
 
     def create_container(self, **kwargs):

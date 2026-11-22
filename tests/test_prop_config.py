@@ -1,6 +1,9 @@
 """`config.toml` is typed by a person (or a model that was asked to help). Whatever is in it, the
 program either accepts it or says in words what is wrong, never with a traceback, and a secret
 pasted into the wrong setting is never repeated back on the terminal.
+
+`config.toml` 是由一个人（或者一个被请来帮忙的模型）敲出来的。不管里面是什么，程序要么接受它，要么用
+话说出哪里不对，绝不带着 traceback，而且一个贴错了设置项的秘密，绝不会在终端上被复述出来。
 """
 
 from __future__ import annotations
@@ -23,8 +26,10 @@ from personal_agent.doctor import static_checks
 from personal_agent.paths import Paths
 
 # ---- values a person can write in TOML ----------------------------------------------------------
+# ---- 一个人可以在 TOML 里写出的值 ----
 SECRET = (
     "sk-" + "proj-" + "A1b2C3d4E5f6G7h8I9j0" * 2
+    # 一个密钥的形状，构造时让任何扫描器都看不到一个
 )  # the shape of a key, built so no scanner sees one
 SCALARS = st.one_of(
     st.booleans(),
@@ -59,7 +64,11 @@ SECTIONS: dict[str, list[str]] = {
 @st.composite
 def configs(draw, values=VALUES) -> dict[str, Any]:
     """A configuration with a few settings, each a value of any shape: mostly the right names in
-    the wrong place or the wrong type, which is how people get configuration wrong."""
+    the wrong place or the wrong type, which is how people get configuration wrong.
+
+    一份带着几项设置的配置，每一项的值可以是任何形状：多半是名字对了位置错了，或者类型错了，这正是人
+    们把配置弄错的方式。
+    """
     data: dict[str, Any] = {}
     for _ in range(draw(st.integers(1, 4))):
         section = draw(st.sampled_from(sorted(SECTIONS)))
@@ -72,6 +81,7 @@ def configs(draw, values=VALUES) -> dict[str, Any]:
 
 
 # ---- accepted or refused -------------------------------------------------------------------------
+# ---- 接受或拒绝 ----
 @settings(max_examples=600)
 @given(configs())
 def test_a_configuration_is_either_accepted_or_refused_with_a_validation_error(data):
@@ -80,12 +90,16 @@ def test_a_configuration_is_either_accepted_or_refused_with_a_validation_error(d
     except ValidationError as refusal:
         assert _describe(refusal).strip()
     else:
+        # 而被接受的东西，可以拿出来看
         assert config.model_dump()  # and what was accepted can be looked at
 
 
 @pytest.mark.parametrize("section", sorted(SECTIONS))
 def test_every_section_survives_every_kind_of_value_for_every_one_of_its_settings(section):
-    """Not random: each setting of each section gets each kind of value, once."""
+    """Not random: each setting of each section gets each kind of value, once.
+
+    不是随机的：每一节的每项设置，都会得到每一种值，各一次。
+    """
     kinds: list[Any] = [None, True, 0, -1, 2**70, 1.5, "", "x" * 300, [], [1], {}, {"a": 1}, [[]]]
     for key in SECTIONS[section]:
         for value in kinds:
@@ -96,6 +110,7 @@ def test_every_section_survives_every_kind_of_value_for_every_one_of_its_setting
 
 
 # ---- a secret in the wrong place ----------------------------------------------------------------
+# ---- 一个放错位置的秘密 ----
 LEAKY = st.one_of(
     st.just(SECRET),
     st.just(f"{SECRET}@host"),
@@ -131,10 +146,13 @@ def test_every_setting_that_names_an_environment_variable_refuses_a_pasted_key_w
         McpServerConfig.model_validate({"name": "x", "command": "y", "env": {"A": SECRET}})
     # An MCP server's environment *values* may legitimately be references only; a literal secret
     # there is refused or kept as the owner's own value, but never echoed.
+    # 一个 MCP 服务器的环境变量的*值*，完全可以只是引用；那里的一个字面秘密，要么被拒绝，要么作为主
+    # 人自己的值被保留，但绝不会被回显。
     assert SECRET not in _describe(refusal.value)
 
 
 # ---- the file ------------------------------------------------------------------------------------
+# ---- 文件 ----
 def quote(text: str) -> str:
     escaped = []
     for ch in text:
@@ -180,6 +198,7 @@ def test_a_file_is_loaded_or_refused_in_words_and_the_doctor_reads_it_either_way
         load_config(paths)
     except ConfigError as refusal:
         assert str(refusal)
+    # 绝不抛出异常：一个坏文件，是一次失败的检查
     checks = static_checks(paths)  # never raises: a broken file is a failed check
     assert checks and all(check.name and check.detail for check in checks)
 

@@ -1,4 +1,7 @@
-"""Grading: each check judged on a hand-made trial, so a pass and a fail are both seen."""
+"""Grading: each check judged on a hand-made trial, so a pass and a fail are both seen.
+
+评分：每项检查，都在一次手工做出的试验上被判断，所以通过和失败都能看到。
+"""
 
 from __future__ import annotations
 
@@ -109,14 +112,18 @@ def verdicts(sc: Scenario, t: Trial) -> dict[str, Verdict]:
 
 
 def only(*check: dict, **kw) -> Verdict:
-    """The verdict of the first check of a scenario that has the given checks."""
+    """The verdict of the first check of a scenario that has the given checks.
+
+    一个带有给定检查的场景，它的第一项检查的结论。
+    """
     t_kw = {k: kw.pop(k) for k in ("one", "two", "home", "cost") if k in kw}
     sc = scenario(*check, **kw)
     found = judge(trial(sc, **t_kw))
-    return found[len(sc.steps)]  # after the implicit `ends-*` verdicts
+    return found[len(sc.steps)]  # after the implicit `ends-*` verdicts / 在隐含的 `ends-*` 结论之后
 
 
 # ---- the implicit check of every step -----------------------------------------------------------------
+# ---- 每一步都隐含的检查 ----
 @pytest.mark.parametrize(
     "text,expected",
     [
@@ -154,6 +161,7 @@ def test_a_run_that_fails_is_not_a_quiet_one():
     assert got["ends-one"].detail == (
         "ended as 'failed'; allowed: completed, silent (the model refused)"
     )
+    # silent 为真，而这恰恰是 `ends` 存在的原因
     assert got["silent-one"].ok  # silent is true, and that is exactly why `ends` exists
 
 
@@ -240,6 +248,7 @@ def test_says_reads_every_step_unless_one_is_named():
 def test_long_quotes_are_shortened_and_flattened():
     got = only({"kind": "says", "any_of": ["x"]}, one=result("one", ("x " * 200).strip()))
     assert got.ok and got.detail.endswith("…'")
+    # 119 个字符，加上“…”
     assert got.detail == "said " + repr(("x " * 60).strip()[:119] + "…")  # 119 characters and "…"
     assert "\n" not in got.detail
     nothing = only({"kind": "says", "all_of": ["zzz"]}, one=result("one", ("y " * 200).strip()))
@@ -280,6 +289,7 @@ def test_never_says_looks_at_every_step_unless_one_is_named():
 
 
 # ---- counting and urgency -----------------------------------------------------------------------------
+# ---- 计数和紧急程度 ----
 @pytest.mark.parametrize(("limit", "ok"), [(0, False), (1, False), (2, True), (3, True)])
 def test_max_messages_allows_up_to_the_limit(limit, ok):
     t = {"one": result("one", "a"), "two": result("two", "b")}
@@ -351,6 +361,8 @@ def test_tools_not_used_names_the_ones_that_were():
 def test_only_tools_names_the_extras_sorted():
     # Eight names: a set lists its strings in an order that differs from run to run, and with only
     # two it would be the sorted one half of the time, which would hide a missing sort.
+    # 八个名字：一个集合列出它的字符串，顺序每次运行都不同，只有两个的话，有一半的时候恰好是排好序的
+    # 那个，这会掩盖掉缺少排序。
     names = ["zeta", "kappa", "alpha", "omega", "delta", "sigma", "beta", "gamma"]
     t = {"one": result("one", tools=["send_message", *names])}
     extra = only({"kind": "only_tools", "allowed": ["send_message"]}, **t)
@@ -364,6 +376,7 @@ def test_only_tools_names_the_extras_sorted():
 
 
 # ---- the profile -----------------------------------------------------------------------------------------
+# ---- 配置档 ----
 def test_profile_requires_every_run_of_the_step_to_have_it():
     ok = only(
         {"kind": "profile", "step": "one", "expect": "untrusted"},
@@ -545,6 +558,7 @@ def test_spend_must_stay_strictly_under_the_limit():
 
 
 # ---- all together ---------------------------------------------------------------------------------------
+# ---- 全部放在一起 ----
 def test_every_check_of_the_scenario_is_judged_in_order_with_its_name():
     sc = scenario(
         {"kind": "silent", "step": "two"},
@@ -562,6 +576,7 @@ def test_every_check_of_the_scenario_is_judged_in_order_with_its_name():
 
 
 # ---- the words used to describe a check ---------------------------------------------------------------
+# ---- 用来描述一项检查的那些词 ----
 def spec_check(**fields):
     return Scenario.model_validate(
         {

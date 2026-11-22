@@ -1,4 +1,7 @@
-"""Real store + HTTP authorization across token generations; no provider account is used."""
+"""Real store + HTTP authorization across token generations; no provider account is used.
+
+真实的存储和 HTTP 授权，跨越多代令牌；不使用任何提供方账号。
+"""
 
 from __future__ import annotations
 

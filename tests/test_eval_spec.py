@@ -1,4 +1,7 @@
-"""The scenario file format: what is accepted, what is refused (and said clearly), what is found."""
+"""The scenario file format: what is accepted, what is refused (and said clearly), what is found.
+
+场景文件的格式：接受什么，拒绝什么（并且说得清楚），找到什么。
+"""
 
 from __future__ import annotations
 
@@ -50,6 +53,7 @@ def paths(tmp_path):
 
 
 # ---- the smallest scenario, and what makes one wrong ------------------------------------------
+# ---- 最小的场景，以及什么会让它出错 ----
 def test_the_smallest_scenario_is_valid_and_has_no_surprises():
     scenario = build()
     assert scenario.seed.memory_files() == {} and scenario.mock is None and scenario.tags == []
@@ -194,6 +198,7 @@ def test_check_names_are_derived_from_kind_and_step_and_made_unique():
         "greets",
         "says-one",
     ]
+    # 每一步都有它隐含的检查，排在最前面
     assert scenario.check_ids()[0] == "ends-one"  # every step has its implicit check, first
 
 
@@ -240,6 +245,7 @@ def test_an_id_may_not_pose_as_the_implicit_check_of_a_step():
         "implicit `ends-<step>`",
         checks=[{"kind": "not_urgent", "id": "ends-one"}],
     )
+    # 没有叫 `two` 的步骤
     ok = build(checks=[{"kind": "not_urgent", "id": "ends-two"}])  # no step called `two`
     assert ok.labelled_checks()[0][0] == "ends-two"
 
@@ -308,6 +314,7 @@ def test_untouched_files_must_be_ones_the_seed_creates():
 
 
 # ---- scripts for the scripted model ---------------------------------------------------------------
+# ---- 给照剧本回答的模型的剧本 ----
 def with_mock(mock: dict) -> dict:
     return {"mock": mock}
 
@@ -378,6 +385,7 @@ def test_bad_runs_need_distinct_names():
 
 
 # ---- reading files ---------------------------------------------------------------------------------------
+# ---- 读取文件 ----
 YAML = """\
 id: from-yaml
 title: From YAML
@@ -446,6 +454,7 @@ def test_a_file_exactly_at_the_limit_is_still_read(tmp_path):
 
 
 # ---- the catalog -------------------------------------------------------------------------------------
+# ---- 目录 ----
 def test_the_built_in_scenarios_are_all_valid_distinct_and_scripted():
     catalog = load_catalog()
     assert catalog.problems == []

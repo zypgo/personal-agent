@@ -45,6 +45,7 @@ def incoming(text="hello", *, message_id="message-1", **kw):
         "msgtype": "text",
         "text": {"content": text},
         # Deliberately hostile: this URL must never be visited, logged, or persisted.
+        # 故意设成敌对的：这个 URL 绝不能被访问、被记录或被持久化。
         "sessionWebhook": "https://evil.invalid/bearer-secret",
         **kw,
     }

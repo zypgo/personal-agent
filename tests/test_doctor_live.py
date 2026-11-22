@@ -3,6 +3,11 @@
 The real thing (two turns against OpenAI) is tested in tests/live; these tests are about what the
 check *does* with every way a turn can end, because a self-test that crashes on the first odd
 answer is worse than none.
+
+没有网络的 `pa doctor --live`：照剧本演的几轮，代替真实的模型。
+
+真正的那个（对着 OpenAI 的两轮）在 tests/live 里测；这些测试讲的，是这项检查面对一轮对话可能结束的每
+一种方式时，会做什么，因为一个在第一个古怪的回答上就崩溃的自检，比没有还糟。
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ async def test_two_good_turns_prove_the_key_the_tools_and_the_history_replay(mak
     ]
     assert "2 model calls, 1 tool calls" in checks[0].detail
     # the second turn really did carry the first one's history back to the model
+    # 第二轮真的把第一轮的历史，带回给了模型
     assert LIVE_PROMPTS[0] in str(model.calls[-1].input)
 
 
@@ -76,6 +82,7 @@ async def test_a_turn_that_fails_stops_the_test_with_the_reason(make_app):
     checks = await live_checks(app)
 
     assert summary(checks) == [("live turn 1", "fail")]
+    # 在一个坏掉的第一轮上，不再开第二轮
     assert len(model.calls) == 1  # no second turn on top of a broken first one
 
 
@@ -90,7 +97,10 @@ async def test_a_second_turn_that_fails_is_reported_as_the_replay_problem(make_a
 
 
 async def test_a_run_that_left_no_record_is_a_failure_not_a_crash(make_app, monkeypatch):
-    """`runs.get` can come back empty; the check used to dereference it."""
+    """`runs.get` can come back empty; the check used to dereference it.
+
+    `runs.get` 可能返回空；这项检查过去会去解引用它。
+    """
     app = make_app(ScriptedModel([[assistant_message("READY")]]))
     monkeypatch.setattr(app.runs, "get", lambda run_id: None)
 
@@ -143,6 +153,7 @@ async def test_the_cost_of_each_turn_is_reported(make_app, turn):
 
 
 def _a_doctor_that_counts_how_often_the_services_are_stopped(home, monkeypatch, wired):
+    # 用真实的接线；之后由照剧本的 app 接手
     invoke("init")  # with the real wiring; the scripted app takes over afterwards
     monkeypatch.setenv("OPENAI_API_KEY", "sk-" + "test-not-real")
     app = wired(

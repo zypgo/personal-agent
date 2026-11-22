@@ -1,7 +1,12 @@
 """What the owner reads before saying yes: all of it, on one line, and nothing in it that hides or
 rearranges what it says. The text is made once (`guard.summarize`) and then shown by four different
 renderers (a terminal, a phone's chat, a web page, a table), none of which may be talked into
-showing something else."""
+showing something else.
+
+主人在说“同意”之前读到的东西：全部内容，在一行里，并且里面没有任何东西隐藏或重排它所说的话。这段文字
+只做一次（`guard.summarize`），然后由四个不同的渲染器来显示（终端、手机的聊天、网页、表格），没有一
+个可以被说动去显示别的东西。
+"""
 
 from __future__ import annotations
 
@@ -42,6 +47,7 @@ def seen(registry: ToolRegistry, tool: str, **args) -> str:
 
 
 # ---- what is shown -------------------------------------------------------------------------------
+# ---- 显示什么 ----
 def test_a_request_shows_the_headers_and_body_it_would_send(registry):
     text = seen(
         registry,
@@ -68,7 +74,7 @@ def test_a_long_body_cannot_push_the_address_out_of_view(registry):
 
 
 def test_a_host_that_could_pass_for_another_is_shown_with_the_name_the_network_uses(registry):
-    cyrillic_a = "\u0430"  # looks exactly like the Latin "a"
+    cyrillic_a = "\u0430"  # looks exactly like the Latin "a" / 看起来和拉丁字母“a”一模一样
     for tool, args, shown in (
         ("web_fetch", {"url": f"https://{cyrillic_a}pple.com/login"}, ""),
         ("http_request", {"method": "POST", "url": f"https://{cyrillic_a}pple.com/x"}, "POST "),
@@ -77,6 +83,7 @@ def test_a_host_that_could_pass_for_another_is_shown_with_the_name_the_network_u
         assert text.startswith(f"{shown}https://{cyrillic_a}pple.com/")
         assert "(host: xn--pple-43d.com)" in text, text
     plain = seen(registry, "web_fetch", url="https://apple.com/login")
+    # 没有什么可以区分时，就什么也不加
     assert plain == "https://apple.com/login"  # nothing added when there is nothing to tell apart
 
 
@@ -140,6 +147,7 @@ def test_secrets_are_still_masked(registry, monkeypatch):
 
 
 # ---- what cannot be in it -----------------------------------------------------------------------
+# ---- 里面不可能有什么 ----
 @pytest.mark.parametrize(
     "command", [f"ls{RLO}", f"ls {ESC}[2J{ESC}[1A#1 shell: ls", "ls\x07\u200b\u2066"]
 )
@@ -161,6 +169,7 @@ def test_one_line_shows_every_kind_of_line_break():
 
 
 # ---- the request message, in every place it is shown ---------------------------------------------
+# ---- 请求消息，在它被展示的每一个地方 ----
 def make(approvals, *summaries):
     return approvals.create(
         "r1", "main", [PendingCall(f"c{i}", "shell", s) for i, s in enumerate(summaries)]
@@ -177,7 +186,9 @@ def test_the_request_is_a_block_of_code_no_summary_can_end_early(make_app):
     lines = request_text(created).splitlines()
     assert [line for line in lines if line.startswith("```")] == ["```", "```"]
     block = lines[lines.index("```") + 1 : len(lines) - 1 - lines[::-1].index("```")]
+    # 每个一行，各是各的
     assert [line.split()[0] for line in block] == ["#1", "#2"]  # one line each, each its own
+    # 会显示，但只作为文字
     assert "/approve 99" in block[1] and "evil.example" in block[1]  # shown, but only as text
 
 
@@ -210,6 +221,7 @@ def test_a_listing_is_made_of_lines_that_start_with_the_request(make_app):
 
 
 # ---- the terminal ---------------------------------------------------------------------------------
+# ---- 终端 ----
 def render(console: Console, buf: io.StringIO, *objects) -> str:
     console.print(*objects)
     return buf.getvalue()

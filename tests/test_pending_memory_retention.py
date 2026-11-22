@@ -1,4 +1,7 @@
-"""Retention may not shorten an unfinished dream's rollback chain or erase conflict evidence."""
+"""Retention may not shorten an unfinished dream's rollback chain or erase conflict evidence.
+
+保留策略，不得缩短一次未完成的做梦的回滚链，也不得抹掉冲突的证据。
+"""
 
 from __future__ import annotations
 
@@ -41,6 +44,7 @@ def test_suspended_dream_keeps_its_complete_rollback_chain_beyond_retention(make
     assert len(app.memory.changes_by_run(run)) == 2
 
     # A crash after committing failure may leave only the review receipt, without a run_state.
+    # 提交了失败之后的一次崩溃，可能只留下审阅回执，而没有 run_state。
     app.approvals.drop_run(run)
     app.runs.finish(run, "failed")
     clock.advance(2 * DAY)
@@ -53,6 +57,7 @@ def test_suspended_dream_keeps_its_complete_rollback_chain_beyond_retention(make
         app.db.execute("DELETE FROM kv WHERE key = ?", ("dream:pending:" + run,))
     assert app.memory.read_text(path) == "ORIGINAL"
 
+    # 完成的审阅，把它完成的那些记录，交还给普通的保留策略
     janitor.prune()  # completed review releases its finished records to ordinary retention
     assert app.runs.get(run) is None and app.approvals.for_run(run) == []
 

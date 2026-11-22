@@ -5,6 +5,13 @@ process reviews recent sessions and curates it. What must hold here: a quiet nig
 model reads a digest built from the raw log (outside text fenced), it can only change its own notes
 and only through the memory tool, a pass that deletes too much is undone as a whole, progress moves
 only after a pass that finished, and failures are quiet until they keep coming.
+
+对发生过的事情做的夜间那一遍。
+
+Anthropic 的“Building always-on agents”：agent 一路走一路写的记忆是临时拼凑的，所以由一个定时的流程
+来审阅最近的会话并整理它。这里必须成立的是：安静的一夜不花钱；模型读的是由原始日志构建的摘要（外来的
+文字被围起来）；它只能修改它自己的笔记，而且只能通过记忆工具；删得太多的一遍，会被整体撤销；进度只在
+完成了的一遍之后才前进；失败在不断出现之前，保持安静。
 """
 
 from __future__ import annotations
@@ -111,6 +118,7 @@ def pending_dream(app):
 
 
 # ---- the digest -------------------------------------------------------------------------------
+# ---- 摘要 ----
 def test_the_digest_is_the_new_part_of_the_log_grouped_by_conversation(make_app):
     app = make_app(config=config())
     app.sessions.append(
@@ -129,7 +137,7 @@ def test_the_digest_is_the_new_part_of_the_log_grouped_by_conversation(make_app)
 
     assert (
         digest is not None and digest.sessions == 2 and digest.items == 5
-    )  # reasoning is not shown
+    )  # reasoning is not shown / 推理不会显示
     text = digest.text
     assert "## the conversation with the owner" in text and "## timer:brief" in text
     assert "[Saturday 2026-11-14 21:03 | message from owner via telegram]\nbook the dentist" in text
@@ -202,9 +210,10 @@ def test_a_digest_stops_before_the_item_that_does_not_fit_and_says_where(make_ap
     app = make_app(config=config(max_digest_chars=5_000))
     ids = [app.sessions.append("main", [user(f"item {n} " + "w" * 1_900)])[0] for n in range(6)]
     digest = dreamer(app).digest()
-    assert digest.items == 2 and digest.to_id == ids[1]  # the third would not fit
+    assert digest.items == 2 and digest.to_id == ids[1]  # the third would not fit / 第三个放不下
     assert "item 1 " in digest.text and "item 2 " not in digest.text
     rest = dreamer(app).digest(after_id=digest.to_id)
+    # 下一遍从那里开始
     assert rest.from_id == ids[1] and "item 2 " in rest.text  # the next pass starts there
 
 
@@ -218,6 +227,7 @@ def test_items_that_show_nothing_still_move_the_reading_point(make_app):
 
 
 # ---- queueing the pass ------------------------------------------------------------------------
+# ---- 把这一遍排进队 ----
 def test_nothing_is_queued_before_the_hour(make_app, clock: ManualClock):
     app = make_app(config=config(at="03:30"))
     chatter(app)
@@ -231,7 +241,7 @@ def test_the_hour_is_the_hour_where_the_owner_lives(make_app, clock: ManualClock
     )
     app = make_app(config=shanghai)
     chatter(app)
-    clock.set(at(19, 29, day=14))  # 03:29 on the 15th in Shanghai
+    clock.set(at(19, 29, day=14))  # 03:29 on the 15th in Shanghai / 上海的 15 号 03:29
     assert dreamer(app).tick() is None
     clock.set(at(19, 30, day=14))
     assert dreamer(app).tick() is not None
@@ -244,12 +254,12 @@ def test_after_the_hour_the_pass_is_queued_once_a_day(make_app, clock: ManualClo
     clock.set(at(3, 30))
     first = dreamer(app).tick()
     assert first is not None
-    assert dreamer(app).tick() is None  # already decided today
+    assert dreamer(app).tick() is None  # already decided today / 今天已经决定过了
     clock.set(at(23, 0))
     assert dreamer(app).tick() is None
     chatter(app)
     clock.set(at(3, 31, day=16))
-    assert dreamer(app).tick() is not None  # tomorrow is another day
+    assert dreamer(app).tick() is not None  # tomorrow is another day / 明天是另一天
 
 
 def test_the_queued_event_carries_the_digest_and_where_it_ends(make_app, clock: ManualClock):
@@ -285,11 +295,11 @@ def test_a_computer_that_slept_through_the_night_does_it_when_it_wakes(
 
 def test_a_quiet_night_is_skipped_and_not_looked_at_again_that_day(make_app, clock: ManualClock):
     app = make_app(config=config(min_new_items=10))
-    chatter(app, 2)  # four items
+    chatter(app, 2)  # four items / 四条
     clock.set(at(4))
     assert dreamer(app).tick() is None
     assert app.db.kv_get(LAST_DAY) == "2026-11-15"
-    chatter(app, 10)  # plenty now, but today was decided
+    chatter(app, 10)  # plenty now, but today was decided / 现在很多了，但今天已经决定过了
     clock.set(at(5))
     assert dreamer(app).tick() is None
     clock.set(at(4, day=16))
@@ -298,9 +308,9 @@ def test_a_quiet_night_is_skipped_and_not_looked_at_again_that_day(make_app, clo
 
 def test_exactly_the_minimum_number_of_new_items_is_enough(make_app):
     app = make_app(config=config(min_new_items=6))
-    chatter(app, 2)  # four items
+    chatter(app, 2)  # four items / 四条
     assert dreamer(app).enqueue() is None
-    chatter(app, 1)  # six
+    chatter(app, 1)  # six / 六条
     assert dreamer(app).enqueue() is not None
 
 
@@ -325,9 +335,10 @@ def test_a_paused_dreamer_waits_for_the_pause_to_end(make_app, clock: ManualCloc
 def test_a_pass_by_hand_ignores_the_hour_the_day_and_the_quiet(make_app, clock: ManualClock):
     app = make_app(config=config(min_new_items=100))
     chatter(app, 1)
-    assert dreamer(app).enqueue() is None  # a normal night would skip this
+    assert dreamer(app).enqueue() is None  # a normal night would skip this / 正常的一夜会跳过这个
     first = dreamer(app).enqueue(force=True)
     assert first is not None
+    # 同一秒：同一个请求
     assert dreamer(app).enqueue(force=True) is None  # the same second: the same request
     clock.advance(5)
     assert dreamer(app).enqueue(force=True) not in (None, first)
@@ -341,6 +352,7 @@ def test_the_time_of_day_must_be_written_hh_mm():
 
 
 # ---- the pass ---------------------------------------------------------------------------------
+# ---- 这一遍 ----
 async def night(app, clock: ManualClock | None = None):
     if clock is not None:
         clock.set(at(4))
@@ -380,6 +392,7 @@ async def test_a_pass_that_finishes_moves_the_cursor_to_the_end_of_what_it_read(
     results = await night(app, clock)
     assert results[0].outcome.status == "silent"
     assert dreamer(app).cursor() == ids[-1] and app.db.kv_get(FAILURES) == "0"
+    # 它从不向主人报告它的整理
     assert app.outbox.recent() == []  # it never reports its tidying to the owner
 
 
@@ -402,6 +415,7 @@ async def test_the_pass_does_not_read_its_own_earlier_conversation_next_time(mak
     app = make_app(model, config=config())
     chatter(app)
     await night(app, clock)
+    # 它昨晚看到的，和它自己的会话，都不算新的
     assert dreamer(app).new_items() == 0  # what it saw last night, and its own session, are not new
 
 
@@ -416,6 +430,7 @@ async def test_a_pass_that_fails_leaves_the_cursor_where_it_was(make_app, clock)
 
 async def test_a_pass_that_hits_its_cost_cap_stops_without_bothering_the_owner(make_app, clock):
     # $0.20 for one call: over the pass's own cap of $0.05, well under the ordinary $1.00 per run
+    # 一次调用花 0.20 美元：超过这一遍自己 0.05 美元的上限，远低于普通每次运行 1.00 美元的上限
     model = ScriptedModel(
         [
             ModelStep(
@@ -428,7 +443,9 @@ async def test_a_pass_that_hits_its_cost_cap_stops_without_bothering_the_owner(m
     chatter(app)
     (result,) = await night(app, clock)
     assert result.outcome.status == "failed" and "run budget" in result.outcome.error
+    # 第一次调用付了钱，第二次被拒绝了
     assert len(model.calls) == 1  # the first call was paid for, the second was refused
+    # 一个普通的任务会告诉主人；这个不是
     assert app.outbox.recent() == []  # an ordinary task would have told the owner; this is not one
     assert dreamer(app).cursor() == 0 and app.db.kv_get(FAILURES) == "1"
 
@@ -502,10 +519,12 @@ async def test_the_pass_may_tidy_and_propose_but_not_touch_the_owners_preference
     assert app.memory.read_text("/memories/preferences/instructions.md") == "Be brief."
     assert "always reply in Chinese" in app.memory.read_text("/memories/state/proposals.md")
     actors = {r["actor"] for r in app.memory.changes_by_run(app.runs.recent(1)[0].id)}
+    # 它做的每一处改动，都被标记为它自己的
     assert actors == {"dream"}  # every change it made is marked as its own
 
 
 # ---- deleting too much ------------------------------------------------------------------------
+# ---- 删得太多 ----
 def deleting(paths: list[str]):
     calls = [memory_call(f"d{n}", "delete", path=p) for n, p in enumerate(paths)]
     return ScriptedModel([calls, [assistant_message("Cleaned up.")]])
@@ -518,11 +537,13 @@ async def test_a_pass_that_deletes_more_than_half_of_the_notes_is_undone_whole(m
     chatter(app)
     await night(app, clock)
 
+    # 八个全都回来了
     assert {p: app.memory.read_text(p) for p in paths} == before  # all eight are back
     [notice] = app.outbox.recent()
     assert "都撤销了" in notice.text and "pa dream log" in notice.text
     assert notice.kind == "notice" and notice.urgency == "low"
     assert app.db.kv_get(FAILURES) == "1"
+    # 它被审阅过，而不是在同一夜里永远重试
     assert dreamer(app).cursor() > 0  # it was reviewed, not retried forever on the same night
 
 
@@ -552,6 +573,7 @@ async def test_a_limit_on_the_number_of_deletions_applies_whatever_the_share(mak
 
 async def test_a_small_memory_may_lose_most_of_its_notes(make_app, clock):
     app = make_app(deleting([f"/memories/state/note{n}.md" for n in range(3)]), config=config())
+    # 不到五条笔记，占比规则不适用
     paths = notes(app, 4)  # under five notes the share rule does not apply
     chatter(app)
     await night(app, clock)
@@ -560,7 +582,10 @@ async def test_a_small_memory_may_lose_most_of_its_notes(make_app, clock):
 
 
 def bare(app) -> None:
-    """A memory with none of the notes every new home starts with."""
+    """A memory with none of the notes every new home starts with.
+
+    一份记忆，没有每个新家目录一开始带有的那些笔记。
+    """
     for path in ("/memories/state/MEMORY.md", "/memories/state/proposals.md"):
         app.memory.delete(path, actor=Actor.SYSTEM)
 
@@ -579,6 +604,7 @@ async def test_exactly_as_many_deletions_as_allowed_are_allowed(make_app, clock)
 
 async def test_half_of_the_notes_may_be_deleted(make_app, clock):
     app = make_app(deleting([f"/memories/state/note{n}.md" for n in range(5)]), config=config())
+    # 十条笔记，删了五条：是一半，没有超过一半
     paths = notes(app, 8)  # ten notes, five of them deleted: half, not more than half
     chatter(app)
     await night(app, clock)
@@ -591,6 +617,7 @@ async def test_the_share_that_may_be_deleted_is_the_configured_one(make_app, clo
         deleting([f"/memories/state/note{n}.md" for n in range(3)]),
         config=config(max_deleted_share=0.25),
     )
+    # 十条笔记，加上每个家目录一开始带的那两条：三条是 30%
     paths = notes(app, 8)  # ten notes with the two every home starts with: three is 30%
     chatter(app)
     await night(app, clock)
@@ -602,7 +629,7 @@ async def test_a_share_below_the_configured_one_is_left_alone(make_app, clock):
         deleting([f"/memories/state/note{n}.md" for n in range(2)]),
         config=config(max_deleted_share=0.25),
     )
-    paths = notes(app, 8)  # two of ten is 20%
+    paths = notes(app, 8)  # two of ten is 20% / 十条里的两条是 20%
     chatter(app)
     await night(app, clock)
     assert [app.memory.read_text(p) is None for p in paths[:3]] == [True, True, False]
@@ -611,7 +638,7 @@ async def test_a_share_below_the_configured_one_is_left_alone(make_app, clock):
 async def test_a_memory_of_four_notes_may_lose_three(make_app, clock):
     app = make_app(deleting([f"/memories/state/note{n}.md" for n in range(3)]), config=config())
     bare(app)
-    paths = notes(app, 4)  # the share rule needs five
+    paths = notes(app, 4)  # the share rule needs five / 占比规则需要五条
     chatter(app)
     await night(app, clock)
     assert [app.memory.read_text(p) is None for p in paths] == [True, True, True, False]
@@ -634,10 +661,11 @@ async def test_notes_the_pass_created_do_not_make_its_deletions_look_smaller(mak
         *[memory_call(f"d{n}", "delete", path=f"/memories/state/note{n}.md") for n in range(6)],
     ]  # fmt: skip
     app = make_app(ScriptedModel([steps, [assistant_message("done")]]), config=config())
-    paths = notes(app, 8)  # ten before; six of them are deleted
+    paths = notes(app, 8)  # ten before; six of them are deleted / 之前十条；其中六条被删了
     chatter(app)
     await night(app, clock)
     assert all(app.memory.read_text(p) is not None for p in paths)
+    # 新建的也一起没了
     assert app.memory.read_text("/memories/state/new0.md") is None  # the creations go too
 
 
@@ -664,6 +692,7 @@ async def test_undoing_a_pass_restores_edits_creations_and_renames_too(make_app,
 
 
 # ---- undoing a run, at the level of the memory store -------------------------------------------
+# ---- 撤销一次运行，在记忆存储这一层 ----
 def test_a_runs_changes_are_listed_in_the_order_they_happened(make_app):
     app = make_app()
     memory = app.memory
@@ -704,6 +733,7 @@ def test_undoing_a_run_is_itself_recorded_as_the_system(make_app):
     memory.revert_run("r1")
     latest = memory.history("/memories/state/a.md", 1)[0]
     assert latest["actor"] == "system" and latest["new_content"] == "one"
+    # 这次运行自己的清单不会增长
     assert len(memory.changes_by_run("r1")) == 1  # the run's own list does not grow
 
 
@@ -768,6 +798,7 @@ def test_the_note_count_is_of_the_agents_own_notes(make_app):
 
 
 # ---- failing quietly, then saying so once ---------------------------------------------------
+# ---- 安静地失败，然后只说一次 ----
 def test_three_failed_nights_in_a_row_pause_the_pass_for_a_week_and_say_so_once(make_app, clock):
     app = make_app(config=config())
     d = dreamer(app)
@@ -782,7 +813,7 @@ def test_three_failed_nights_in_a_row_pause_the_pass_for_a_week_and_say_so_once(
     assert d.paused()
     clock.advance(2 * 86_400)
     assert not d.paused()
-    assert app.db.kv_get(FAILURES) == "0"  # the count starts again
+    assert app.db.kv_get(FAILURES) == "0"  # the count starts again / 计数重新开始
 
 
 def test_a_good_night_resets_the_count(make_app):
@@ -811,8 +842,10 @@ async def test_a_pass_the_inbox_gave_up_on_counts_as_a_failed_night_without_a_me
             break
         clock.advance(7_200)
     assert app.inbox.counts()["dead"] == 1
+    # 死掉的事件，是在一次认领时被注意到的
     await drain(app)  # a claim is when dead events are noticed
     assert app.db.kv_get(FAILURES) == "1"
+    # 一个坏的夜晚，不会通知任何人
     assert app.outbox.recent() == []  # nobody is told about one bad night
     assert dreamer(app).cursor() == 0
 
@@ -866,10 +899,11 @@ def test_only_a_dream_event_is_bookkept(make_app):
 def test_bookkeeping_that_goes_wrong_never_raises(make_app, monkeypatch):
     app = make_app(config=config())
     monkeypatch.setattr(Dreamer, "review", lambda self, run_id: 1 / 0)
-    dreamer(app).finished(dream_batch(), outcome("silent"))  # does not raise
+    dreamer(app).finished(dream_batch(), outcome("silent"))  # does not raise / 不会抛出异常
 
 
 # ---- inside the daemon ------------------------------------------------------------------------
+# ---- 在守护进程里面 ----
 async def test_the_daemon_queues_and_runs_the_pass_by_itself(make_app, clock: ManualClock):
     model = ScriptedModel([[assistant_message("tidied")]])
     app = make_app(model, config=daemon_cfg(dreaming=DreamingConfig(min_new_items=2)))
@@ -877,7 +911,7 @@ async def test_the_daemon_queues_and_runs_the_pass_by_itself(make_app, clock: Ma
     clock.set(at(2))
     async with running(app) as daemon:
         await asyncio.sleep(0.2)
-        assert not model.calls  # not the hour yet
+        assert not model.calls  # not the hour yet / 还没到那个钟点
         clock.set(at(4))
         daemon.wake()
         await eventually(lambda: dreamer(app).cursor() == ids[-1], what="the pass to finish")
@@ -895,6 +929,7 @@ async def test_a_scheduler_that_cannot_queue_the_pass_carries_on(make_app, monke
 
 
 # ---- the commands -----------------------------------------------------------------------------
+# ---- 各条命令 ----
 def test_the_status_says_whether_it_is_on_and_what_is_waiting(wired):
     app = wired(config=config())
     chatter(app, 3)
@@ -947,6 +982,7 @@ def test_running_it_by_hand_does_a_pass_now_and_shows_what_changed(wired):
             [assistant_message("Added a garden note.")],
         ]
     )
+    # 安静之夜的规则不适用
     app = wired(model, config=config(min_new_items=500))  # the quiet-night rule does not apply
     chatter(app, 2)
     result = invoke("dream", "run")
@@ -1004,4 +1040,5 @@ def test_a_history_window_of_twenty_items_does_not_change_what_the_digest_reads(
         config=Config(agent=AgentConfig(history_items=20), dreaming=DreamingConfig(min_new_items=2))
     )
     chatter(app, 30)
+    # 窗口是给模型的视野用的，不是给做梦用的
     assert dreamer(app).digest().items == 60  # the window is for the model's view, not for dreaming

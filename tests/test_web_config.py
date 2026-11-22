@@ -1,5 +1,8 @@
 """The `[web]` and `[webhooks]` settings: what is accepted, what is refused, and that the message helps
-without ever repeating a secret that was pasted into the wrong place."""
+without ever repeating a secret that was pasted into the wrong place.
+
+`[web]` 和 `[webhooks]` 设置：接受什么，拒绝什么，以及那条消息很有帮助，却绝不复述贴错了地方的秘密。
+"""
 
 from __future__ import annotations
 
@@ -20,7 +23,7 @@ GOOD_ROUTE = {"scheme": "github", "secret_env": "GITHUB_WEBHOOK_SECRET"}
 
 
 def refused(model, **values) -> str:
-    """The message a refused value gives."""
+    """The message a refused value gives.  一个被拒绝的值给出的消息。"""
     with pytest.raises(ValidationError) as caught:
         model(**values)
     return str(caught.value)
@@ -58,7 +61,7 @@ def test_a_listen_address_is_an_ip_or_a_plain_name(given, kept):
         "",
         "   ",
         "http://127.0.0.1",
-        "127.0.0.1:8765",  # the port has its own setting
+        "127.0.0.1:8765",  # the port has its own setting / 端口有它自己的设置
         "127.0.0.1/",
         "my mac",
         "-leading.example",
@@ -104,10 +107,10 @@ def test_an_empty_public_address_means_there_is_none(empty):
 @pytest.mark.parametrize(
     "bad",
     [
-        "my-mac.tailnet.ts.net",  # no scheme
+        "my-mac.tailnet.ts.net",  # no scheme / 没有协议
         "ftp://example.com",
         "https://",
-        "https://example.com/chat",  # a path
+        "https://example.com/chat",  # a path / 一个路径
         "https://example.com?x=1",
         "https://example.com/#frag",
     ],
@@ -205,6 +208,8 @@ def test_a_name_in_any_other_shape_is_refused(name):
 def test_a_secret_pasted_where_its_name_belongs_is_refused(pasted):
     # (What the person sees when this happens, and that it never repeats the value, is tested
     # below through `load_config`, which is what reads config.toml.)
+    # （当这种情况发生时，这个人看到什么，以及它绝不复述这个值，会在下面通过 `load_config` 来测试，
+    # 它才是读取 config.toml 的那个。）
     assert "NAME of an environment variable" in refused(
         WebhookRoute, scheme="github", secret_env=pasted
     )
@@ -229,6 +234,7 @@ def test_the_instructions_for_a_route_have_a_length_limit():
 def test_a_route_can_name_the_events_that_wake_the_agent():
     route = WebhookRoute(**GOOD_ROUTE, events=["push", "pull_request"])
     assert route.events == ["push", "pull_request"]
+    # 一个都没点名：就是全部
     assert WebhookRoute(**GOOD_ROUTE).events == []  # none named: all of them
 
 
@@ -248,6 +254,7 @@ def test_the_listener_limits_cannot_be_set_to_nothing_or_to_everything(field, lo
 
 
 # ---- what a person sees when config.toml is wrong ---------------------------------------------
+# ---- config.toml 出错时，一个人看到什么 ----
 def config_error(tmp_path, toml: str) -> str:
     paths = Paths.resolve(tmp_path / "home")
     paths.ensure()
@@ -313,6 +320,7 @@ def test_a_file_that_is_not_toml_says_so(tmp_path):
 
 
 # ---- the same rule wherever a setting names a secret ------------------------------------------
+# ---- 同一条规则，不管哪项设置点名了一个秘密 ----
 @pytest.mark.parametrize("pasted", ["123456789:" + "A" * 35, "sk-" + "a1b2" * 8, "lower_case"])
 def test_every_setting_that_names_a_secret_wants_a_name_and_not_a_value(pasted):
     from personal_agent.config import SecretConfig, TelegramConfig
@@ -328,4 +336,5 @@ def test_every_setting_that_names_a_secret_wants_a_name_and_not_a_value(pasted):
 
 def test_a_secret_made_of_capitals_digits_and_underscores_cannot_be_told_from_a_name():
     # The one shape the check cannot catch: it is the shape of a name. Documented, not hidden.
+    # 这项检查唯一抓不住的一种形状：它就是一个名字的形状。写明白，而不是藏起来。
     assert WebhookRoute(scheme="github", secret_env="ABCD1234" * 4).secret_env

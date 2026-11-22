@@ -1,4 +1,7 @@
-"""A slow browser cannot receive another SSE frame after its authorization changes."""
+"""A slow browser cannot receive another SSE frame after its authorization changes.
+
+一个慢的浏览器，在它的授权改变之后，不可能再收到另一个 SSE 帧。
+"""
 
 from __future__ import annotations
 
@@ -52,6 +55,7 @@ async def test_revocation_between_frames_stops_every_kind_of_private_event(
             assert b"event: turn" in await anext(stream)
 
         # Each yield can block on a slow browser while another request removes its access.
+        # 每一次 yield，都可能卡在一个慢的浏览器上，而同时另一个请求移除了它的访问权限。
         if change == "device":
             root.web_auth.revoke_token(token)
         else:

@@ -1,4 +1,7 @@
-"""`pa doctor`'s view of what this machine lets the agent do."""
+"""`pa doctor`'s view of what this machine lets the agent do.
+
+`pa doctor` 对“这台机器允许 agent 做什么”的看法。
+"""
 
 from __future__ import annotations
 
@@ -148,7 +151,7 @@ def test_fake_ip_mode_is_fine_once_the_owner_allowed_it(tmp_path, monkeypatch):
 def test_ordinary_dns_and_a_failed_lookup_say_nothing(tmp_path, monkeypatch):
     fake_dns(monkeypatch, "93.184.216.34", "2606:2800:21f:cb07:6820:80da:af6b:8b2c")
     assert "proxy fake-IP DNS" not in checks_for(tmp_path / "a", "[tools]\nshell = false\n")
-    fake_dns(monkeypatch)  # offline: no answer
+    fake_dns(monkeypatch)  # offline: no answer / 离线：没有回答
     assert "proxy fake-IP DNS" not in checks_for(tmp_path / "b", "[tools]\nshell = false\n")
 
 

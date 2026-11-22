@@ -1,6 +1,9 @@
 """Schedules, for every zone and every moment: cron answers must be in order, one a day means one a
 day (also on the two days a year when the clocks change), and nothing a person or a model can type
 as a schedule may end in anything but a message that says what is wrong with it.
+
+计划，对每一个时区和每一个时刻：cron 的回答必须有先后顺序，一天一次就是一天一次（在一年里钟表拨动的
+那两天也一样），而一个人或者一个模型能敲成计划的任何东西，都只能以一条说明它哪里不对的消息收场。
 """
 
 from __future__ import annotations
@@ -24,7 +27,10 @@ from personal_agent.db import open_database
 
 
 def _transitions(tz: ZoneInfo, year: int) -> list[float]:
-    """The moments in `year` when `tz` changes its offset, found by looking hour by hour."""
+    """The moments in `year` when `tz` changes its offset, found by looking hour by hour.
+
+    `year` 年里，`tz` 改变偏移的那些时刻，是一小时一小时地看出来的。
+    """
     moment = datetime(year, 1, 1, tzinfo=UTC)
     found: list[float] = []
     previous = moment.astimezone(tz).utcoffset()
@@ -45,10 +51,11 @@ ZONES = [
     "Europe/London",
     "Europe/Berlin",
     "Australia/Sydney",
-    "Australia/Lord_Howe",  # its clocks move by half an hour
-    "Pacific/Chatham",  # and by 45 minutes of offset
+    "Australia/Lord_Howe",  # its clocks move by half an hour / 它的时钟拨动半个小时
+    "Pacific/Chatham",  # and by 45 minutes of offset / 而且偏移是 45 分钟
     "America/Sao_Paulo",
-    "America/Havana",  # the change happens at midnight
+    "America/Havana",  # the change happens at midnight / 变化发生在午夜
+    # 而这里重复的那一个小时，是午夜之前的那一个
     "Asia/Beirut",  # and here the repeated hour is the one before midnight
     "Asia/Kolkata",
     "Africa/Casablanca",
@@ -56,12 +63,13 @@ ZONES = [
 ZONE = st.sampled_from(ZONES)
 DST_ZONES = [
     zone for zone in ZONES if _transitions(ZoneInfo(zone), 2024)
-]  # not Sao Paulo: it stopped
+]  # not Sao Paulo: it stopped / 不是圣保罗：它停了
 FROM = datetime(2020, 1, 1, tzinfo=UTC).timestamp()
 TO = datetime(2027, 12, 31, tzinfo=UTC).timestamp()
 MOMENTS = st.integers(int(FROM), int(TO)).map(float)
 
 # ---- cron expressions ---------------------------------------------------------------------------
+# ---- cron 表达式 ----
 NUMBER = st.integers(0, 59)
 
 
@@ -99,6 +107,7 @@ def test_the_next_firing_is_after_now_and_the_ones_after_it_keep_coming_in_order
     try:
         found = fires(cron, zone, now, 8)
     except CroniterError:
+        # 一个不存在的日期，比如 2 月 31 日
         assume(False)  # a date that does not exist, such as February 31st
     assert found[0] > now
     assert all(later > earlier for earlier, later in itertools.pairwise(found))
@@ -122,10 +131,12 @@ def test_no_firing_is_skipped_between_now_and_the_next(cron, zone, now):
     except CroniterError:
         assume(False)
     # asking again from just before the answer gives the same answer: nothing lies in between
+    # 从答案的前一刻再问一次，给出同一个答案：中间什么都没有
     assert next_fire(cron, zone, first - 1) == first
 
 
 # ---- a daily time is once a day -------------------------------------------------------------------
+# ---- 一个每天的时间，就是一天一次 ----
 @settings(max_examples=60, deadline=None)
 @given(st.sampled_from(DST_ZONES), st.integers(0, 23), st.integers(0, 59), st.integers(2022, 2026))
 def test_a_time_of_day_fires_once_on_every_date_of_the_year_including_the_days_the_clocks_change(
@@ -161,6 +172,11 @@ def test_the_hour_that_happens_twice_has_one_daily_firing_and_the_hour_that_is_m
 # Lord Howe moves its clocks by half an hour, and croniter then skips one firing of a pace that
 # is not a divisor of that half hour (a gap of 50 minutes instead of 20, once a year, on an island
 # of 400 people). Every other zone moves by a whole hour.
+# 一个节奏依然是一个节奏
+#
+# Lord Howe 把时钟拨动半个小时，于是 croniter 会跳过一个节奏的某一次触发，如果这个节奏不是那半小时的
+# 约数（本该是 20 分钟的间隔，变成了 50 分钟，一年一次，在一个只有 400 人的岛上）。其他每个时区，都
+# 是整小时地拨。
 WHOLE_HOUR_ZONES = [zone for zone in DST_ZONES if zone != "Australia/Lord_Howe"]
 
 
@@ -170,6 +186,7 @@ def test_a_schedule_that_runs_all_day_keeps_its_pace_through_a_change_of_clocks(
     tz = ZoneInfo(zone)
     pace = {"* * * * *": 60, "*/15 * * * *": 900, "*/20 * * * *": 1200, "0 * * * *": 3600}[cron]
     # Four days either side of each of the year's clock changes
+    # 一年里每次钟表拨动的前后各四天
     transitions = [t for t in _transitions(tz, 2024)]
     assert transitions, f"{zone} has no change of clocks in 2024"
     for moment in transitions:
@@ -179,9 +196,13 @@ def test_a_schedule_that_runs_all_day_keeps_its_pace_through_a_change_of_clocks(
 
 
 # ---- anything typed as a schedule ----------------------------------------------------------------------
+# ---- 任何被键入为计划的东西 ----
 @contextlib.contextmanager
 def timers() -> Iterator[Timers]:
-    """A scheduler on a database of its own, gone again when the block ends."""
+    """A scheduler on a database of its own, gone again when the block ends.
+
+    一个建在它自己数据库上的调度器，代码块结束时又消失。
+    """
     with contextlib.closing(open_database(":memory:")) as db:
         yield Timers(db, Inbox(db), SchedulerConfig(), clock=ManualClock())
 
@@ -239,6 +260,7 @@ JUNK_ZONE = st.one_of(
 @given(JUNK_CRON, JUNK_ZONE)
 def test_nothing_typed_as_a_schedule_fails_with_anything_but_a_message(cron, zone):
     with timers() as t:
+        # 询问也绝不抛出异常
         why = t.check_schedule("junk", "p", cron, zone)  # asking never raises either
         try:
             timer = t.add_schedule(name="junk", prompt="p", cron=cron, tz=zone)

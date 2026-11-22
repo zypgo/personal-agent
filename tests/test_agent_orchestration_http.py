@@ -1,4 +1,7 @@
-"""Cloud workers through the actual authenticated API, including the official MCP SDK."""
+"""Cloud workers through the actual authenticated API, including the official MCP SDK.
+
+云端工作者通过真实的、经过认证的 API 工作，包括官方的 MCP SDK。
+"""
 
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ def agents(site):
         assert response.status_code == 201, response.text
         result = response.json()
         # A native connector has no browser cookies or custom CSRF header.
+        # 一个原生的连接器，没有浏览器 cookie，也没有自定义的 CSRF 头部。
         worker = TestClient(
             site.client.app,
             base_url=site.origin,
@@ -447,6 +451,7 @@ async def test_wake_receipt_survives_timeout_without_resending(site, agents, mon
     async def wake(config, **kwargs):
         sent.append(kwargs)
         # A durable reservation must already exist before anything can reach the provider.
+        # 在任何东西能到达提供方之前，必须已经存在一份持久的预留。
         assert (
             site.app.db.scalar("SELECT count(*) FROM orchestration_wakes WHERE state='reserved'")
             == 1
@@ -523,6 +528,7 @@ def test_project_visibility_and_worker_grants_are_independent(site):
             == 403
         )
         # Project ownership does not implicitly grant access to another member's cloud account.
+        # 项目的所有权，并不会隐含地授予对另一位成员的云账号的访问。
         ungranted = site.client.post(
             "/api/v4/tasks",
             params=params,
@@ -537,6 +543,11 @@ def test_a_step_with_no_acceptance_criteria_is_judged_by_a_written_answer(site, 
 
     A step with nothing written used to be judged by whatever the agent happened to hand back, and
     the default that was there asked for files. A written answer is a complete result.
+
+    留空或者省略的验收标准，要的是文字，只有在工作需要时，才要文件。
+
+    一个什么都没写的步骤，过去是按 agent 碰巧交回来的东西来判断的，而当时存在的那个默认值，要的是文
+    件。一份写下来的回答，就是一个完整的结果。
     """
     agent, _worker, _path = agents()
     for key, step in (

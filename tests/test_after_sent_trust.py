@@ -1,6 +1,10 @@
 """A run that outside content started has no memory tool, so that nothing it was told can be planted
 in notes the owner's own runs read back. `send_message(after_sent=...)` is memory edits too: it must
-not be a second way in."""
+not be a second way in.
+
+一次由外部内容启动的运行，没有记忆工具，所以它被告知的任何东西，都不可能被种进主人自己的运行会读回去
+的笔记里。`send_message(after_sent=...)` 也算记忆编辑：它不能成为第二个入口。
+"""
 
 from __future__ import annotations
 
@@ -68,6 +72,7 @@ async def test_an_untrusted_run_cannot_plant_memory_through_after_sent(make_app)
     assert "cannot change memory" in answer and "Send the message without after_sent" in answer
     assert (
         app.outbox.recent() == []
+        # 什么都没有排队：主人不会被告知两次，也没有东西在等
     )  # nothing was queued: the owner is not told twice, and nothing waits
 
     channel = FakeChannel(app.notify_channel())
@@ -90,7 +95,11 @@ async def test_a_message_that_already_carries_edits_from_an_untrusted_run_does_n
     make_app,
 ):
     """Whatever queued it (an older version, another door), the commit is not made on behalf of a
-    run the owner's words did not start."""
+    run the owner's words did not start.
+
+    不管是什么把它排进了队（一个旧版本，另一扇门），这次提交，都不会代表一次不是主人的话启动的运行去
+    做。
+    """
     app = make_app()
     run_id = app.runs.start(
         session_key="webhook:github",
@@ -106,7 +115,7 @@ async def test_a_message_that_already_carries_edits_from_an_untrusted_run_does_n
 
     assert report.sent == [1] and channel.sent == [
         "PR 7 was opened."
-    ]  # the message itself goes out
+    ]  # the message itself goes out / 消息本身会发出去
     assert app.memory.read_text(PLANT) is None
 
 
@@ -129,7 +138,11 @@ async def test_the_owners_own_run_still_commits_its_bookmark(make_app):
 
 async def test_a_message_is_marked_sent_only_together_with_its_commits(make_app):
     """A crash while the commits are being applied must leave the message not-yet-sent (so it is
-    handled by recovery), never sent with its bookmark lost."""
+    handled by recovery), never sent with its bookmark lost.
+
+    一条消息，只有和它的提交一起，才会被标记为已发送。提交正在应用时的一次崩溃，必须让这条消息保持
+    “尚未发送”（这样恢复会处理它），绝不能是已发送却丢了它的书签。
+    """
     app = make_app()
     app.memory.write_text("/memories/state/bookmark.md", "last-seen: 100")
     message_id = queue(
@@ -147,6 +160,7 @@ async def test_a_message_is_marked_sent_only_together_with_its_commits(make_app)
     dispatcher = Dispatcher(app, {"cli": FakeChannel()})
 
     def crash(_message):
+        # 进程在提交的中途倒下了
         raise KeyboardInterrupt  # the process is going down in the middle of the commits
 
     dispatcher._commit = crash  # type: ignore[method-assign]

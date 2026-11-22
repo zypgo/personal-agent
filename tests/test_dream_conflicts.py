@@ -1,4 +1,7 @@
-"""An owner-edit conflict needs review, never overwritten files or a blocked daemon."""
+"""An owner-edit conflict needs review, never overwritten files or a blocked daemon.
+
+主人自己编辑造成的冲突，需要审阅，绝不能覆盖文件，也不能卡住守护进程。
+"""
 
 from __future__ import annotations
 
@@ -49,6 +52,7 @@ def test_recovery_isolates_conflict_and_still_recovers_other_passes(make_app):
     assert receipt(app, run_id)["to_id"] == 40
     assert not receipt(app, safe_id)
     assert app.memory.read_text(owner_path) == "new owner correction"
+    # 失败的撤销是原子的
     assert app.memory.read_text(other_path) == "dream candidate"  # the failed undo was atomic
     assert app.memory.read_text(safe_path) == "original"
     assert Dreamer(app).cursor() == 0

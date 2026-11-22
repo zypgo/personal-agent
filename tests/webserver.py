@@ -1,4 +1,7 @@
-"""A small web server on loopback, so tests of the web tools meet real HTTP without the internet."""
+"""A small web server on loopback, so tests of the web tools meet real HTTP without the internet.
+
+回环地址上的一个小型 Web 服务器，让网络工具的测试遇到真实的 HTTP，而不需要互联网。
+"""
 
 from __future__ import annotations
 
@@ -32,7 +35,10 @@ class Seen:
 
 @dataclass
 class Site:
-    """`site.base` is the address; `site.seen` is every request it received, in order."""
+    """`site.base` is the address; `site.seen` is every request it received, in order.
+
+    `site.base` 是地址；`site.seen` 是它收到的每个请求，按顺序。
+    """
 
     seen: list[Seen] = field(default_factory=list)
     _server: ThreadingHTTPServer | None = None
@@ -54,6 +60,7 @@ class Site:
         site = self
 
         class Handler(BaseHTTPRequestHandler):
+            # 让默认的 stderr 日志安静
             def log_message(self, *args):  # silence the default stderr logging
                 pass
 
@@ -115,6 +122,7 @@ class Site:
                 elif path == "/slow":
                     time.sleep(2)
                     self._answer(200, b"late", "text/plain")
+                # 一个从不停顿到足以超时的正文
                 elif path == "/trickle":  # a body that never stalls long enough to time out
                     self.send_response(200)
                     self.send_header("Content-Type", "text/plain")
@@ -125,7 +133,7 @@ class Site:
                             self.wfile.write(b"x")
                             self.wfile.flush()
                             time.sleep(0.05)
-                    except OSError:  # the client gave up, as it should
+                    except OSError:  # the client gave up, as it should / 客户端放弃了，应该如此
                         pass
                 elif path == "/echo":
                     self._answer(

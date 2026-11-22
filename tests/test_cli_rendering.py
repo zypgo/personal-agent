@@ -3,6 +3,11 @@
 Everything the terminal shows goes through Rich, which reads `[like this]` as markup. Text that
 came from somewhere else (the owner's own words, a model's answer, a tool's output, a config file,
 the name of a timer) must be shown as written, not eaten, and never crash the command.
+
+命令打印出什么，以及一条命令如何结束。
+
+终端显示的一切都经过 Rich，它会把 `[像这样]` 当成标记来读。来自别处的文字（主人自己的话、模型的回答、
+工具的输出、配置文件、一个定时器的名字），必须按原样显示，不能被吃掉，也绝不能让命令崩溃。
 """
 
 from __future__ import annotations
@@ -23,10 +28,12 @@ from personal_agent.daemon import Engine
 from personal_agent.presence import LOCK_NAME, EngineLock
 
 # What would break (or silently vanish from) a line that was handed to Rich as markup.
+# 什么会弄坏（或者悄悄从中消失）一行被当作 Rich 标记交过去的文字。
 AWKWARD = ["[/oops]", "[bold]kept[/bold]", "[red]", "[", "]", "[[x]]", "[/]", "\\[escaped]"]
 
 
 # ---- the little helpers every command uses ----------------------------------------------
+# ---- 每条命令都用到的那些小帮手 ----
 @pytest.mark.parametrize(
     ("seconds", "shown"),
     [
@@ -38,6 +45,7 @@ AWKWARD = ["[/oops]", "[bold]kept[/bold]", "[red]", "[", "]", "[[x]]", "[/]", "\
         (86399, "23h"),
         (86400, "1d"),
         (86400 * 40, "40d"),
+        # 一个倒退的时钟，不是一个负的时间跨度
         (-5, "0s"),  # a clock that went backwards is not a negative span
         (0.9, "0s"),
     ],
@@ -84,7 +92,11 @@ def test_warn_and_echo_show_text_as_it_is(text, capsys):
 def test_say_and_echo_never_break_a_long_word_in_two(monkeypatch):
     """A path, an id or a link that is split over two lines cannot be copied: the terminal wraps it
     itself, the program does not. (The `invoke` helper makes the terminal very wide, so no command
-    test notices if this stops being true.)"""
+    test notices if this stops being true.)
+
+    一个被拆在两行里的路径、id 或链接，是没法复制的：终端会自己折行，程序不会。（`invoke` 辅助函数把
+    终端设得非常宽，所以如果这一点不再成立，没有任何一个命令测试会注意到。）
+    """
     word = "https://example.com/" + "x" * 90
     for print_it in (common.say, common.echo):
         narrow = Console(width=20, file=io.StringIO(), force_terminal=False)
@@ -100,6 +112,7 @@ def test_a_table_has_the_columns_it_was_asked_for_and_no_frame():
 
 
 # ---- what the owner, a model or a tool wrote reaches the terminal as written ------------
+# ---- 主人、模型或工具写的东西，按原样到达终端 ----
 @pytest.mark.parametrize("text", AWKWARD)
 def test_pa_run_shows_what_was_said_even_when_it_looks_like_markup(wired, text):
     app = wired(ScriptedModel([[assistant_message(f"you wrote {text}")]]))
@@ -191,6 +204,7 @@ def test_a_broken_config_is_reported_as_written_and_is_a_usage_problem(monkeypat
 
 
 # ---- a command always leaves the home as it found it --------------------------------------
+# ---- 一条命令总是让家目录保持它找到时的样子 ----
 def test_the_agent_is_closed_when_a_command_ends_in_a_failure(make_app, monkeypatch):
     agent = make_app()
     monkeypatch.setattr(common, "build", lambda: agent)
@@ -238,6 +252,7 @@ def test_an_engine_that_could_not_get_the_lock_has_nothing_to_give_back(make_app
     try:
         with Engine.acquire(agent) as engine:
             assert engine.lock is None and engine.holder_pid is not None
+        # 仍然是持有者的
         assert EngineLock.is_taken(agent.paths.run_dir / LOCK_NAME)  # still the holder's
     finally:
         holder.release()

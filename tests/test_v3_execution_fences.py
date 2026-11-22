@@ -3,6 +3,11 @@
 A node is somebody's computer and the control plane cannot see what happens on it, so every step a
 node takes is checked against what the owner approved: the plan, the moment, the node, the exit
 status, the files. Each test breaks exactly one of those rules and expects the store to hold.
+
+一个人的任务和运行它的节点之间的各项检查，一次一项。
+
+一个节点是某个人的电脑，控制面看不到那上面发生了什么，所以节点走的每一步，都要对照主人批准过的东西来
+检查：计划、时刻、节点、退出状态、文件。每个测试恰好打破其中一条规则，并期望存储端守住。
 """
 
 from __future__ import annotations
@@ -72,6 +77,7 @@ def file_item(path: str, content: bytes) -> dict[str, Any]:
 
 
 # ---- approving: the plan, the person, the moment ----
+# ---- 批准：计划、人、时刻 ----
 
 
 def test_a_job_is_not_approved_after_its_deadline(jobs, clock):
@@ -86,6 +92,7 @@ def test_work_saved_under_an_authorization_is_not_run_without_one(jobs):
     jobs.authorization_snapshot = lambda _actor: {"membership": 1, "principal": 1}
     job = submit(jobs)["jobs"][0]
     # A store that no longer knows who may do what must not read that as "everybody may".
+    # 一个不再知道谁可以做什么的存储，不能把它读成“所有人都可以”。
     jobs.authorization_snapshot = None
     with pytest.raises(ExecutionConflict, match="authorization"):
         jobs.approve_job(job["id"], actor_id="owner", plan_hash=job["plan_hash"])
@@ -93,6 +100,7 @@ def test_work_saved_under_an_authorization_is_not_run_without_one(jobs):
 
 
 # ---- claiming: what a node is given, and when it is given nothing ----
+# ---- 认领：节点得到什么，以及什么时候什么也得不到 ----
 
 
 def test_a_job_is_not_given_to_a_node_after_its_deadline(jobs, clock):
@@ -116,11 +124,14 @@ def test_a_node_whose_attempt_is_uncertain_is_not_given_other_work(jobs, clock):
     assert jobs.reconcile()["uncertain"] == 1
     # The first attempt may still be running there: the node hears about that one again, and
     # nothing else starts on it until the owner has settled it.
+    # 第一次尝试可能还在那里运行：节点会再一次听说那一次，而在主人处理好它之前，那上面不会再开始任何
+    # 别的东西。
     assert jobs.claim("node-a", CAPABILITIES)["attempt_id"] == env["attempt_id"]
     assert jobs.get_job(other["id"])["state"] == "queued"
 
 
 # ---- reporting: what a node may say about its attempt ----
+# ---- 汇报：节点可以说它的尝试怎么样了 ----
 
 
 def test_admission_has_to_name_the_approved_plan(jobs):
@@ -142,6 +153,7 @@ def test_output_is_not_accepted_before_the_node_admitted_its_resource(jobs):
         )
     assert jobs.logs(env["attempt_id"]) == []
     # Saying it does not know where things stand is always allowed.
+    # 说出它不知道事情进行到了哪里，永远是被允许的。
     jobs.observe(env["attempt_id"], 1, node_id="node-a", state="uncertain")
 
 
@@ -200,12 +212,15 @@ def test_a_file_that_nobody_may_receive_any_more_is_not_queued_for_sending(jobs,
 
     # The file is kept for the web page of the owner; nothing is addressed to the chat, and the
     # web notice is cancelled too, so no channel announces a result nobody asked for any more.
+    # 文件留给主人的网页；没有任何东西发给聊天，网页的通知也被取消了，所以没有任何渠道，会宣布一个没
+    # 人再需要的结果。
     [row] = jobs.db.query("SELECT channel, recipient, status FROM outbox WHERE kind='artifact'")
     assert (row["channel"], row["recipient"], row["status"]) == ("web", None, "cancelled")
     assert jobs.db.scalar("SELECT COUNT(*) FROM outbox WHERE status='pending'") == 0
 
 
 # ---- cancelling and revising ----
+# ---- 取消和修订 ----
 
 
 def test_only_the_requester_or_an_authorized_owner_cancels_a_task(jobs):

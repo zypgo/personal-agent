@@ -141,7 +141,11 @@ def test_rules_that_stop_a_call_are_tried_on_every_view_of_it():
 
 
 def test_rules_that_let_a_call_through_are_tried_on_its_detail_alone():
-    """A rule for `git status*` must not be satisfied by one command inside a longer line."""
+    """A rule for `git status*` must not be satisfied by one command inside a longer line.
+
+    放行一次调用的规则，只会拿它的明细单独去试。一条针对 `git status*` 的规则，不能被一条更长的命令
+    行里的某一条命令满足。
+    """
     views = ("git status", "rm -rf ~")
     detail = "[compound] git status; rm -rf ~"
     assert verdict(policy(allow=["shell:git status*"]), detail=detail, views=views) is Verdict.ASK

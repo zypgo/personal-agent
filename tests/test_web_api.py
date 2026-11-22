@@ -1,4 +1,7 @@
-"""The web page's routes: signing in, the conversation, pictures, approvals."""
+"""The web page's routes: signing in, the conversation, pictures, approvals.
+
+网页的路由：登录、对话、图片、审批。
+"""
 
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ def stranger(make_app) -> Web:
 
 
 # ---- the door ----------------------------------------------------------------------------------
+# ---- 门 ----
 GET_ROUTES = [
     "/api/session",
     "/api/history",
@@ -55,6 +59,7 @@ def test_a_stranger_cannot_open_the_event_stream(stranger):
 
 def test_a_strangers_upload_is_never_parsed(stranger):
     # A malformed multipart body would be a 400 if anything looked at it; the answer is 401.
+    # 如果有任何东西看过它，一个格式错误的 multipart 正文会是 400；而回答是 401。
     response = stranger.client.post(
         "/api/messages",
         content=b"--x\r\ngarbage",
@@ -76,7 +81,9 @@ def test_pairing_sets_a_hardened_cookie_and_the_session_works(stranger):
     cookie = response.headers["set-cookie"].lower()
     assert cookie.startswith("pa_session=")
     assert "httponly" in cookie and "samesite=strict" in cookie and "path=/" in cookie
+    # 在这台机器上，普通 http 会丢掉它
     assert "secure" not in cookie  # plain http on this machine would drop it
+    # cookie 是和链接不同的另一个秘密
     assert code not in cookie  # the cookie is a different secret from the link
     assert stranger.client.get("/api/session").status_code == 200
 
@@ -115,6 +122,7 @@ def test_a_wrong_code_is_refused_without_a_cookie(stranger):
 )
 def test_deeply_nested_json_is_a_client_error_without_mutations(web, path):
     # Well below the request byte limit, but beyond Python's recursive JSON decoder.
+    # 远低于请求的字节上限，但超出了 Python 递归式 JSON 解码器的能力。
     payload = '{"value":' + "[" * 20_000 + "0" + "]" * 20_000 + "}"
     response = web.client.post(
         path,
@@ -163,6 +171,7 @@ def test_guessing_is_slowed_for_whoever_does_it(stranger):
     blocked = stranger.client.post("/api/pair", json={"code": "x"}, headers=stranger.write)
     assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) >= 1
     # Even the right code waits its turn: for the one who has been failing.
+    # 即使是正确的码，也要等轮到它：对那个一直在失败的人来说。
     code = stranger.app.web_auth.invite().code
     assert (
         stranger.client.post("/api/pair", json={"code": code}, headers=stranger.write).status_code
@@ -176,7 +185,10 @@ def test_guessing_is_slowed_for_whoever_does_it(stranger):
 
 
 def test_a_noisy_stranger_cannot_keep_the_owner_from_pairing(stranger):
-    """The limit is there to stop guessing, not to be a way of keeping the owner out."""
+    """The limit is there to stop guessing, not to be a way of keeping the owner out.
+
+    限制的存在，是为了阻止猜测，而不是成为把主人挡在外面的办法。
+    """
     count, _ = PAIR_ATTEMPTS
     for _ in range(count * 3):
         stranger.client.post("/api/pair", json={"code": "x"}, headers=stranger.write)
@@ -186,7 +198,7 @@ def test_a_noisy_stranger_cannot_keep_the_owner_from_pairing(stranger):
     )
     owner = TestClient(
         stranger.client.app, base_url=stranger.origin, client=("192.0.2.7", 50000)
-    )  # another address: the owner's phone
+    )  # another address: the owner's phone / 另一个地址：主人的手机
     code = stranger.app.web_auth.invite().code
     assert owner.post("/api/pair", json={"code": code}, headers=stranger.write).status_code == 200
 
@@ -196,6 +208,7 @@ def test_a_right_code_is_not_counted_against_anyone(stranger):
     for _ in range(count + 3):
         code = stranger.app.web_auth.invite().code
         response = stranger.client.post("/api/pair", json={"code": code}, headers=stranger.write)
+        # 答对了，从不会用掉额度
         assert response.status_code == 200  # being right never uses up the allowance
         stranger.client.cookies.clear()
 
@@ -213,9 +226,9 @@ def test_failures_are_counted_per_source_and_only_so_many_sources_are_remembered
     strikes.fail("a", 0.0)
     strikes.fail("a", 1.0)
     assert strikes.wait("a", 2.0) == pytest.approx(8.0) and strikes.wait("b", 2.0) is None
-    for source in ("b", "c", "d", "e"):  # more sources than are remembered
+    for source in ("b", "c", "d", "e"):  # more sources than are remembered / 来源比被记住的还多
         strikes.fail(source, 3.0)
-    assert strikes.wait("b", 3.0) is None  # one strike of two: not held
+    assert strikes.wait("b", 3.0) is None  # one strike of two: not held / 两次里的一次：没有被卡住
     assert len(strikes._windows) <= 3
 
 
@@ -317,6 +330,7 @@ def test_an_approval_request_in_the_history_shows_what_became_of_the_request(web
     assert shown["summary"] == "git push origin main"
     app.approvals.decide(approval.id, True, by="test")
     [again] = web.client.get("/api/history").json()["turns"][0]["approvals"]
+    # 被问到时才读，而不是在消息发出时就冻结
     assert again["status"] == "approved"  # read when asked, not frozen when the message was sent
 
 
@@ -348,7 +362,7 @@ def test_sending_the_same_message_twice_queues_it_once(web):
 
 
 def test_a_message_without_a_usable_id_still_goes_through_but_cannot_be_deduplicated(web):
-    web.send("one", client_id="x")  # too short to be an id
+    web.send("one", client_id="x")  # too short to be an id / 太短，不能作为一个 id
     web.send("one")
     assert len(web.events()) == 2
 
@@ -367,6 +381,7 @@ def test_a_picture_comes_along(web):
     ("images", "voice", "status"),
     [
         ([(PNG, "image/png"), (JPEG, "image/jpeg")], None, 200),
+        # 读了之后被拒绝
         ([(b"<html>not an image</html>", "image/png")], None, 422),  # refused after being read
         ([(PNG, "image/png")] * (MAX_IMAGES + 1), None, 422),
         ([], (b"\x00" * 2_000, "audio/webm"), 200),
@@ -543,6 +558,7 @@ def test_denying_can_say_why(web):
 
 def test_a_decision_wakes_the_agent_so_the_work_resumes(web):
     approval = ask(web)
+    # 这个回答会恢复的那个暂停的运行
     web.app.approvals.save_run("r1", "main", "{}", {})  # the paused run the answer will resume
     before = web.woken
     web.client.post(
@@ -601,9 +617,11 @@ def test_the_status_says_what_the_terminal_status_does(web):
 
 
 # ---- the page and its files --------------------------------------------------------------------
+# ---- 页面和它的文件 ----
 def test_the_page_and_its_files_are_public_and_carry_the_current_version(stranger):
     index = stranger.client.get("/")
     assert index.status_code == 200 and index.headers["content-type"].startswith("text/html")
+    # 需要一个会话；版本在页面里
     version = stranger.client.get("/api/session")  # needs a session; the version is in the page
     assert version.status_code == 401
     assert "{{version}}" not in index.text
@@ -652,6 +670,7 @@ def test_the_set_of_files_is_fixed_when_the_server_starts(tmp_path):
     assert set(assets) == {"app.js", "index.html"}
     assert assets["index.html"].body == f"v={version}".encode()
     (tmp_path / "app.js").write_text("b")
+    # 任何改动都是一个新版本
     assert load_assets(tmp_path)[1] != version  # any change is a new version
 
 
@@ -663,6 +682,7 @@ def test_the_page_never_has_inline_code_or_outside_addresses():
 
 
 # ---- server-sent events ------------------------------------------------------------------------
+# ---- 服务器发送的事件 ----
 def test_an_event_is_one_json_line():
     event = sse("turn", {"text": "line one\nline two", "n": 1}, 7).decode()
     assert event == 'id: 7\nevent: turn\ndata: {"text":"line one\\nline two","n":1}\n\n'
@@ -672,4 +692,4 @@ def test_an_event_is_one_json_line():
 
 
 def test_the_page_is_told_only_what_it_asks_for():
-    assert ORIGIN.startswith("http://127.0.0.1")  # keeps the import honest
+    assert ORIGIN.startswith("http://127.0.0.1")  # keeps the import honest / 让导入保持诚实

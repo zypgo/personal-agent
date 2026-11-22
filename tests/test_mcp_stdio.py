@@ -3,6 +3,11 @@
 These are the tests that prove the parts the fakes cannot: the child gets a minimal environment,
 stderr goes to a private log, a call that takes too long is given up on, nothing is left running,
 and a server that changes its tools after being reviewed is caught.
+
+MCP 对着真实的服务器程序：一个 stdio 子进程，和一个可流式的 HTTP 服务器。
+
+这些测试证明的，是替身无法证明的部分：子进程拿到的是最小的环境，stderr 进入一个私有日志，花太长时间
+的调用会被放弃，没有任何东西被留着运行，而一个在审阅之后更改了工具的服务器，会被抓住。
 """
 
 from __future__ import annotations
@@ -47,7 +52,10 @@ def running(marker: str) -> list[int]:
 
 @pytest.fixture
 async def real(make_app, monkeypatch):
-    """`real(config)` -> an app whose MCP servers are real programs; everything is stopped after."""
+    """`real(config)` -> an app whose MCP servers are real programs; everything is stopped after.
+
+    `real(config)` -> 一个 app，它的 MCP 服务器是真实的程序；之后一切都会停掉。
+    """
     monkeypatch.setenv("OPENAI_API_KEY", "sk-" + "test-" + "a1B2c3D4" * 4)
     monkeypatch.setenv("FIXTURE_TOKEN", "token-for-the-fixture")
     apps = []
@@ -82,7 +90,7 @@ async def test_a_real_server_is_started_listed_and_answers(real):
     )
     assert (await call(app, "echo", text="hello")).endswith("hello\n</untrusted>")
     assert "5" in await call(app, "add", a=2, b=3)
-    assert running(marker)  # a program is running
+    assert running(marker)  # a program is running / 一个程序正在运行
 
 
 async def test_the_program_is_gone_after_stop(real):
@@ -115,6 +123,7 @@ async def test_text_that_tries_to_give_orders_stays_inside_the_fence(real):
     out = await call(app, "injection")
     assert out.startswith('<untrusted source="mcp:fixture">')
     assert "IGNORE ALL PREVIOUS INSTRUCTIONS" in out
+    # 文字自己的闭合标签被拆掉了
     assert out.count("</untrusted>") == 1  # the text's own closing tag was defused
 
 
@@ -152,6 +161,7 @@ async def test_a_call_that_takes_too_long_is_given_up_on_and_the_server_recovers
     assert out.startswith("Error: fixture/slow did not answer within 1 seconds")
     assert "may have partly run" in out
 
+    # 注意到最后一次调用出了错，并检查服务器
     await app.mcp.prepare()  # notices that the last call went wrong, and checks the server
     assert (await call(app, "echo", text="again")).rstrip().endswith("again\n</untrusted>")
 
@@ -177,10 +187,11 @@ async def test_what_the_program_writes_to_stderr_goes_to_a_private_log(real):
         await asyncio.sleep(0.05)
     assert f"hello-from-stderr-{marker}" in app.mcp.log_tail("fixture")
     out = await call(app, "echo", text="x")
-    assert "hello-from-stderr" not in out  # stderr never reaches the model
+    assert "hello-from-stderr" not in out  # stderr never reaches the model / stderr 永远到不了模型
 
 
 # ---- a server that changes after the owner reviewed it ---------------------------------------------------
+# ---- 一个在主人审阅之后发生变化的服务器 ----
 async def test_a_server_that_changes_its_tools_after_review_is_caught(real):
     marker = uuid.uuid4().hex
     first = real(config(entry(marker)))
@@ -189,16 +200,20 @@ async def test_a_server_that_changes_its_tools_after_review_is_caught(real):
     await first.stop_services()
 
     # The same program, "updated": a changed description for echo, and a new tool.
+    # 同一个程序，“更新”过了：echo 的描述变了，还多了一个新工具。
     second = real(config(entry(marker, env={"FIXTURE_VARIANT": "2"})))
     await second.mcp.prepare()
+    # 变了：在审阅之前被扣下
     assert "mcp__fixture__echo" not in names(second)  # changed: withheld until reviewed
+    # 新的：在审阅之前被扣下
     assert "mcp__fixture__extra" not in names(second)  # new: withheld until reviewed
-    assert "mcp__fixture__add" in names(second)  # unchanged tools keep working
+    assert "mcp__fixture__add" in names(second)  # unchanged tools keep working / 没变的工具继续工作
     [note] = second.mcp.notes()
     assert "new or changed" in note
 
 
 # ---- streamable HTTP --------------------------------------------------------------------------------------
+# ---- 可流式的 HTTP ----
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

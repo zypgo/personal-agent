@@ -25,6 +25,7 @@ LANGUAGES = {
     "README.ja.md": "日本語",
 }
 # The pages a reader is sent to, written in markdown ( ](path) ) or in html ( src="path" ).
+# 读者被送去的那些页面，写成 markdown（ ](path) ）或 html（ src="path" ）。
 TARGET = re.compile(r"\]\(([^)\s]+)\)|(?:src|href)=\"([^\"]+)\"")
 
 
@@ -33,7 +34,10 @@ def read(name: str) -> str:
 
 
 def local_targets(text: str) -> set[str]:
-    """The files the page points at: no web addresses, no anchors, no query strings."""
+    """The files the page points at: no web addresses, no anchors, no query strings.
+
+    页面指向的文件：没有网址，没有锚点，没有查询字符串。
+    """
     found = set()
     for markdown, html in TARGET.findall(text):
         target = markdown or html

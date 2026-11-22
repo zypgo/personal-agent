@@ -5,6 +5,13 @@ was already there is announced on the first run, a restart neither loses nor rep
 that wakes an agent carries only fields the script checked itself, and an unreadable state file
 stops the watcher instead of starting over. GitHub and the clock are stood in for; nothing here
 talks to the network or sleeps.
+
+scripts/pr_watch.py：在有拉取请求被打开时唤醒 agent 的那个本地监视器。
+
+必须成立的是：一个拉取请求只被宣布一次（只有在有理由时才再宣布）；第一次运行时，不宣布任何已经存在的
+东西；一次重启，既不丢工作也不重复工作；一行唤醒 agent 的内容，只带有脚本自己检查过的字段；而一个读
+不出来的状态文件，会让监视器停下，而不是从头再来。GitHub 和时钟都是替身；这里没有任何东西访问网络，
+也没有任何东西睡眠。
 """
 
 from __future__ import annotations
@@ -33,6 +40,7 @@ HOUR = 3600.0
 def _load():
     spec = importlib.util.spec_from_file_location("pr_watch", ROOT / "scripts" / "pr_watch.py")
     module = importlib.util.module_from_spec(spec)
+    # 一个 dataclass 在构建时会去查它自己的模块
     sys.modules[spec.name] = module  # a dataclass looks its own module up while it is built
     spec.loader.exec_module(module)
     return module
@@ -64,7 +72,10 @@ def cfg(**changes):
 
 
 def baselined(*pulls):
-    """A state after a first run that found `pulls` already there."""
+    """A state after a first run that found `pulls` already there.
+
+    第一次运行之后的一个状态，那次运行发现 `pulls` 已经在那里了。
+    """
     state = pw.State(repo=REPO)
     assert pw.plan(state, list(pulls), NOW - 10, cfg()) == []
     return state
@@ -75,6 +86,7 @@ def announced(events):
 
 
 # ---- what to announce ------------------------------------------------------------------------
+# ---- 宣布什么 ----
 def test_the_first_run_only_notes_what_is_already_there():
     state = pw.State(repo=REPO)
     events = pw.plan(state, [pull(1), pull(2, draft=True), pull(3, open=False)], NOW, cfg())
@@ -134,11 +146,12 @@ def test_a_pull_request_opened_and_closed_between_two_polls_is_never_announced()
     ("changes", "reasons"),
     [
         ({}, []),
-        ({"author": "ZYPGO"}, []),  # a login is not case sensitive
+        ({"author": "ZYPGO"}, []),  # a login is not case sensitive / 登录名不区分大小写
         ({"author": "mallory"}, ["author_not_trusted"]),
         ({"author": "dependabot[bot]"}, ["author_not_trusted"]),
         ({"author": "?"}, ["author_not_trusted"]),
         ({"head_repo": "mallory/personal-agent"}, ["from_fork"]),
+        # 它来自的那个分叉已经被删了
         ({"head_repo": None}, ["from_fork"]),  # the fork it came from was deleted
         ({"base_ref": "dev"}, ["other_base_branch"]),
         (
@@ -173,6 +186,7 @@ def test_nobody_answering_brings_reminders_for_a_while_and_then_stops():
     [second] = pw.plan(state, [pull(5)], NOW + 2 * HOUR, c)
     assert second["attempt"] == 3
     assert pw.plan(state, [pull(5)], NOW + 9 * HOUR, c) == []
+    # 放弃了提醒，没有放弃这件事
     assert state.prs[5].status == "pending"  # given up reminding, not given up on
 
 
@@ -194,7 +208,8 @@ def test_who_may_claim_what():
     assert pw.claim(state, 5, NOW, 600) == "ok"
     assert pw.claim(state, 5, NOW + 1, 600) == "claimed"
     assert pw.claim(state, 5, NOW + 1, 600, renew=True) == "ok"
-    assert pw.claim(state, 5, NOW + 700, 600) == "ok"  # the last claim ran out
+    assert pw.claim(state, 5, NOW + 700, 600) == "ok"  # the last claim ran out / 最后一次认领用完了
+    # 它在第一次运行之前就在那里
     assert pw.claim(state, 1, NOW, 600) == "not_pending"  # it was there before the first run
     assert pw.claim(state, 99, NOW, 600) == "not_pending"
 
@@ -205,9 +220,11 @@ def test_final_answers_end_the_matter_and_the_others_set_it_aside_until_a_new_co
     pw.plan(state, [pull(5), pull(6)], NOW, c)
 
     assert pw.ack(state, 5, "integrated", "landed as abc", NOW + 1) == "ok"
+    # 已经回答过
     assert pw.ack(state, 5, "integrated", "", NOW + 2) == "not_pending"  # answered already
     assert pw.ack(state, 6, "needs_changes", "tests are missing", NOW + 1) == "ok"
     assert (state.prs[5].status, state.prs[6].status) == ("done", "parked")
+    # 同样的提交：沉默
     assert pw.plan(state, [pull(5), pull(6)], NOW + 10, c) == []  # the same commits: silence
 
     events = pw.plan(state, [pull(5, head=sha(500)), pull(6, head=sha(600))], NOW + 20, c)
@@ -257,6 +274,7 @@ def test_a_pull_request_set_aside_can_still_be_answered_once_the_user_has_decide
 def test_an_answer_naming_a_commit_is_refused_when_the_pull_request_has_moved_on():
     state = baselined()
     pw.plan(state, [pull(5)], NOW, cfg())
+    # 在看它的时候，有人推送了
     pw.plan(state, [pull(5, head=sha(55))], NOW + 5, cfg())  # a push while it was being looked at
 
     assert pw.ack(state, 5, "integrated", "", NOW + 6, head=sha(5)) == "head_changed"
@@ -314,6 +332,7 @@ def test_after_a_restart_what_still_waits_is_announced_again_unless_somebody_is_
     events = pw.resume(state, NOW + 100, cfg())
 
     assert announced(events) == [("resume", 5)]
+    # 所以不会马上跟着一次提醒
     assert state.prs[5].notified_at == NOW + 100  # so no reminder follows at once
 
 
@@ -341,6 +360,7 @@ def test_whatever_is_put_in_an_event_it_stays_one_ascii_line():
 
 
 # ---- reading what GitHub says ----------------------------------------------------------------
+# ---- 读 GitHub 说了什么 ----
 GOOD = {
     "number": 7,
     "state": "open",
@@ -368,7 +388,7 @@ def test_a_good_entry_is_read():
         {"number": True},
         {"number": "7"},
         {"head_sha": "abc"},
-        {"head_sha": "A" * 40},  # GitHub writes ids in lower case
+        {"head_sha": "A" * 40},  # GitHub writes ids in lower case / GitHub 的 id 用小写写
         {"head_sha": None},
         {"base_repo": "no-slash"},
         {"base_repo": None},
@@ -389,6 +409,7 @@ def test_something_that_is_not_an_object_is_refused(entry):
 def test_an_author_that_is_not_a_login_becomes_a_question_mark_which_nobody_can_trust(login):
     parsed = pw.parse_pull({**GOOD, "author": login})
 
+    # 而且 `--trusted` 只接受真实的登录名：见下
     assert parsed.author == "?"  # and `--trusted` only takes real logins: see below
     assert "author_not_trusted" in pw.assess(parsed, cfg())
 
@@ -438,7 +459,10 @@ def listing(*pulls):
 
 
 class FakeGh:
-    """Answers one call per entry of `answers` (an exception is raised, anything else returned)."""
+    """Answers one call per entry of `answers` (an exception is raised, anything else returned).
+
+    每个 `answers` 条目回答一次调用（异常会被抛出，别的都被返回）。
+    """
 
     def __init__(self, *answers, on_last=None):
         self.answers, self.calls, self.on_last = list(answers), [], on_last
@@ -478,6 +502,7 @@ def test_an_empty_answer_is_a_good_answer_and_an_odd_entry_is_skipped():
         (completed(stderr="API rate limit exceeded", code=1), "rate_limit"),
         (completed(stdout="<html>"), "bad_response"),
         (completed(stdout='{"message": "x"}'), "bad_response"),
+        # 全都读不出来
         (completed(stdout=json.dumps([{"number": "x"}, 3])), "bad_response"),  # all unreadable
         (subprocess.TimeoutExpired("gh", 45), "network"),
         (FileNotFoundError("gh"), "gh_missing"),
@@ -491,6 +516,7 @@ def test_a_failed_poll_is_named_by_a_fixed_word(answer, kind):
 
 
 # ---- what is remembered ----------------------------------------------------------------------
+# ---- 记住什么 ----
 def test_the_state_survives_a_restart_and_is_private(tmp_path):
     store = pw.Store(tmp_path / "state", REPO)
     with store.transaction() as state:
@@ -505,7 +531,7 @@ def test_the_state_survives_a_restart_and_is_private(tmp_path):
     assert sorted(p.name for p in store.path.parent.iterdir()) == [
         "zypgo__personal-agent.json",
         "zypgo__personal-agent.lock",
-    ]  # no half-written file is left behind
+    ]  # no half-written file is left behind / 没有留下写了一半的文件
 
 
 def test_a_change_that_fails_halfway_is_not_written(tmp_path):
@@ -527,7 +553,7 @@ def test_a_change_that_fails_halfway_is_not_written(tmp_path):
         "[1]",
         json.dumps({"repo": "someone/else", "prs": {}}),
         json.dumps({"repo": REPO, "prs": {"x": {}}}),
-        json.dumps({"repo": REPO, "prs": {"5": {"status": "pending"}}}),  # fields missing
+        json.dumps({"repo": REPO, "prs": {"5": {"status": "pending"}}}),  # fields missing / 缺字段
         json.dumps({"repo": REPO, "prs": [1]}),
     ],
 )
@@ -541,6 +567,7 @@ def test_a_state_file_that_cannot_be_read_stops_everything_instead_of_starting_o
         store.load()
     with pytest.raises(pw.StateError), store.transaction():
         pytest.fail("the caller must not get a made-up state")
+    # 而原来在那里的，保持原样
     assert store.path.read_text() == content  # and what was there is left as it was
 
 
@@ -565,11 +592,12 @@ def test_only_one_watcher_runs_per_repository(tmp_path):
             pytest.fail("a second watcher must not start")
 
     assert store.watcher_pid() is None
-    with store.single_watcher():  # and the lock is free again
+    with store.single_watcher():  # and the lock is free again / 锁又空闲了
         pass
 
 
 # ---- the loop ---------------------------------------------------------------------------------
+# ---- 循环 ----
 class Clock:
     def __init__(self, now: float = NOW) -> None:
         self.now = now
@@ -579,7 +607,10 @@ class Clock:
 
 
 def drive(tmp_path, answers, c=None, *, once=False):
-    """Run the loop over `answers` (one per poll) on a clock that moves only when it waits."""
+    """Run the loop over `answers` (one per poll) on a clock that moves only when it waits.
+
+    在一个只有等待时才会走的时钟上，对 `answers`（每次轮询一个）运行这个循环。
+    """
     store = pw.Store(tmp_path / "state", REPO)
     stop, clock, delays = threading.Event(), Clock(), []
     gh = FakeGh(*answers, on_last=stop.set)
@@ -605,6 +636,7 @@ def test_the_loop_notes_what_is_there_and_announces_what_comes_once(tmp_path):
     assert announced(run.events) == [("new_pr", 2)]
     assert run.delays == [30.0, 30.0, 30.0]
     # everything else it says goes to standard error and starts with a word no monitor waits for
+    # 它说的其他一切，都进入标准错误，并且以一个没有任何监视器会等待的词开头
     assert run.err.splitlines() and all(
         line.startswith("pr-watch: ") for line in run.err.splitlines()
     )
@@ -663,6 +695,7 @@ def test_polling_once_says_by_its_exit_code_whether_it_worked(tmp_path):
 
 
 # ---- the command line ------------------------------------------------------------------------
+# ---- 命令行 ----
 def cli(tmp_path, *argv, answers=(), clock=None, repo=REPO):
     out, err = io.StringIO(), io.StringIO()
     gh = FakeGh(*answers)
@@ -692,16 +725,20 @@ def test_from_a_new_pull_request_to_its_answer(tmp_path):
 
     code, out, _ = cli(tmp_path, "claim", "2", clock=clock)
     assert (code, out.strip()) == (0, f"claimed #2 at {sha(2)} for 120 minutes")
+    # 已经有人在处理它了
     assert cli(tmp_path, "claim", "2", clock=clock)[0] == 4  # somebody is on it already
+    # 没有就它询问过任何事
     assert cli(tmp_path, "claim", "1", clock=clock)[0] == 5  # nothing was asked about it
 
     code, _, err = cli(
         tmp_path, "ack", "2", "--result", "integrated", "--head", sha(99), clock=clock
     )
+    # 被查看的那个提交，不是最新的
     assert code == 6 and sha(2) in err  # the commit that was looked at is not the newest
     assert (
         cli(tmp_path, "ack", "2", "--result", "integrated", "--head", sha(2), clock=clock)[0] == 0
     )
+    # 只有一次
     assert cli(tmp_path, "ack", "2", "--result", "integrated", clock=clock)[0] == 5  # only once
 
     shown = json.loads(cli(tmp_path, "status", "--json", clock=clock)[1])
@@ -788,6 +825,7 @@ def test_a_termination_signal_ends_the_watcher_cleanly_after_the_poll_in_progres
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("signal handlers belong to the main thread")
     seen = []
+    # 一张安全网
     before = signal.signal(signal.SIGTERM, lambda *_: seen.append("not ours"))  # a safety net
     try:
         out, err = io.StringIO(), io.StringIO()
@@ -798,9 +836,11 @@ def test_a_termination_signal_ends_the_watcher_cleanly_after_the_poll_in_progres
             run=gh, out=out, err=err, clock=Clock(),
         )  # fmt: skip
 
+        # 我们的处理器接了它，然后我们的被放了回去
         assert (code, seen) == (0, [])  # our handler took it, then ours was put back
         assert "stopped" in err.getvalue()
         assert signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL
+        # 正在进行的那次轮询被完成了
         assert pw.Store(tmp_path, REPO).load().initialized  # the poll in progress was finished
     finally:
         signal.signal(signal.SIGTERM, before)

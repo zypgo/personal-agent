@@ -5,6 +5,13 @@ what is checked is what git does: the rewrite that leaves the workflow files out
 every time, a push must always be a fast-forward, and a finding of any kind must leave the remote
 as it was. Nothing here touches the network or the owner's real private list; `gitleaks` is a
 stand-in that records how it was called (one test uses the real one when it is installed).
+
+scripts/github_export.py：什么可以离开这台机器去 GitHub，以及怎么去。
+
+真正的 `git` 在合成的仓库上工作（一个本地的，和一个扮演 GitHub 的裸仓库），所以检查的是 git 做了什么：
+把工作流文件排除在外的那次改写，每次都必须一样；一次推送，必须永远是快进；任何一种发现，都必须让远端
+保持原样。这里没有任何东西碰网络或主人真正的私有清单；`gitleaks` 是一个记录自己如何被调用的替身（有
+一个测试在它已安装时，会用真的那个）。
 """
 
 from __future__ import annotations
@@ -24,10 +31,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GOOD = "1+owner@users.noreply.github.com"
-SECRET = "quokka-private-7"  # what the synthetic config keeps private
+SECRET = "quokka-private-7"  # what the synthetic config keeps private / 合成的配置保持私有的东西
 REAL_GITLEAKS = shutil.which("gitleaks") or str(
     Path.home() / ".local" / "share" / "pa-export" / "gitleaks"
-)  # looked up now: the tests below change HOME
+)  # looked up now: the tests below change HOME / 现在就查好：下面的测试会改 HOME
 
 
 def _load():
@@ -56,7 +63,10 @@ def sh(*args: str, cwd: Path, env: dict[str, str] | None = None) -> str:
 
 
 class World:
-    """A local repository, GitHub's copy of it (a bare repository), and a clock for commits."""
+    """A local repository, GitHub's copy of it (a bare repository), and a clock for commits.
+
+    一个本地仓库，GitHub 上它的副本（一个裸仓库），以及给提交用的一个时钟。
+    """
 
     def __init__(self, base: Path, stand_in: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.base, self.local, self.remote = base, base / "local", base / "github.git"
@@ -71,6 +81,7 @@ class World:
         self.configure(gitleaks_exit=0)
 
     # -- setting up
+    # -- 准备 --
     def configure(
         self,
         *,
@@ -80,6 +91,7 @@ class World:
         binary=None,
         gitleaks_config=None,
     ):
+        # 替身由环境告知该做什么、往哪里写
         if binary is None:  # the stand-in is told by the environment what to do and where to write
             binary = self.stand_in
             self.monkeypatch.setenv("FAKE_GITLEAKS_EXIT", str(gitleaks_exit))
@@ -119,7 +131,10 @@ class World:
         sh(*args, cwd=self.local, env=env)
 
     def plain(self) -> None:
-        """one (tagged t1), two (t2), three: nothing in it has to be rewritten."""
+        """one (tagged t1), two (t2), three: nothing in it has to be rewritten.
+
+        one（标记为 t1）、two（t2）、three：里面没有任何东西需要被改写。
+        """
         self.commit("one", {"README.md": "one\n"})
         self.tag("t1", annotated=True)
         self.commit("two", {"src.py": "print(2)\n"})
@@ -127,7 +142,10 @@ class World:
         self.commit("three", {"src.py": "print(3)\n"})
 
     def standard(self) -> None:
-        """one (tagged t1), a commit that only adds the workflow, two (t2), three."""
+        """one (tagged t1), a commit that only adds the workflow, two (t2), three.
+
+        one（标记为 t1）、一个只添加工作流的提交、two（t2）、three。
+        """
         self.commit("one", {"README.md": "one\n"})
         self.tag("t1", annotated=True)
         self.commit("add the workflow", {".github/workflows/check.yml": "on: push\n"})
@@ -136,6 +154,7 @@ class World:
         self.commit("three", {"src.py": "print(3)\n"})
 
     # -- running and looking
+    # -- 运行和查看 --
     def export(self, *extra: str):
         out, err = io.StringIO(), io.StringIO()
         argv = ["--source", str(self.local), "--config", str(self.config), *extra]
@@ -168,12 +187,18 @@ class World:
 @pytest.fixture(scope="session")
 def stand_in_gitleaks(tmp_path_factory) -> Path:
     """One script for the whole run: a new executable costs the system a check each time it is
-    first run, and this one is run in every test."""
+    first run, and this one is run in every test.
+
+    整次运行只用一个脚本：每个新的可执行文件，在第一次运行时，都会让系统检查一次，而这一个，在每个测
+    试里都会运行。
+    """
     path = tmp_path_factory.mktemp("stand-in") / "gitleaks"
     path.write_text(
         "#!/bin/sh\n"
         # what it was asked, the config it was given (the scratch copy is gone afterwards), and
         # whether the directory it was run on (the last argument) has an ignore file
+        # 它被要求了什么，它拿到的配置（那份临时拷贝之后就没了），以及它运行所在的目录（最后一个参数）
+        # 有没有一个忽略文件
         'printf \'%s\\n\' "$@" > "$FAKE_GITLEAKS_LOG"\n'
         "prev=\n"
         "for a; do\n"
@@ -192,6 +217,7 @@ def stand_in_gitleaks(tmp_path_factory) -> Path:
 @pytest.fixture
 def world(tmp_path, monkeypatch, stand_in_gitleaks):
     for key in [k for k in os.environ if k.startswith("GIT_")]:
+        # 一个运行测试的钩子，不能去左右这些仓库
         monkeypatch.delenv(key)  # a hook that runs the tests must not steer these repositories
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
@@ -201,6 +227,7 @@ def world(tmp_path, monkeypatch, stand_in_gitleaks):
 
 
 # ---- the rewrite and the push -----------------------------------------------------------------
+# ---- 改写和推送 ----
 def test_the_first_export_publishes_the_history_without_the_workflow_files(world):
     world.standard()
 
@@ -211,15 +238,17 @@ def test_the_first_export_publishes_the_history_without_the_workflow_files(world
         "one",
         "two",
         "three",
-    ]  # the workflow-only commit left no trace
+    ]  # the workflow-only commit left no trace / 只有工作流的那次提交，没有留下痕迹
     assert world.at_remote("log", "main", "--format=%h", "--", ".github/workflows") == ""
     assert ".github" not in world.at_remote("ls-tree", "-r", "--name-only", "t2")
     assert world.remote_tags() == {"t1", "t2"}
     assert world.at_remote("log", "-1", "--format=%s", "t2").strip() == "two"
+    # 没动过
     assert world.at_remote("rev-parse", "t1") == sh("rev-parse", "t1", cwd=world.local)  # untouched
     assert (
         sh("rev-parse", "refs/remotes/github/main", cwd=world.local).strip() == world.remote_tip()
     )
+    # 这里有的，和原来一样
     assert sh("status", "--porcelain", cwd=world.local) == ""  # what is here is as it was
     assert (world.local / ".github" / "workflows" / "check.yml").is_file()
 
@@ -284,6 +313,7 @@ def test_a_history_without_workflow_files_is_published_as_it_is(world):
     result = world.export()
 
     assert result.code == 0, result.err
+    # 同样的 id
     assert world.remote_tip() == sh("rev-parse", "main", cwd=world.local).strip()  # the same ids
     assert "as it is" in result.out
 
@@ -296,10 +326,12 @@ def test_a_dry_run_checks_everything_and_pushes_nothing(world):
     assert (result.code, world.remote_tip()) == (0, None)
     assert "dry run" in result.out and "three" in result.out
     world.commit("leak", {"notes.txt": f"call {SECRET}\n"})
+    # 而且它拒绝一次真实运行会拒绝的东西
     assert world.export("--dry-run").code == 1  # and it refuses what a real run would refuse
 
 
 # ---- what stops it ----------------------------------------------------------------------------
+# ---- 什么会拦住它 ----
 @pytest.mark.parametrize("where", ["content", "message", "name"])
 def test_what_the_owner_keeps_private_is_found_wherever_it_is(world, where):
     world.plain()
@@ -316,6 +348,7 @@ def test_what_the_owner_keeps_private_is_found_wherever_it_is(world, where):
 
     assert result.code == 1
     assert "denylist entry 1" in result.err
+    # 一个发现，按位置来说，绝不按值来说
     assert SECRET not in result.err + result.out  # a finding is told by place, never by value
     assert world.remote_tip() == before
 
@@ -391,6 +424,7 @@ def test_an_unchanged_published_tag_does_not_block_a_safe_new_commit(world, nest
         )  # fmt: skip
         sh("tag", "-d", "published-tag", cwd=world.local)
     # Simulate a tag GitHub already has, rather than using the checked export to create it.
+    # 模拟 GitHub 上已经有的一个标签，而不是用经过检查的导出去创建它。
     sh("push", "--tags", "github", cwd=world.local)
     before_tags = world.at_remote("show-ref", "--tags")
     tip = world.commit("a safe new commit", {"safe.txt": "safe\n"})
@@ -494,6 +528,7 @@ def test_the_env_file_of_the_checkout_itself_is_always_looked_at(world):
 )
 def test_files_that_must_not_be_published_are_refused(world, name):
     world.commit("one", {"README.md": "one\n"})
+    # 就像有人强行绕过了 .gitignore
     sh("add", "-f", "-A", cwd=world.local)  # as if somebody forced past .gitignore
     world.commit("careless", {name: "nothing in it\n"})
 
@@ -533,6 +568,7 @@ def test_gitleaks_is_asked_about_what_is_new_only(world):
     assert (
         "--log-opts=--branches --tags ^refs/export/remote --not --glob=refs/export/tags/*" in args
     )
+    # 仓库的临时拷贝，是最后一个参数
     assert "pa-export-" in args[-1]  # the scratch copy of the repository is the last argument
 
 
@@ -543,14 +579,17 @@ def test_gitleaks_is_given_its_own_rules_unless_the_owner_gave_others(world):
 
     args = world.gitleaks_args()
     given = Path(args[args.index("--config") + 1])
+    # 在仓库拷贝的旁边，而不是在它里面
     assert given.parent == Path(args[-1]).parent  # beside the copy of the repository, not in it
     assert world.gitleaks_config_seen() == "[extend]\nuseDefault = true\n"
 
 
 def test_gitleaks_is_given_the_owners_rules_when_there_are_some(world):
+    # 测试自己的家目录（见 fixture）
     mine = Path(os.environ["HOME"]) / "mine.toml"  # the test's own home (see the fixture)
     mine.parent.mkdir(parents=True, exist_ok=True)
     mine.write_text("[extend]\nuseDefault = true\n# the owner's\n")
+    # 按主人的写法写下
     world.configure(gitleaks_config="~/mine.toml")  # written the way the owner writes it
     world.plain()
 
@@ -568,7 +607,9 @@ def test_nothing_that_comes_with_the_commits_can_loosen_the_check(world):
     assert world.export().code == 0
 
     args = world.gitleaks_args()
+    # 文件里的一条注释，不是主人的话
     assert "--ignore-gitleaks-allow" in args  # a comment in a file is not the owner's word
+    # 它所在的拷贝里没有忽略文件
     assert "ignore file present" not in args  # the copy it is run in has no ignore file
 
 
@@ -593,7 +634,10 @@ def test_gitleaks_that_cannot_run_means_nothing_is_pushed(world):
 
 
 def test_an_exit_that_is_not_followed_by_a_report_is_not_taken_for_a_finding(world, monkeypatch):
-    """gitleaks exits 1 for a finding, and also for a config it cannot read."""
+    """gitleaks exits 1 for a finding, and also for a config it cannot read.
+
+    gitleaks 在有发现时以 1 退出，在遇到它读不了的配置时也是。
+    """
     world.configure(gitleaks_exit=1)
     monkeypatch.setenv("FAKE_GITLEAKS_QUIET", "1")
     world.plain()
@@ -644,6 +688,8 @@ needs_gitleaks = pytest.mark.skipif(
 
 # What a commit can bring with it to hide a token from the check that reads that commit. Each of
 # these let the token through when gitleaks was left to find its own config and ignore file.
+# 一个提交，可以带着什么，把一个令牌藏起来，躲过读取那个提交的检查。当 gitleaks 被留着自己去找它的配
+# 置和忽略文件时，这里的每一种，都放过了那个令牌。
 @needs_gitleaks
 @pytest.mark.parametrize("how", ["config", "comment", "ignore file"])
 def test_a_commit_cannot_hide_its_own_token_from_the_check(world, how):
@@ -659,6 +705,7 @@ def test_a_commit_cannot_hide_its_own_token_from_the_check(world, how):
         )
     elif how == "comment":
         world.commit("leak", {"cfg.txt": f"{line.strip()}  # gitleaks:allow\n"})
+    # 这个提交，是用它推送之后得到的 id 来指的：这里没有改写，所以是同一个
     else:  # the commit is named by the id it has once pushed: no rewrite here, so the same one
         leak = world.commit("leak", {"cfg.txt": line})
         world.commit("hide it", {".gitleaksignore": f"{leak}:cfg.txt:github-pat:1\n"})
@@ -701,9 +748,10 @@ def test_a_gitleaks_config_that_cannot_be_read_is_not_taken_for_a_finding(world,
 
 
 # ---- when the two copies disagree -------------------------------------------------------------
+# ---- 当两份拷贝不一致的时候 ----
 def push_from_elsewhere(world, tmp_path, *, rewrite: bool) -> None:
     other = tmp_path / "elsewhere"
-    if rewrite:  # a history that has nothing to do with this one
+    if rewrite:  # a history that has nothing to do with this one / 一段和这个毫无关系的历史
         sh("init", "-q", "-b", "main", str(other), cwd=tmp_path)
     else:
         sh("clone", "-q", str(world.remote), str(other), cwd=tmp_path)
@@ -772,10 +820,11 @@ def test_a_push_is_never_forced_even_when_github_moved_after_the_check(
     world.export()
     seen = world.remote_tip()
     world.commit("four", {"a.txt": "a\n"})
-    push_from_elsewhere(world, tmp_path, rewrite=False)  # GitHub moves on ...
+    push_from_elsewhere(world, tmp_path, rewrite=False)  # GitHub moves on ... / GitHub 往前走了……
     moved = world.remote_tip()
     real = ge.remote_state
     # ... after the script has looked at it: only the server can still say no
+    # ……脚本看过它之后：只有服务器还能说不
     monkeypatch.setattr(ge, "remote_state", lambda *a, **k: (seen, real(*a, **k)[1]))
 
     result = world.export()
@@ -785,11 +834,15 @@ def test_a_push_is_never_forced_even_when_github_moved_after_the_check(
 
 
 # ---- when GitHub makes commits of its own ------------------------------------------------------
+# ---- 当 GitHub 自己做出提交的时候 ----
 SIGNATURE = "-----BEGIN PGP SIGNATURE-----\n\n{body}\n-----END PGP SIGNATURE-----"
 
 
 def github_merges_a_pull_request(world, tmp_path, message="Merge pull request #4 from x/y") -> str:
-    """A commit GitHub created and signed itself, pushed on top of what the export published."""
+    """A commit GitHub created and signed itself, pushed on top of what the export published.
+
+    一个 GitHub 自己创建并签名的提交，推在导出发布的东西之上。
+    """
     web = tmp_path / "web"
     sh("clone", "-q", str(world.remote), str(web), cwd=tmp_path)
     env = {"GIT_AUTHOR_NAME": "Owner", "GIT_AUTHOR_EMAIL": GOOD, "GIT_COMMITTER_NAME": "GitHub",
@@ -812,7 +865,10 @@ def github_merges_a_pull_request(world, tmp_path, message="Merge pull request #4
 
 
 def owner_merges_github(world) -> None:
-    """What the owner does on this side: fetch GitHub's main and merge it, keeping the workflow."""
+    """What the owner does on this side: fetch GitHub's main and merge it, keeping the workflow.
+
+    主人在这一侧做的事：取回 GitHub 的 main 并合并它，同时保留工作流。
+    """
     sh("fetch", "-q", "github", cwd=world.local)
     env = {"GIT_AUTHOR_NAME": "Owner", "GIT_AUTHOR_EMAIL": GOOD, "GIT_COMMITTER_NAME": "Owner",
            "GIT_COMMITTER_EMAIL": GOOD}  # fmt: skip
@@ -831,12 +887,14 @@ def test_commits_github_made_itself_stay_as_they_are_when_the_next_export_goes_o
     result = world.export()
 
     assert result.code == 0, result.err
+    # 签名保留
     assert world.at_remote("cat-file", "commit", theirs).count("gpgsig ") == 1  # signature kept
     subprocess.run(
         ["git", "merge-base", "--is-ancestor", theirs, "main"], cwd=world.remote, check=True
     )
     assert world.at_remote("log", "-1", "--format=%s", "main").strip() == "four"
     assert world.at_remote("log", "main", "--format=%h", "--", ".github/workflows") == ""
+    # GitHub 自己的提交，不会被再发布一次
     assert "Merge pull request" not in result.out  # GitHub's own commit is not published again
 
 
@@ -860,6 +918,7 @@ def test_what_github_made_is_not_rewritten_even_when_nothing_of_ours_has_to_chan
     world.standard()
     assert world.export().code == 0
     theirs = github_merges_a_pull_request(world, tmp_path)
+    # 这次合并保留了工作流文件，所以必须被改写
     owner_merges_github(world)  # the merge keeps the workflow file, so it has to be rewritten
 
     result = world.export()
@@ -869,7 +928,10 @@ def test_what_github_made_is_not_rewritten_even_when_nothing_of_ours_has_to_chan
         ["git", "merge-base", "--is-ancestor", theirs, "main"], cwd=world.remote, check=True
     )
     assert world.at_remote("cat-file", "-p", "main^{tree}") == world.at_remote(
-        "cat-file", "-p", f"{theirs}^{{tree}}"
+        "cat-file",
+        "-p",
+        f"{theirs}^{{tree}}",
+        # 和 GitHub 已经有的是同样的文件：只有它们到达那里的方式是新的
     )  # the same files as GitHub already had: only the way they got there is new
 
 
@@ -885,6 +947,7 @@ def test_a_rewrite_that_left_the_workflow_files_in_stops_the_export(world, monke
 
 
 # ---- what cannot be trusted -------------------------------------------------------------------
+# ---- 什么不能被信任 ----
 @pytest.mark.parametrize(
     ("content", "why"),
     [
@@ -902,6 +965,7 @@ def test_a_rewrite_that_left_the_workflow_files_in_stops_the_export(world, monke
 def test_a_config_that_cannot_be_relied_on_means_nothing_is_pushed(world, content, why):
     if content is None:
         world.config.unlink()
+    # 到处都是一个正常的 gitleaks，这样被测的那个故障，就是唯一存在的故障
     else:  # a good gitleaks everywhere, so that the fault under test is the only one there is
         world.config.write_text(f"{content}\ngitleaks = {json.dumps(str(world.stand_in))}\n")
     world.plain()
@@ -921,6 +985,7 @@ def test_a_remote_that_does_not_exist_is_said_so(world):
 
 
 # ---- the pieces -------------------------------------------------------------------------------
+# ---- 各个部件 ----
 def test_env_files_are_read_in_each_way_a_value_may_be_written(tmp_path):
     path = tmp_path / "keys.env"
     path.write_text(

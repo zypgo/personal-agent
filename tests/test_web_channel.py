@@ -1,5 +1,8 @@
 """The web page against a real server inside a real daemon: the event stream, shutdown, and a whole
-conversation from a browser's point of view."""
+conversation from a browser's point of view.
+
+网页，对着真实守护进程里的一个真实服务器：事件流、关闭，以及从浏览器的角度看的一整场对话。
+"""
 
 from __future__ import annotations
 
@@ -39,7 +42,11 @@ class Event:
 
 class Stream:
     """An open /api/stream, read the way a browser's EventSource does. A background task reads the
-    lines, so waiting for the next event with a timeout never cancels the read half-way."""
+    lines, so waiting for the next event with a timeout never cancels the read half-way.
+
+    一个打开着的 /api/stream，按浏览器的 EventSource 的读法来读。一个后台任务读取各行，所以带超时地
+    等下一个事件，绝不会把读取取消在半路。
+    """
 
     def __init__(self, response: httpx.Response) -> None:
         self.comments: list[str] = []
@@ -61,12 +68,15 @@ class Stream:
         self._pump_task.cancel()
 
     async def next(self, within: float = 3.0) -> Event | None:
-        """The next event; None if the stream ended; TimeoutError if nothing came in time."""
+        """The next event; None if the stream ended; TimeoutError if nothing came in time.
+
+        下一个事件；流结束了则是 None；如果超时没有任何东西到来，则是 TimeoutError。
+        """
         async with asyncio.timeout(within):
             while True:
                 line = await self._queue.get()
                 if line is None:
-                    self._queue.put_nowait(None)  # stays ended
+                    self._queue.put_nowait(None)  # stays ended / 保持结束状态
                     return None
                 if line == "":
                     if self._data:
@@ -95,7 +105,10 @@ class Stream:
 
 
 class Browser:
-    """An httpx client that behaves like the page: same origin, the page's header, a cookie jar."""
+    """An httpx client that behaves like the page: same origin, the page's header, a cookie jar.
+
+    一个行为像页面的 httpx 客户端：同一个源，页面的头部，一个 cookie 罐子。
+    """
 
     def __init__(self, url: str) -> None:
         self.url = url
@@ -153,6 +166,7 @@ def build(make_app, model=None, **kw):
 
 
 # ---- the stream ------------------------------------------------------------------------------
+# ---- 流 ----
 async def test_a_stream_starts_with_what_the_page_needs_to_catch_up(make_app):
     app = build(make_app)
     async with serving(app) as (browser, _, _):
@@ -161,6 +175,7 @@ async def test_a_stream_starts_with_what_the_page_needs_to_catch_up(make_app):
             hello = await stream.next()
             assert hello.name == "hello"
             assert hello.data == {"working": False, "last_id": 0, "approvals": [], "drafts": []}
+            # 一条断开的连接多快会再试
             assert stream.retry == 3000  # how soon a dropped connection tries again
 
 
@@ -208,6 +223,7 @@ async def test_an_after_beyond_the_end_does_not_skip_what_comes_next(make_app):
     app = build(make_app)
     async with serving(app) as (browser, _, _):
         await browser.pair(app)
+        # 一个来自另一个数据库的过期 id
         async with browser.stream(after=10_000) as stream:  # a stale id from another database
             await stream.until("hello")
             app.transcript.add_in("web", "after reset")
@@ -250,6 +266,7 @@ async def test_an_approval_decided_somewhere_else_reaches_the_page(make_app):
             )
             shown = await stream.until("approvals")
             assert [a["status"] for a in shown.data["approvals"]] == ["pending"]
+            # 另一个渠道回答了
             app.approvals.decide(approval.id, True, by="telegram:7")  # another channel answered
             settled = await stream.until("approvals")
             assert [a["status"] for a in settled.data["approvals"]] == ["approved"]
@@ -276,9 +293,10 @@ async def test_ending_the_session_ends_the_stream_with_a_goodbye(make_app, clock
         async with browser.stream() as stream:
             await stream.until("hello")
             app.web_auth.revoke(session.id)
+            # 流会时不时地，按时钟来看一下它的会话
             clock.advance(1)  # the stream looks at its session now and then, by the clock
             await stream.until("signout")
-            assert await stream.next() is None  # and it is over
+            assert await stream.next() is None  # and it is over / 然后就结束了
 
 
 async def test_a_session_that_expires_is_signed_out_of_the_stream_too(make_app, clock):
@@ -316,6 +334,7 @@ async def test_stopping_the_daemon_ends_open_streams_promptly(make_app):
 
 
 # ---- a whole conversation ------------------------------------------------------------------
+# ---- 一整场对话 ----
 async def test_the_owner_asks_in_the_browser_and_the_answer_comes_back_there(make_app):
     model = ScriptedModel([[assistant_message("It is **sunny** in Lisbon.")]])
     app = build(make_app, model)
@@ -328,6 +347,7 @@ async def test_the_owner_asks_in_the_browser_and_the_answer_comes_back_there(mak
             mine = await stream.until("turn", where=lambda e: e.data["direction"] == "in")
             assert mine.data["text"] == "how is the weather?" and mine.data["channel"] == "web"
             answer = await stream.until("turn", where=lambda e: e.data["direction"] == "out")
+            # 页面会渲染 Markdown
             assert answer.data["text"] == "It is **sunny** in Lisbon."  # the page renders Markdown
             assert answer.data["channel"] == "web"
         again = await browser.client.get("/api/history")
@@ -342,6 +362,7 @@ async def test_sending_it_twice_costs_one_answer(make_app):
     async with serving(app) as (browser, _, _):
         await browser.pair(app)
         first = await browser.send("do it", client_id="client-0002")
+        # 页面重试了
         second = await browser.send("do it", client_id="client-0002")  # the page retried
         assert (first.json()["status"], second.json()["status"]) == ("queued", "duplicate")
         await eventually(lambda: len(app.transcript.latest()) >= 2, what="the answer")
@@ -365,7 +386,7 @@ async def test_an_action_that_needs_a_yes_waits_for_the_page_and_then_goes(make_
             )
             [shown] = asked.data["approvals"]
             assert shown["tool"] == "shell" and shown["status"] == "pending"
-            assert spy.ran("shell") == []  # nothing ran yet
+            assert spy.ran("shell") == []  # nothing ran yet / 还什么都没有运行
             decided = await browser.client.post(
                 f"/api/approvals/{shown['id']}", json={"decision": "approve"}
             )
@@ -414,6 +435,7 @@ async def test_the_server_refuses_what_a_hostile_page_would_send(make_app):
     async with serving(app) as (browser, _, web):
         await browser.pair(app)
         other = (
+            # 这台机器另一个端口上的一个页面
             f"http://localhost:{web.listener.port + 1}"  # a page on another port of this machine
         )
         rebinding = await browser.client.get("/api/session", headers={"Host": "attacker.example"})
@@ -445,6 +467,7 @@ async def test_a_taken_port_is_reported_and_does_not_stop_the_other_channels(mak
     try:
         async with running(app, {"cli": cli, "web": web}, services=[web]) as daemon:
             await asyncio.sleep(0.3)
+            # agent 在没有它的网页时继续运行
             assert not daemon.stopping  # the agent carries on without its web page
             app.outbox.enqueue(session_key="main", channel="cli", text="still alive")
             await eventually(lambda: cli.sent, what="a message on the other channel")

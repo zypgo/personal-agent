@@ -36,17 +36,18 @@ def claim_all(inbox):
 
 
 # ---- follow-ups -------------------------------------------------------------------------
+# ---- 后续跟进 ----
 def test_a_followup_fires_once_at_its_time(timers, inbox, clock):
     timer = timers.add_followup(
         name="check-flight", prompt="Is the flight on time?", due_at=clock.now() + 600
     )
 
-    assert timers.tick() == [] and inbox.counts()["pending"] == 0  # not yet
+    assert timers.tick() == [] and inbox.counts()["pending"] == 0  # not yet / 还没到
 
     clock.advance(601)
     [fired] = timers.tick()
     assert fired.timer.id == timer.id and not fired.skipped
-    assert timers.tick() == []  # never again
+    assert timers.tick() == []  # never again / 再也不会
 
     [batch] = claim_all(inbox)
     event = batch.events[0]
@@ -84,7 +85,7 @@ def test_two_processes_ticking_at_once_fire_once(db, clock, inbox):
 
 # ---- schedules --------------------------------------------------------------------------
 def test_a_schedule_fires_and_moves_to_the_next_local_time(timers, inbox, clock):
-    clock.set(epoch(2026, 11, 14, 23, 0))  # 07:00 on the 15th in Shanghai
+    clock.set(epoch(2026, 11, 14, 23, 0))  # 07:00 on the 15th in Shanghai / 上海的 15 号 07:00
     timer = timers.add_schedule(
         name="brief", prompt="Morning brief", cron="30 8 * * *", tz=SHANGHAI
     )
@@ -101,6 +102,7 @@ def test_a_schedule_fires_and_moves_to_the_next_local_time(timers, inbox, clock)
 
 def test_schedules_follow_daylight_saving_time(timers, clock):
     # New York switches to summer time on 2024-03-10; "09:00" must stay 09:00 local.
+    # 纽约在 2024-03-10 切换到夏令时；“09:00”必须保持是本地的 09:00。
     clock.set(epoch(2024, 3, 9, 12, 0))
     timers.add_schedule(name="nine", prompt="x", cron="0 9 * * *", tz="America/New_York")
     ny = get_tz("America/New_York")
@@ -111,12 +113,12 @@ def test_schedules_follow_daylight_saving_time(timers, clock):
     timers.tick()
     second = timers.get("nine").due_at
     assert to_local(second, ny).strftime("%Y-%m-%d %H:%M") == "2024-03-10 09:00"
-    assert second - first == 23 * 3600  # the day was an hour shorter
+    assert second - first == 23 * 3600  # the day was an hour shorter / 这一天短了一个小时
 
 
 def test_a_long_sleep_fires_once_not_once_per_missed_day(timers, inbox, clock):
     timers.add_schedule(name="daily", prompt="x", cron="0 8 * * *", tz=SHANGHAI)
-    clock.advance(5 * 86400)  # the laptop was closed for five days
+    clock.advance(5 * 86400)  # the laptop was closed for five days / 笔记本合上了五天
 
     assert len(timers.tick()) == 1
     assert timers.tick() == []
@@ -140,6 +142,7 @@ def test_skip_policy_still_fires_when_only_slightly_late(timers, inbox, clock):
     timer = timers.add_schedule(
         name="lunch", prompt="x", cron="0 12 * * *", tz=SHANGHAI, misfire="skip"
     )
+    # 晚了十分钟，在宽限期之内
     clock.set(timer.due_at + 600)  # ten minutes late is within the grace period
 
     [result] = timers.tick()
@@ -171,7 +174,12 @@ def test_a_schedule_that_cannot_be_read_does_not_keep_the_others_from_firing(
     timers, inbox, clock, db, damage
 ):
     """A row edited by hand (or a zone the system lost) once made every tick raise on it first, so
-    the timers behind it never fired. It now fires its last time and waits, paused."""
+    the timers behind it never fired. It now fires its last time and waits, paused.
+
+    一个读不出来的计划，不会让别的计划无法触发。一行被手工编辑过的记录（或者系统丢了的一个时区），曾
+    经让每一次滴答都先在它上面抛出异常，所以排在它后面的定时器从来没有触发过。现在它会触发最后一次，
+    然后暂停着等待。
+    """
     timers.add_schedule(name="a-broken", prompt="x", cron="0 9 * * *", tz=SHANGHAI)
     timers.add_followup(name="b-fine", prompt="y", due_at=clock.now() + 100)
     db.execute(damage)
@@ -184,7 +192,7 @@ def test_a_schedule_that_cannot_be_read_does_not_keep_the_others_from_firing(
     assert timers.get("a-broken").status == "paused"
     assert timers.get("a-broken").fire_count == 1
     assert timers.get("b-fine").status == "fired"
-    assert timers.tick() == []  # nothing keeps being retried
+    assert timers.tick() == []  # nothing keeps being retried / 没有任何东西被不断重试
     with pytest.raises(TimerError, match=r"no schedule|cannot be read"):
         timers.resume("a-broken")
 
@@ -255,7 +263,7 @@ def test_lookup_by_id_or_name_and_listing(timers, clock):
     assert (
         timers.get(a.id).name == "first" == timers.get(str(a.id)).name == timers.get("first").name
     )
-    assert [t.name for t in timers.scheduled()] == ["second", "first"]  # soonest first
+    assert [t.name for t in timers.scheduled()] == ["second", "first"]  # soonest first / 最近的在前
     timers.cancel("first")
     assert [t.name for t in timers.scheduled()] == ["second"]
     assert {t.name for t in timers.scheduled(include_finished=True)} == {"first", "second"}
@@ -263,5 +271,5 @@ def test_lookup_by_id_or_name_and_listing(timers, clock):
 
 
 def test_next_fire_is_strictly_after_the_reference_time():
-    at_eight = epoch(2026, 1, 1, 0, 0)  # 08:00 in Shanghai
+    at_eight = epoch(2026, 1, 1, 0, 0)  # 08:00 in Shanghai / 上海的 08:00
     assert next_fire("0 8 * * *", SHANGHAI, at_eight) == at_eight + 86400

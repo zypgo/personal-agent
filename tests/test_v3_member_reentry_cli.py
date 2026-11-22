@@ -1,4 +1,7 @@
-"""Trusted local member re-entry preserves the identity and its existing permissions."""
+"""Trusted local member re-entry preserves the identity and its existing permissions.
+
+受信任的本地成员重新进入，保留这个身份和它现有的权限。
+"""
 
 from __future__ import annotations
 

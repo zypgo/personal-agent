@@ -1,5 +1,9 @@
 """Skills inside real runs: what the model is told, what it can load, who can ask for one by name,
-and that a skill never widens what the agent is allowed to do."""
+and that a skill never widens what the agent is allowed to do.
+
+真实运行里的技能：模型被告知什么，它能加载什么，谁可以按名字要求一个，以及一个技能绝不会扩大 agent
+被允许做的事。
+"""
 
 from __future__ import annotations
 
@@ -49,7 +53,7 @@ def tool_names(model: ScriptedModel, call: int = 0) -> set[str]:
 
 
 class Box:
-    """A sandbox stand-in that only has a name."""
+    """A sandbox stand-in that only has a name.  一个只有名字的沙箱替身。"""
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -67,6 +71,7 @@ class Box:
 
 
 # ---- what the model is told ----------------------------------------------------------------------------
+# ---- 模型被告知什么 ----
 async def test_with_no_skills_installed_the_model_hears_nothing_about_them(make_app):
     model = ScriptedModel([[assistant_message("hi")]])
     app = make_app(model)
@@ -84,6 +89,7 @@ async def test_installed_skills_are_listed_by_name_and_purpose_only(make_app):
     assert "skill" in tool_names(model)
     seen = model.calls[0].system_instructions
     assert "pdf-tools: Extract text from PDFs." in seen
+    # 正文只在需要时才加载
     assert "Run the extractor" not in seen  # the body is loaded only when needed
 
 
@@ -107,6 +113,7 @@ async def test_a_skill_added_while_the_agent_runs_shows_up_on_the_next_run(make_
 
 
 # ---- loading a skill -------------------------------------------------------------------------------------
+# ---- 加载一个技能 ----
 async def test_loading_a_skill_hands_the_model_its_instructions(make_app):
     model = ScriptedModel([[load("pdf-tools")], [assistant_message("done")]])
     app = make_app(model)
@@ -124,7 +131,10 @@ async def test_loading_a_skill_hands_the_model_its_instructions(make_app):
 
 
 async def test_loading_a_skill_is_not_reading_outside_content(make_app):
-    """The skills are the owner's own files, so loading one does not restrict what the run may do next."""
+    """The skills are the owner's own files, so loading one does not restrict what the run may do next.
+
+    技能是主人自己的文件，所以加载一个，不会限制这次运行接下来可以做什么。
+    """
     model = ScriptedModel([[load("pdf-tools")], [assistant_message("done")]])
     app = make_app(model)
     add_skill(app)
@@ -197,8 +207,12 @@ async def test_scheduled_runs_get_skills_too(make_app):
 
 
 # ---- a skill grants nothing ---------------------------------------------------------------------------
+# ---- 一个技能不授予任何东西 ----
 async def test_a_skill_cannot_grant_a_permission_it_claims(make_app):
-    """`allowed-tools: shell` in a skill is ignored: the shell still asks the owner."""
+    """`allowed-tools: shell` in a skill is ignored: the shell still asks the owner.
+
+    技能里的 `allowed-tools: shell` 会被忽略：shell 依然会询问主人。
+    """
     box = Box("fake")
     text = SKILL.replace("description:", "allowed-tools: shell\ndescription:")
     shell = function_call("shell", {"command": "rm -rf build"}, call_id="c2")
@@ -227,6 +241,7 @@ async def test_a_skill_cannot_get_around_a_deny_rule(make_app):
 
 
 # ---- asking for a skill by name ---------------------------------------------------------------------------
+# ---- 按名字要求一个技能 ----
 async def test_the_owner_can_ask_for_a_skill_by_name(make_app):
     model = ScriptedModel([[assistant_message("on it")]])
     app = make_app(model)
@@ -238,6 +253,7 @@ async def test_the_owner_can_ask_for_a_skill_by_name(make_app):
     assert "[The owner asked you to use the skill $pdf-tools." in first
     assert '<skill_content name="pdf-tools">' in first and "Run the extractor" in first
     users = [i for i in app.sessions.items("main") if i.get("role") == "user"]
+    # 一条消息，所以历史里永远不会有技能而没有它的请求
     assert len(users) == 1  # one message, so the history never has the skill without its request
     assert result.outcome.status == "completed"
 
@@ -280,6 +296,7 @@ async def test_one_message_can_pull_in_at_most_three_skills(make_app):
 
 
 # ---- where the skill's files are for the shell ------------------------------------------------------------
+# ---- 对 shell 来说，技能的文件在哪里 ----
 def test_the_shell_reaches_a_skill_at_its_own_path_under_seatbelt_and_at_a_mount_under_docker(
     make_app,
 ):
@@ -294,7 +311,7 @@ def test_the_shell_reaches_a_skill_at_its_own_path_under_seatbelt_and_at_a_mount
 
 
 def test_without_a_shell_there_is_no_path_for_scripts(make_app):
-    app = make_app()  # no sandbox on this "machine"
+    app = make_app()  # no sandbox on this "machine" / 这台“机器”上没有沙箱
     add_skill(app)
     assert shell_dir(app, app.skills.scan().skills[0]) is None
 

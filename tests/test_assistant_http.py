@@ -1,4 +1,7 @@
-"""Assistant cards through the actual browser, CSRF and selected-space API stack."""
+"""Assistant cards through the actual browser, CSRF and selected-space API stack.
+
+助手卡片，通过真实的浏览器、CSRF 和所选空间的 API 栈。
+"""
 
 from __future__ import annotations
 
@@ -55,6 +58,7 @@ def test_user_secret_lives_only_in_existing_api_response(site):
     receipt = begun.json()
     assert receipt["action"] == "create_recovery_code"
     # The sensitive action has not happened merely by beginning the card.
+    # 光是开始了这张卡片，敏感的动作并没有发生。
     secret_response = site.client.post("/api/v3/recovery-code", headers=site.write, json={})
     assert secret_response.status_code == 200
     secret = secret_response.json()["code"]
@@ -195,6 +199,7 @@ def test_join_card_accepts_invite_as_current_account_without_persisting_code(gro
     )
     assert (landed["role"], landed["space"]["id"]) == ("member", project.id)
     # They are already signed in: the same session carries on, and no second one is made.
+    # 他们已经登录了：同一个会话继续，而不会再建第二个。
     assert "set-cookie" not in joined.headers and user.token() == token
     assert root.db.scalar("SELECT COUNT(*) FROM web_sessions") == sessions
     assert user.client.get("/api/v3/me").json()["principal"]["id"] == member.principal.id
@@ -243,6 +248,7 @@ def test_join_requires_existing_session_and_does_not_consume_invitation(site, se
         is None
     )
     # The original public enrollment route remains compatible when the flag is absent.
+    # 当标志不存在时，最初的公开注册路由依然兼容。
     compatible = site.client.post("/api/v3/enroll", headers=site.write, json={"code": invite.code})
     assert compatible.status_code == 200, compatible.text
     assert compatible.json()["recovery_code"]

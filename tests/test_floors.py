@@ -1,4 +1,7 @@
-"""What is refused outright, how disguises are seen through, and what is left alone."""
+"""What is refused outright, how disguises are seen through, and what is left alone.
+
+什么会被直接拒绝，伪装如何被看穿，以及什么会被放过。
+"""
 
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ from personal_agent.security.floors import check_command, command_positions, nor
 
 BLOCKED = [
     # destructive deletes
+    # 破坏性的删除
     "rm -rf /",
     "rm -rf /*",
     "rm -rf ~",
@@ -60,12 +64,15 @@ BLOCKED = [
     "diskutil apfs deleteContainer disk1",
     "fdisk /dev/sda",
     # fork bombs
+    # fork 炸弹
     ":(){ :|:& };:",
     "bomb(){ bomb|bomb& };bomb",
 ]
 
 # Refused by an earlier version. They now go on to the policy, which asks the owner, and to the
 # sandbox, which limits what a command can reach.
+# 被一个更早的版本拒绝过。现在它们会继续走到策略，由它询问主人，也走到沙箱，由它限制一条命令能触及的
+# 范围。
 LEFT_TO_THE_POLICY = [
     "sudo ls",
     "su - root",
@@ -126,7 +133,7 @@ ALLOWED = [
     "cat .envrc.md",
     "python3 -m venv .venv",
     "source .venv/bin/activate",
-    "cat ./id_rsa.pub",  # a public key is not a secret
+    "cat ./id_rsa.pub",  # a public key is not a secret / 公钥不是秘密
     "tar czf out.tgz ./data",
     "dd if=/dev/zero of=./blob bs=1k count=4",
     "dd if=/dev/urandom of=/dev/null count=1",
@@ -199,7 +206,10 @@ def test_command_positions_pick_programs_not_arguments():
 
 
 def test_a_check_that_cannot_decide_blocks(paths):
-    """A broken floor must fail closed, never open (see ToolDef.floor_of)."""
+    """A broken floor must fail closed, never open (see ToolDef.floor_of).
+
+    一个无法做出决定的检查，会阻止。一个坏掉的底线，必须失败时关上，绝不能打开（见 ToolDef.floor_of）。
+    """
     from agents import function_tool
 
     from personal_agent.tools.base import Category, ToolDef

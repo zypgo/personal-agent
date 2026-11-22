@@ -3,6 +3,11 @@
 `test_collaboration_identity.py` checks that no private capability of the owner is inherited.
 This file adds the other half: the channels of the owner's own accounts stay out, and what the
 space does need (the model, the spending limits, how long a question waits) is carried over.
+
+一个新的空间，从实例的配置里接手什么，以及绝不接手什么。
+
+`test_collaboration_identity.py` 检查主人的任何私有能力都没有被继承。这个文件补上另一半：主人自己账
+号的渠道留在外面，而空间确实需要的（模型、花费上限、一个问题等多久），会被带过去。
 """
 
 from __future__ import annotations

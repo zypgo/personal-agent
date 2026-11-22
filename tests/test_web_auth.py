@@ -1,4 +1,7 @@
-"""Pairing links and browser sessions: the door to a page that can run the agent."""
+"""Pairing links and browser sessions: the door to a page that can run the agent.
+
+配对链接和浏览器会话：通往一个可以运行 agent 的页面的那扇门。
+"""
 
 from __future__ import annotations
 
@@ -35,7 +38,7 @@ def test_a_link_trades_for_a_session_once(auth):
     invite = auth.invite("my phone")
     first = auth.redeem(invite.code)
     assert first is not None and first.session.label == "my phone"
-    assert auth.redeem(invite.code) is None  # used up
+    assert auth.redeem(invite.code) is None  # used up / 用完了
 
 
 def test_a_wrong_code_gets_nothing(auth):
@@ -61,7 +64,7 @@ def test_a_link_works_right_up_to_its_expiry(auth, clock):
 def test_codes_are_long_random_and_unique(auth):
     codes = {auth.invite().code for _ in range(MAX_LIVE_INVITES)}
     assert len(codes) == MAX_LIVE_INVITES
-    assert all(len(code) >= 32 for code in codes)  # 192 bits
+    assert all(len(code) >= 32 for code in codes)  # 192 bits / 192 位
 
 
 def test_only_a_hash_of_the_code_is_stored(auth, db):
@@ -83,10 +86,10 @@ def test_too_many_waiting_links_are_refused_until_one_is_used_or_expires(auth, c
     with pytest.raises(TooManyInvites):
         auth.invite()
     assert auth.redeem(codes[0]) is not None
-    auth.invite()  # room again
+    auth.invite()  # room again / 又有空位了
     clock.advance(10 * 60 + 1)
     for _ in range(MAX_LIVE_INVITES):
-        auth.invite()  # the old ones lapsed
+        auth.invite()  # the old ones lapsed / 旧的失效了
 
 
 def test_pending_links_are_listed_without_their_codes(auth):
@@ -130,6 +133,7 @@ def test_the_invite_code_is_not_a_session_token(auth):
 def test_a_session_expires_after_it_was_last_used(auth, clock):
     found = paired(auth)
     clock.advance(29 * DAY)
+    # 使用它，会把到期时间往后推
     assert auth.lookup(found.token) is not None  # using it pushes the expiry out
     clock.advance(29 * DAY)
     assert auth.lookup(found.token) is not None
@@ -142,7 +146,7 @@ def test_using_a_session_extends_it_but_not_on_every_request(auth, clock, db):
     first = auth.lookup(found.token)
     clock.advance(TOUCH_EVERY_S / 2)
     second = auth.lookup(found.token)
-    assert second.expires_at == first.expires_at  # no write yet
+    assert second.expires_at == first.expires_at  # no write yet / 还没有写
     clock.advance(TOUCH_EVERY_S)
     third = auth.lookup(found.token)
     assert third.expires_at > first.expires_at
@@ -153,7 +157,7 @@ def test_revoking_ends_a_session_at_once(auth):
     assert auth.revoke(drop.session.id)
     assert auth.lookup(drop.token) is None
     assert auth.lookup(keep.token) is not None
-    assert not auth.revoke(drop.session.id)  # already ended
+    assert not auth.revoke(drop.session.id)  # already ended / 已经结束
     assert not auth.revoke(9999)
 
 
@@ -209,12 +213,14 @@ def test_old_dead_rows_are_forgotten(auth, clock, db):
     found = paired(auth)
     auth.revoke(found.session.id)
     clock.advance(KEEP_DEAD_S + 1)
+    # 做一条链接，会顺手清理掉已经失效一阵子的
     auth.invite()  # making a link tidies up what has been dead for a while
     assert db.scalar("SELECT COUNT(*) FROM web_sessions") == 0
-    assert db.scalar("SELECT COUNT(*) FROM web_invites") == 1  # only the new one
+    assert db.scalar("SELECT COUNT(*) FROM web_invites") == 1  # only the new one / 只有新的那个
 
 
 # ---- what a browser says about itself -----------------------------------------------------------
+# ---- 一个浏览器对它自己说了什么 ----
 @pytest.mark.parametrize(
     ("agent", "expected"),
     [

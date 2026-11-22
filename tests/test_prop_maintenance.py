@@ -1,5 +1,9 @@
 """Whatever mix of rows the database holds, pruning removes exactly what is over and old, and never
-anything alive. The oracle below is the plain-language rule, written independently of the SQL."""
+anything alive. The oracle below is the plain-language rule, written independently of the SQL.
+
+不管数据库里是什么样的行的组合，清理删掉的，恰好是已经了结而且旧了的，绝不会是任何还活着的。下面的那
+个判定标准，就是用大白话写的规则，独立于 SQL 写成。
+"""
 
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ from personal_agent.maintenance import RULE_NAMES, Janitor, problems
 from rows import DAY, ENDED, insert, rowids
 
 # Which of the owner's four settings each kind of record answers to (the rule, restated).
+# 每一类记录，对应主人的四项设置中的哪一项（规则，重述一遍）。
 WINDOW = {
     "events": "records",
     "outbox": "records",
@@ -64,7 +69,10 @@ def database() -> Iterator[tuple[Database, ManualClock]]:
 
 
 def survivors(keep, placed, now):
-    """{rule: rowids} that the plain rule says must still be there."""
+    """{rule: rowids} that the plain rule says must still be there.
+
+    {规则: rowid 列表}，是大白话的规则说，必须仍然在那里的那些。
+    """
     newest: dict[str, int] = {}
     for rule, rowid, _state, _t, path in placed:
         if rule == "memory_history":
@@ -97,7 +105,8 @@ def test_prune_removes_exactly_what_is_over_and_old_and_nothing_alive(keep, spec
 
         for rule in RULE_NAMES:
             assert rowids(db, rule) == expected[rule], (rule, specs)
-        assert removed == counted  # the dry run told the truth
+        assert removed == counted  # the dry run told the truth / 试运行说的是实话
+        # 而第二轮什么都找不到
         assert janitor.prune() == {name: 0 for name in removed}  # and a second round finds nothing
         assert problems(db, full=True) == []
 
@@ -105,7 +114,10 @@ def test_prune_removes_exactly_what_is_over_and_old_and_nothing_alive(keep, spec
 @settings(max_examples=60)
 @given(keep=windows, specs=rows, batch=st.integers(1, 6), passes=st.integers(1, 9))
 def test_how_the_work_is_split_into_batches_changes_nothing(keep, specs, batch, passes):
-    """The same rows, pruned in tiny batches and passes or in one go, end up the same."""
+    """The same rows, pruned in tiny batches and passes or in one go, end up the same.
+
+    同样的行，分成很小的批次和多遍来清理，或者一次清完，最后都一样。
+    """
     with database() as (db, clock), pytest.MonkeyPatch.context() as patch:
         now = clock.now()
         for tag, ((rule, state), age, path) in enumerate(specs):

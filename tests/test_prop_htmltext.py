@@ -4,6 +4,13 @@ without saying so, never show what the page hides, and never cost more than the 
 Found by this: a page of 27 KB made of `<ul>` and `<li>` took longer than ten seconds, and 180 KB
 needed almost two gigabytes. Every list item was indented by the depth of the lists around it, and
 the line was then cleaned with a pattern that costs the square of a run of spaces.
+
+一个网页是陌生人写的。把它变成文字，绝不能失败，绝不能中途停下却不说，绝不能显示页面藏起来的东西，也
+绝不能花得比页面本身更多。
+
+这个测试发现的：一个 27 KB、由 `<ul>` 和 `<li>` 组成的页面，花了超过十秒，而 180 KB 的页面需要差不多
+两个 GB。每一个列表项，都按它周围各层列表的深度来缩进，然后这一行又用一个代价是一串空格长度的平方的
+正则来清理。
 """
 
 from __future__ import annotations
@@ -65,16 +72,19 @@ def test_lists_of_a_real_depth_are_indented_by_their_depth():
 
 
 # ---- the tidy step is the old pattern, only faster ---------------------------------------------------
+# ---- 整理这一步，是旧的正则，只是更快 ----
 @settings(max_examples=500)
 @given(st.text(alphabet=" \t\n\rx", max_size=120))
 def test_tidying_is_what_the_two_patterns_did(text):
     expected = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", text))
     # They differ only at the very end of the text, where the caller strips anyway
+    # 它们只在文字的最末尾有差别，而那里调用者反正会去掉
     assert _tidy(text).rstrip() == expected.rstrip()
     assert _tidy(text).strip() == expected.strip()
 
 
 # ---- what is kept and what is hidden ------------------------------------------------------------
+# ---- 什么被保留，什么被隐藏 ----
 _serial = iter(range(10**9))
 
 
@@ -85,7 +95,11 @@ def word() -> str:
 @st.composite
 def pages(draw):
     """A page as a list of chunks: visible words wrapped in (balanced) markup, and hidden ones in
-    a script or a style. Returns (html, visible words in order, hidden words)."""
+    a script or a style. Returns (html, visible words in order, hidden words).
+
+    一个页面，写成一串块：可见的词，被（成对的）标记包着，隐藏的词，在一个 script 或 style 里。返回
+    （html、按顺序的可见词、隐藏词）。
+    """
     html: list[str] = []
     visible: list[str] = []
     hidden: list[str] = []
@@ -131,6 +145,7 @@ def pages(draw):
             html.append(w + " ")
         elif kind == "entity":
             visible.append(w)
+            # 这个词两次；第二个是同一个词
             html.append(f"{w}&amp;{w}&lt;")  # the word twice; the second is the same word
             visible.append(w)
         else:
@@ -150,6 +165,7 @@ def test_everything_visible_is_kept_in_order_and_nothing_hidden_appears(page):
 
 
 # ---- never raises, never stops half way without saying so -----------------------------------------
+# ---- 绝不抛出异常，绝不中途停下却不说 ----
 PIECES = st.sampled_from(
     [
         "<",

@@ -1,4 +1,7 @@
-"""Provider boundaries: credentials, speech routing and advertised hosted capabilities agree."""
+"""Provider boundaries: credentials, speech routing and advertised hosted capabilities agree.
+
+提供方的边界：凭据、语音路由和对外声明的托管能力，三者一致。
+"""
 
 from __future__ import annotations
 
@@ -101,7 +104,10 @@ async def test_native_openai_needs_a_key_even_when_the_url_was_written_explicitl
 
 
 async def test_actual_requests_keep_speech_and_model_endpoints_and_keys_separate(monkeypatch):
-    """Exercise the real OpenAI clients; the transport records HTTP without opening a socket."""
+    """Exercise the real OpenAI clients; the transport records HTTP without opening a socket.
+
+    演练真实的 OpenAI 客户端；传输层只记录 HTTP，而不打开套接字。
+    """
     seen: list[tuple[str, str, bytes]] = []
 
     def respond(request: httpx.Request) -> httpx.Response:

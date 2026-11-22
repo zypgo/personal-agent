@@ -7,6 +7,15 @@ make the program wait for the model exactly when the test wants to stop it.
 
 The replies have the shape of the real API's non-streaming ones (compare `aimock`'s responses
 builder, a maintained mock of the same API): an envelope with `output` items and `usage`.
+
+一个本地的 OpenAI Responses API 替身，给运行真实程序的测试用。
+
+它跑在测试进程的一个线程里，按请求里的内容来回答 `POST /v1/responses`，而不是按调用的先后顺序：一个
+被杀掉又重启的程序会再问同一个问题，必须得到一个合理的回答。测试可以把请求压住（`gate.clear()`），让
+程序恰好在测试想停住它的时候，等着模型。
+
+回复的形状和真实 API 的非流式回复一样（对照 `aimock` 的 responses 构造器，一个维护中的同一 API 的模
+拟）：一个带有 `output` 条目和 `usage` 的信封。
 """
 
 from __future__ import annotations
@@ -52,7 +61,10 @@ def call(name: str, arguments: dict[str, Any], call_id: str = "call_1") -> list[
 
 
 def answer(request: str) -> list[dict[str, Any]]:
-    """What the model says, decided by what it was shown (the JSON of the request's `input`)."""
+    """What the model says, decided by what it was shown (the JSON of the request's `input`).
+
+    模型说什么，由它被展示了什么来决定（请求的 `input` 的 JSON）。
+    """
     if '"function_call_output"' in request:
         return say("Done.")
     if "write a note" in request:
@@ -64,7 +76,7 @@ class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, format: str, *args: Any) -> None:
-        """Keep the test output clean."""
+        """Keep the test output clean.  让测试输出保持干净。"""
 
     def do_POST(self) -> None:
         fake: FakeOpenAI = self.server.fake  # type: ignore[attr-defined]
@@ -97,6 +109,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
+            # 发问的程序在等待时被杀掉了：没有人可以回答
             pass  # the program that asked was killed while it waited: nobody to answer
 
 
@@ -133,7 +146,10 @@ class FakeOpenAI:
             self._arrived.notify_all()
 
     def wait_for_requests(self, count: int, timeout: float = 30.0) -> None:
-        """Block until the program has asked `count` times (it may still be waiting for the answer)."""
+        """Block until the program has asked `count` times (it may still be waiting for the answer).
+
+        阻塞，直到程序问了 `count` 次（它可能仍在等回答）。
+        """
         with self._arrived:
             if not self._arrived.wait_for(lambda: len(self.requests) >= count, timeout):
                 raise TimeoutError(f"only {len(self.requests)} of {count} requests arrived")

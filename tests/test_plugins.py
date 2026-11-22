@@ -1,4 +1,7 @@
-"""Python plugins: what loads, what is refused, and that their tools obey the same rules as all others."""
+"""Python plugins: what loads, what is refused, and that their tools obey the same rules as all others.
+
+Python 插件：什么会加载，什么会被拒绝，以及它们的工具遵守和所有其他工具相同的规则。
+"""
 
 from __future__ import annotations
 
@@ -17,7 +20,10 @@ from tooling import drain, outputs
 
 
 class EntryPoint:
-    """What `importlib.metadata` hands out: a name, and `load()` returning the register function."""
+    """What `importlib.metadata` hands out: a name, and `load()` returning the register function.
+
+    `importlib.metadata` 发出的东西：一个名字，和返回注册函数的 `load()`。
+    """
 
     value = "fake_package:register"
 
@@ -64,7 +70,9 @@ def test_an_enabled_plugin_adds_its_tools_under_its_own_prefix(paths):
     read, write = (registry.get(n) for n in info.tools)
     assert (read.category.value, read.taints, read.source) == ("read", True, "plugin:demo")
     assert write.category.value == "write" and write.detail_of({"text": "x"}) == "x"
+    # 模型看到的是公开的名字
     assert read.tool.name == "plugin__demo__lookup"  # the model sees the public name
+    # 没有任何东西以裸名字注册
     assert registry.get("lookup") is None  # nothing is registered under the bare name
 
 
@@ -140,6 +148,7 @@ def test_two_plugins_cannot_clash_because_every_name_carries_the_plugin_prefix(p
         paths=paths,
         entry_points=[EntryPoint("one", register_demo), EntryPoint("two", register_demo)],
     )
+    # 不同的前缀：没有冲突
     assert [i.status for i in report] == ["loaded", "loaded"]  # different prefixes: no clash
     again = PluginApi("one", registry, paths)
     with pytest.raises(ValueError, match="already registered"):
@@ -199,7 +208,10 @@ def test_a_plugin_reads_its_own_settings_as_a_copy_and_gets_a_private_folder(pat
 
 
 def test_a_package_that_declares_the_entry_point_is_found_and_loaded(paths, tmp_path, monkeypatch):
-    """The real path: package metadata on sys.path, no stand-in for importlib.metadata."""
+    """The real path: package metadata on sys.path, no stand-in for importlib.metadata.
+
+    真实的路径：包的元数据在 sys.path 上，没有 importlib.metadata 的替身。
+    """
     site = tmp_path / "site"
     (site / "pa_demo_plugin-1.0.dist-info").mkdir(parents=True)
     (site / "pa_demo_plugin.py").write_text(
@@ -224,6 +236,7 @@ def test_a_package_that_declares_the_entry_point_is_found_and_loaded(paths, tmp_
 
 
 # ---- inside runs -----------------------------------------------------------------------------------------
+# ---- 在运行里面 ----
 async def test_plugin_tools_go_through_the_guard_like_every_other_tool(make_app):
     model = ScriptedModel(
         [
@@ -239,6 +252,7 @@ async def test_plugin_tools_go_through_the_guard_like_every_other_tool(make_app)
 
     [result] = await drain(app)
     # The read ran and its text is outside content, so the write that followed asked first.
+    # 读取运行了，而它的文字是外部内容，所以随后的写入先询问了。
     assert result.outcome.status == "awaiting_approval"
     assert "found rain" in outputs(app)["c1"]
     rows = {r.call_id: r for r in app.audit.recent()}

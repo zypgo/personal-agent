@@ -5,6 +5,14 @@
   dot, a symlink or a rename,
 - the owner's preferences are never written by the agent,
 - the limits hold, and every change leaves a version behind.
+
+记忆工具，是一个由*模型*来驱动的文件系统。不管它要求什么：
+
+- 回答是文字（拒绝也是一种回答；异常则是 bug），
+- 记忆目录之外的任何东西，都不会被读、写或删，不管是通过 `..`、一个编码过的点、一个符号链接，还是一
+  次重命名，
+- 主人的偏好，绝不会被 agent 写入，
+- 各种上限都成立，而且每一次改动都会留下一个版本。
 """
 
 from __future__ import annotations
@@ -33,7 +41,11 @@ SMALL = MemoryConfig(
 @contextmanager
 def fresh_store(config: MemoryConfig | None = None) -> Iterator[tuple[MemoryStore, Path]]:
     """A store on a temporary home, with a directory next to it that must never change, and
-    symlinks inside the memory directory that try to lead out of it."""
+    symlinks inside the memory directory that try to lead out of it.
+
+    一个建在临时家目录上的存储，旁边有一个绝不能改变的目录，记忆目录里面还有一些试图通向外面的符号链
+    接。
+    """
     with tempfile.TemporaryDirectory() as raw:
         root = Path(raw).resolve()
         paths = Paths.resolve(root / "home")
@@ -56,7 +68,10 @@ def fresh_store(config: MemoryConfig | None = None) -> Iterator[tuple[MemoryStor
 
 
 def snapshot(directory: Path) -> dict[str, str]:
-    """Every file and link under `directory`, with a digest of what it holds."""
+    """Every file and link under `directory`, with a digest of what it holds.
+
+    `directory` 下的每个文件和链接，以及它们内容的摘要。
+    """
     seen: dict[str, str] = {}
     for dirpath, dirnames, filenames in os.walk(directory):
         for name in [*dirnames, *filenames]:
@@ -143,6 +158,7 @@ def test_a_symlink_that_leads_out_is_refused_for_every_command(path):
 
 
 # ---- a model at the keyboard -------------------------------------------------------------------
+# ---- 一个坐在键盘前的模型 ----
 JUNK = st.one_of(
     st.none(),
     st.integers(-5, 10**12),
@@ -186,6 +202,7 @@ def test_whatever_the_model_asks_the_answer_is_text_and_nothing_outside_changes(
             result = store.execute(command, actor=actor)
             assert isinstance(result, str) and result, command
         assert snapshot(root / "outside") == outside
+        # 主人的文件是他们的
         assert snapshot(store.paths.preferences_dir) == preferences  # the owner's files are theirs
 
 
@@ -199,7 +216,7 @@ def test_the_limits_hold_and_every_change_leaves_a_version(script):
         files = [f for f in store._files(state)]
         assert (
             len(files) <= SMALL.max_files + 3
-        )  # the three links made by the fixture are not files
+        )  # the three links made by the fixture are not files / fixture 建的那三个链接，不是文件
         assert all(f.stat().st_size <= SMALL.max_file_bytes for f in files)
         assert sum(f.stat().st_size for f in files) <= SMALL.max_total_bytes
 
@@ -224,6 +241,7 @@ def test_a_created_file_reads_back_as_written_and_leaves_a_version(writes):
             result = store.execute({"command": "create", "path": path, "file_text": text})
             if result.startswith("File created"):
                 written[path] = lf(text)
+                # `\n` 是唯一的行结束符
                 assert store.read_text(path) == lf(text)  # with `\n` the only line ending
         versions = store.db.query("SELECT path, action, new_content FROM memory_versions")
         assert {(r["path"], r["new_content"]) for r in versions if r["action"] == "create"} == set(
@@ -254,12 +272,14 @@ def test_insert_counts_lines_the_way_view_numbers_them(base, at, inserted):
             return
         assert result.startswith("The file"), result
         after = store.read_text(path).split("\n")
+        # `view` 会把它显示为行号 `at + 1`
         assert after[at] == inserted  # `view` would show it as line number `at + 1`
 
 
 @settings(max_examples=150, deadline=None)
 @given(st.text(max_size=60), st.text(max_size=20), st.text(max_size=20))
 def test_a_replacement_changes_exactly_what_was_named(base, old, new):
+    # 存下来的，和被搜索的
     base, old, new = lf(base), lf(old), lf(new)  # what is stored, and what is searched for
     with fresh_store() as (store, _):
         path = "/memories/state/n.md"

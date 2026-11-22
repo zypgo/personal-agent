@@ -3,6 +3,11 @@
 The code is for the day every device is lost or suspect. If the old sessions survived it, the
 person holding a stolen device would stay signed in after the owner had "recovered"; and so would
 anything that device prepared while it was still trusted.
+
+用掉一个恢复码，会终结在它之前存在的一切（docs/COLLABORATION.md）。
+
+这个码，是给每一台设备都丢了或者可疑的那一天用的。如果旧的会话在用掉它之后还活着，拿着被盗设备的那个
+人，在主人已经“恢复”之后依然保持登录；而这台设备在还受信任时准备的任何东西，也会如此。
 """
 
 from __future__ import annotations
@@ -38,6 +43,8 @@ def test_recovery_ends_every_earlier_session_and_every_code_a_session_prepared(b
 
     # The second device is the one that gets lost. While it is still trusted, whoever holds it
     # prepares other ways back in: a spare device code, a chat binding, a project invitation.
+    # 第二台设备，是被弄丢的那一台。在它还受信任的时候，持有它的人，准备了别的回来的路：一个备用的设
+    # 备码，一个聊天绑定，一份项目邀请。
     tablet = post(phone, "/api/v3/devices/pair", {"label": "tablet"}).json()["code"]
     assert post(stolen, "/api/pair", {"code": tablet}).status_code == 200
     mine = post(stolen, "/api/v3/spaces", {"name": "Mine"}).json()["space"]["id"]
@@ -52,10 +59,12 @@ def test_recovery_ends_every_earlier_session_and_every_code_a_session_prepared(b
     assert recovered.status_code == 200, recovered.text
 
     # Only the new device is signed in, and it is the same person.
+    # 只有新设备是登录着的，而且它是同一个人。
     assert laptop.client.get("/api/v3/me").json()["principal"]["id"] == sam
     for earlier in (phone, stolen):
         assert earlier.client.get("/api/v3/me").status_code == 401
     # Nothing prepared before the recovery can be spent after it.
+    # 在恢复之前准备的任何东西，在恢复之后都不能被用掉。
     assert post(thief, "/api/pair", {"code": spare["device"]}).status_code == 403
     assert post(thief, "/api/pair", {"code": spare["legacy_device"]}).status_code == 403
     with pytest.raises(InvalidInvite):
@@ -63,6 +72,7 @@ def test_recovery_ends_every_earlier_session_and_every_code_a_session_prepared(b
     with pytest.raises(InvalidInvite):
         root.identities.redeem_member(spare["member"], label="Friend")
     # And the spent recovery code does not open a second door.
+    # 而且被用掉的恢复码，不会打开第二扇门。
     assert post(thief, "/api/v3/recover", {"code": recovery}).status_code == 400
     assert thief.client.get("/api/v3/me").status_code == 401
 
@@ -80,6 +90,7 @@ def test_recovery_leaves_other_people_and_their_codes_alone(browsers):
     legacy = root.web_auth.invite("spare", principal_id=other_principal).code
 
     # A recovers on a new device. B's session and B's prepared code are none of A's business.
+    # A 在一台新设备上恢复。B 的会话和 B 准备好的码，不关 A 的事。
     own = post(a, "/api/v3/recovery-code", {}).json()["code"]
     assert post(new_device, "/api/v3/recover", {"code": own}).status_code == 200
     assert a.client.get("/api/v3/me").status_code == 401

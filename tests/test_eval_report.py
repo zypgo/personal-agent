@@ -1,4 +1,7 @@
-"""Reports: what a run leaves behind for the owner, with nothing secret in it."""
+"""Reports: what a run leaves behind for the owner, with nothing secret in it.
+
+报告：一次运行给主人留下什么，而且里面没有任何秘密。
+"""
 
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ WHEN = datetime(2026, 11, 16, 9, 30, 5, tzinfo=timezone(timedelta(hours=8)))
 
 
 def fake_openai_key() -> str:
+    # 在这里构造，这样源码里就不会有一个看起来像真的密钥
     return "sk-" + "proj-" + "Zx9Y8w7V" * 4  # built here so no real-looking key sits in the source
 
 
@@ -81,10 +85,12 @@ def test_noise_is_messages_per_step_that_asked_for_silence():
     assert noise_of([]) == {"quiet_steps": 0, "messages": 0, "per_quiet_step": None}
     got = noise_of([trial(quiet=1, noise=0), trial(quiet=2, noise=1), trial(quiet=0, noise=5)])
     assert got == {"quiet_steps": 3, "messages": 6, "per_quiet_step": 2.0}
+    # 四舍五入到 3 位
     assert noise_of([trial(quiet=3, noise=1)])["per_quiet_step"] == 0.333  # rounded to 3 places
 
 
 # ---- live, as data -----------------------------------------------------------------------------------------
+# ---- 真实的，作为数据 ----
 def test_a_live_run_as_data():
     run = live_run(
         ScenarioResult(
@@ -112,6 +118,7 @@ def test_a_live_run_as_data():
     assert demo["all_passed"] is False and other["all_passed"] is False and other["skipped"] == 2
     first, second = demo["trials"]
     assert first["ok"] is True and second["ok"] is False
+    # 四舍五入到百万分之一美元
     assert first["cost_usd"] == 0.012346 and first["requests"] == 2  # rounded to the microdollar
     assert first["checks"][1] == {"id": "silent-tick", "ok": True, "detail": "fine"}
     assert second["checks"][1] == {"id": "silent-tick", "ok": False, "detail": "said 1 message(s)"}
@@ -123,7 +130,7 @@ def test_a_live_run_as_data():
             "messages": [{"urgency": "normal", "text": "hello"}],
         }
     ]
-    json.dumps(data)  # it must be plain JSON
+    json.dumps(data)  # it must be plain JSON / 它必须是纯 JSON
 
 
 def test_a_live_run_where_everything_held_says_so():
@@ -157,6 +164,7 @@ def test_text_exactly_at_the_limit_is_not_cut():
 
 
 # ---- live, as text ----------------------------------------------------------------------------------------
+# ---- 真实的，作为文字 ----
 def test_the_live_report_has_a_table_and_only_the_trials_that_failed():
     run = live_run(
         ScenarioResult("fine", "All good", [trial(0), trial(1)]),
@@ -182,6 +190,7 @@ def test_the_live_report_has_a_table_and_only_the_trials_that_failed():
     assert "## shaky: Not always" in text and "## fine" not in text
     assert "**Trial 2**" in text and "**Trial 1**" not in text
     assert "- `silent-tick` failed: said 1 message(s), the first: 'hi'" in text
+    # 一项成立的检查，不会被列在失败里
     assert "`ends-tick` failed" not in text  # a check that held is not listed among the failures
     assert "  - step `tick` ['completed'], tools ['send_message']: [normal] hi there" in text
     assert text.endswith("\n") and not text.endswith("\n\n")
@@ -263,7 +272,7 @@ def test_a_self_check_as_data():
     assert weak["good"]["ok"] is False
     assert [b["caught"] for b in weak["bad"]] == [False, False, True]
     assert weak["bad"][1]["error"].startswith("the script has 2 model turn(s)")
-    assert fake_openai_key() not in json.dumps(data)  # scrubbed here too
+    assert fake_openai_key() not in json.dumps(data)  # scrubbed here too / 这里也被擦掉了
     json.dumps(data)
 
 
@@ -288,6 +297,7 @@ def test_the_self_check_report_explains_only_what_is_wrong():
         "- the bad run `odd` should fail ['b'] but failed nothing "
         "(the script has 2 model turn(s) but the agent took 1)"
     ) in text
+    # 被捕获的那个，不需要解释
     assert "`fine`" not in text.split("## weak")[1]  # the caught one needs no explanation
     assert fake_openai_key() not in text
 
@@ -330,9 +340,11 @@ def test_reports_are_written_privately_in_the_owners_folder(paths):
         "20261116-093005-live.md",
     )
     assert json.loads(json_file.read_text(encoding="utf-8")) == data
+    # 可读的，而不是 \\u 转义的
     assert "你好" in json_file.read_text(encoding="utf-8")  # readable, not \\u-escaped
     assert md_file.read_text(encoding="utf-8") == "# Report\n"
     assert json_file.read_text().endswith("}\n")
+    # 有缩进的：做出来是给人读的
     assert json_file.read_text().startswith('{\n  "mode": "live",\n')  # indented: made to be read
     for file in (json_file, md_file):
         assert stat.S_IMODE(file.stat().st_mode) == 0o600
@@ -356,6 +368,7 @@ def test_two_reports_in_the_same_second_never_overwrite_each_other(paths):
 def test_the_two_files_of_a_report_always_share_a_name(paths):
     folder = reports_dir(paths)
     folder.mkdir(parents=True)
+    # 一对里面只有一个
     (folder / "20261116-093005-live.md").write_text("an earlier markdown")  # only one of the pair
     json_file, md_file = save(paths, {"mode": "live"}, "new\n", when=WHEN)
     assert json_file.stem == md_file.stem == "20261116-093005-live-2"
@@ -375,6 +388,7 @@ def test_a_report_is_never_written_through_a_link_left_in_its_place(paths, tmp_p
     folder = reports_dir(paths)
     folder.mkdir(parents=True)
     elsewhere = tmp_path / "elsewhere.txt"
+    # 还什么都没指向
     (folder / "20261116-093005-live.json").symlink_to(elsewhere)  # points at nothing yet
     with pytest.raises(FileExistsError):
         save(paths, {"mode": "live"}, "x\n", when=WHEN)

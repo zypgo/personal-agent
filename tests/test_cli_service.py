@@ -3,6 +3,11 @@
 launchd is replaced by a recorder, the interpreter by a file that exists, so that what the owner is
 told and what is written can be checked without installing anything on the machine running the
 tests.
+
+`pa service`：一直在后台运行的 agent，站在主人那一侧的屏幕上看。
+
+launchd 被一个记录器替换，解释器被一个存在的文件替换，这样主人被告知的内容和写下去的内容都可以被检查，
+而不用在运行测试的机器上安装任何东西。
 """
 
 from __future__ import annotations
@@ -54,8 +59,12 @@ class Setup:
 
 @pytest.fixture
 def service(home, tmp_path, monkeypatch):
-    """An initialised home, a launchd that only takes notes, and an interpreter that exists."""
+    """An initialised home, a launchd that only takes notes, and an interpreter that exists.
+
+    一个初始化过的家目录，一个只做记录的 launchd，和一个存在的解释器。
+    """
     assert invoke("init").exit_code == 0
+    # 这里没有任何东西在“桌面”上
     monkeypatch.setenv("HOME", str(tmp_path / "somebody"))  # nothing here is on the "Desktop"
     monkeypatch.setattr(launchd, "_package_dir", lambda: "/opt/code/personal_agent")
     program = tmp_path / "venv" / "bin" / "python"
@@ -85,6 +94,7 @@ def service(home, tmp_path, monkeypatch):
     def pause(seconds: float) -> None:
         setup.pauses.append(seconds)
         if setup.agent_comes_up and not lock.held:
+            # 任务启动的那个守护进程，正在加载，然后拿到它的锁
             lock.acquire()  # the daemon the job started, loading, then taking its lock
 
     monkeypatch.setattr(service_commands, "pause", pause)
@@ -110,6 +120,7 @@ def test_install_writes_the_job_loads_it_and_says_what_happens_now(service):
 def test_install_waits_for_the_agent_to_report_in_and_says_so(service):
     out = flat(invoke("service", "install").output)
     assert "The agent is up" in out and "starts at every login" in out
+    # 它在第一次停顿之后的第一次查看时就起来了
     assert service.pauses == [0.5]  # it came up at the first look after the first pause
 
 
@@ -117,6 +128,7 @@ def test_an_agent_that_never_reports_in_is_not_called_up(service):
     service.agent_comes_up = False
     result = invoke("service", "install")
     out = flat(result.output)
+    # 任务已经安装；只是还没有起来
     assert result.exit_code == 0, result.output  # the job is installed; it just is not up yet
     assert "has not reported in after 30 seconds" in out and "pa service logs --launchd" in out
     assert "The agent is up" not in out
@@ -133,7 +145,7 @@ def test_nothing_is_waited_for_when_the_job_is_not_started(service):
 def test_the_daemon_is_given_as_long_as_the_config_says_to_finish_its_work(service):
     config = service.paths.config_file
     text = config.read_text()
-    assert "shutdown_grace_s = 30" in text  # the line `pa init` writes
+    assert "shutdown_grace_s = 30" in text  # the line `pa init` writes / `pa init` 写下的那一行
     config.write_text(text.replace("shutdown_grace_s = 30", "shutdown_grace_s = 100"))
     assert invoke("service", "install").exit_code == 0
     assert service.job["ExitTimeOut"] == 115
@@ -199,6 +211,7 @@ def test_with_a_key_there_is_nothing_to_warn_about(service, monkeypatch):
 
 
 def test_a_key_in_the_homes_env_file_counts_as_a_key(service, monkeypatch):
+    # 这样 load_env 设置的东西就被撤销了
     monkeypatch.setenv("OPENAI_API_KEY", "placeholder")  # so that what load_env sets is undone
     monkeypatch.delenv("OPENAI_API_KEY")
     service.paths.env_file.write_text("OPENAI_API_KEY=" + "sk-" + "present-" + "0123456789abcdef\n")
@@ -323,6 +336,7 @@ def test_anywhere_but_a_mac_the_owner_is_pointed_at_systemd(home, monkeypatch):
 
 
 # ---- uninstall and restart ------------------------------------------------------------------------------
+# ---- 卸载和重启 ----
 def test_uninstall_stops_the_job_and_leaves_the_data(service):
     invoke("service", "install")
     memory = service.paths.memory_dir
@@ -342,11 +356,12 @@ def test_uninstalling_what_is_not_installed_says_so(service):
 def test_uninstall_cleans_up_whichever_half_is_left(service):
     invoke("service", "install")
     [job_file] = service.agents.glob("*.plist")
-    job_file.unlink()  # still loaded, but its file is gone
+    job_file.unlink()  # still loaded, but its file is gone / 仍然是已加载的，但它的文件没了
     out = flat(invoke("service", "uninstall").output)
     assert "Removed the background service" in out and "was not installed" not in out
     assert not service.fake.loaded
     invoke("service", "install")
+    # 它的文件在，但什么都没有加载
     service.fake.loaded = False  # its file is there, but nothing is loaded
     out = flat(invoke("service", "uninstall").output)
     assert "Removed the background service" in out and "was not installed" not in out
@@ -378,6 +393,7 @@ def test_uninstalling_a_service_that_stopped_does_not_cry_wolf(service):
 
 def test_restart_asks_launchd_and_reports_the_new_process(service):
     invoke("service", "install")
+    # 旧的进程没了；新的那个还没拿到锁
     service.lock.release()  # the old process is gone; the new one has yet to take the lock
     service.pauses.clear()
     result = invoke("service", "restart")
@@ -385,6 +401,7 @@ def test_restart_asks_launchd_and_reports_the_new_process(service):
     assert result.exit_code == 0, result.output
     assert "Restarting" in out and "never sooner than 30 seconds" in out
     assert "The agent is running again (pid 700)" in out
+    # 它等的是 agent，而不只是 launchd
     assert service.pauses.count(0.5) == 1  # it waited for the agent, not only for launchd
     assert any(call[:2] == ("kickstart", "-k") for call in service.fake.calls)
 
@@ -422,7 +439,10 @@ def test_status_has_a_command_of_its_own_and_says_what_a_bare_pa_service_says(se
 
 
 def test_every_command_that_the_service_tells_the_owner_to_run_exists(service):
-    """The install summary once named `pa service status`, which was not a command at all."""
+    """The install summary once named `pa service status`, which was not a command at all.
+
+    安装摘要里，曾经点名了 `pa service status`，而它根本不是一条命令。
+    """
     root = Path(launchd.__file__).parent
     mentioned: set[str] = set()
     for name in ("commands/service.py", "doctor.py", "launchd.py"):
@@ -436,7 +456,7 @@ def test_every_command_that_the_service_tells_the_owner_to_run_exists(service):
 def test_status_of_a_service_that_was_never_installed(service):
     out = flat(invoke("service").output)
     assert "not installed" in out and "pa service install" in out
-    assert "not running" in out  # nor is the agent
+    assert "not running" in out  # nor is the agent / agent 也不是
 
 
 def test_status_of_a_running_service(service):
@@ -447,7 +467,10 @@ def test_status_of_a_running_service(service):
 
 
 def test_a_job_that_has_a_process_is_running_whatever_launchd_calls_the_state(service):
-    """Between being started and having started, launchd reports `xpcproxy`, with a pid."""
+    """Between being started and having started, launchd reports `xpcproxy`, with a pid.
+
+    在被启动和已经启动之间，launchd 报告的是 `xpcproxy`，带着一个 pid。
+    """
     invoke("service", "install")
     service.fake.printed = RUNNING.replace("state = running", "state = xpcproxy")
     out = flat(invoke("service").output)
@@ -502,6 +525,7 @@ def test_status_tells_a_service_started_agent_from_one_started_in_a_terminal(ser
 
 # ---- logs -------------------------------------------------------------------------------------------------
 def test_logs_before_anything_has_run_say_so(service):
+    # `pa init` 留下一个空的
     (service.paths.logs_dir / "pa.log").unlink(missing_ok=True)  # `pa init` leaves an empty one
     result = invoke("service", "logs")
     assert result.exit_code == 1 and "no log yet" in flat(result.output)
@@ -546,6 +570,7 @@ def test_following_starts_from_the_agents_own_log(service, monkeypatch):
 def test_following_the_jobs_own_output_starts_from_its_error_file(service, monkeypatch):
     invoke("service", "install")
     manager = service_commands.manager_for(service.paths)
+    # 在日志打开之前的崩溃，写到哪里
     manager.err_log.write_text("Traceback: boom\n")  # where a crash before the log opens goes
     manager.out_log.write_text("started\n")
     seen = []
@@ -565,8 +590,12 @@ def test_following_can_be_stopped_with_ctrl_c(service, monkeypatch):
 
 
 # ---- following a log -----------------------------------------------------------------------------------------
+# ---- 跟着一份日志 ----
 def follow_while(path, steps):
-    """Follow `path`, doing one of `steps` each time there is nothing new to read."""
+    """Follow `path`, doing one of `steps` each time there is nothing new to read.
+
+    跟着 `path`，每当没有新东西可读时，就做 `steps` 里的一步。
+    """
     seen: list[str] = []
     todo = list(steps)
     state = SimpleNamespace(done=False)
@@ -656,6 +685,7 @@ def test_text_that_is_not_utf8_does_not_stop_the_following(tmp_path):
 
 
 # ---- waiting for the agent ---------------------------------------------------------------------------
+# ---- 等待 agent ----
 def test_an_agent_that_reports_in_during_the_very_last_pause_is_still_noticed(service, monkeypatch):
     calls: list[float] = []
 

@@ -5,6 +5,13 @@ the session they belong to, and everything else starts a new one. Here that mean
 writing, an answer about an approval, or a timer the agent set for "here" resume; a schedule that
 fires, a webhook delivery and the nightly dream do not. What such a wake-up needs from before comes
 from memory and from what the owner was last told, not from the leftovers of an old conversation.
+
+一次独立的唤醒，会开始它自己的一场对话。
+
+规则（来自 Anthropic 的“Building always-on agents”）：延续之前工作的事件，会恢复它们所属的会话，其他
+一切都新开一个。在这里，这意味着：主人写来的话、对一次审批的回答、或者 agent 为“这里”设下的定时器，
+会恢复；一次触发的计划、一次 webhook 投递和夜间的做梦，则不会。这样的唤醒需要从前面得到的东西，来自
+记忆和主人最后一次被告知的内容，而不是来自旧对话的残留。
 """
 
 from __future__ import annotations
@@ -18,7 +25,10 @@ from tooling import Spy, drain, install
 
 
 def seen(model: ScriptedModel, call: int = -1) -> str:
-    """Everything the model was shown in one of its calls, as text."""
+    """Everything the model was shown in one of its calls, as text.
+
+    模型在它的一次调用里被展示的一切，作为文字。
+    """
     return "\n".join(text_of(item) for item in model.calls[call].input)
 
 
@@ -36,6 +46,7 @@ def system_event(name: str, text: str = "") -> NewEvent:
 
 
 # ---- a schedule fires again ---------------------------------------------------------------
+# ---- 一个计划再次触发 ----
 async def test_a_schedule_that_fires_again_starts_a_new_conversation(make_app):
     model = ScriptedModel([[assistant_message("monday done")], [assistant_message("tuesday done")]])
     app = make_app(model)
@@ -73,6 +84,7 @@ async def test_the_log_keeps_what_a_new_conversation_hides(make_app):
     log = rows(app, "timer:brief")
     texts = " ".join(text_of(r["item"]) for r in log if r["kind"] == "item")
     assert "MONDAY" in texts and "monday done" in texts and "TUESDAY" in texts
+    # 第二次运行只是把第一次藏起来了
     assert [r["kind"] for r in log].count("clear") == 1  # the second run only hid the first
 
 
@@ -91,10 +103,12 @@ async def test_two_schedules_do_not_share_a_conversation(make_app):
     app.inbox.add(timer("beta", "BETA JOB"))
     await drain(app)
     assert "ALPHA JOB" not in seen(model)
+    # 而且第一次没有被第二次碰过
     assert app.sessions.items("timer:alpha")  # and the first one was not touched by the second
 
 
 # ---- webhooks and the nightly dream ----------------------------------------------------------
+# ---- webhook 和夜间的做梦 ----
 async def test_a_webhook_delivery_starts_a_new_conversation_and_a_burst_is_one_run(make_app):
     model = ScriptedModel(
         [[assistant_message("handled earlier")], [assistant_message("handled the burst")]]
@@ -107,7 +121,7 @@ async def test_a_webhook_delivery_starts_a_new_conversation_and_a_burst_is_one_r
         app.inbox.add(webhook("github", {"n": f"BURST-{n}"}))
     results = await drain(app)
 
-    assert len(results) == 1  # the worker took the three together
+    assert len(results) == 1  # the worker took the three together / 工作者把这三个一起拿走了
     text = seen(model)
     assert all(f"BURST-{n}" in text for n in (1, 2, 3))
     assert "EARLIER-DELIVERY" not in text and "handled earlier" not in text
@@ -124,6 +138,7 @@ async def test_the_nightly_dream_starts_a_new_conversation(make_app):
 
 
 # ---- what does continue --------------------------------------------------------------------
+# ---- 什么会延续 ----
 async def test_the_owner_writing_continues_the_conversation(make_app):
     model = ScriptedModel([[assistant_message("hello")], [assistant_message("again")]])
     app = make_app(model)
@@ -149,7 +164,10 @@ async def test_a_timer_set_for_here_resumes_the_conversation_it_was_set_in(make_
 
 
 async def test_a_message_in_a_batch_with_a_timer_keeps_the_conversation(make_app):
-    """Same session key, so one batch: the owner's words decide that it is their conversation."""
+    """Same session key, so one batch: the owner's words decide that it is their conversation.
+
+    同一个会话键，所以是同一批：主人的话，决定了这是他们的对话。
+    """
     model = ScriptedModel([[assistant_message("one")], [assistant_message("two")]])
     app = make_app(model)
     app.inbox.add(owner_message("EARLIER", session="timer:odd"))
@@ -161,6 +179,7 @@ async def test_a_message_in_a_batch_with_a_timer_keeps_the_conversation(make_app
 
 
 # ---- crashes and waiting --------------------------------------------------------------------
+# ---- 崩溃和等待 ----
 async def test_a_retry_after_a_failed_attempt_resumes_instead_of_starting_over(make_app, clock):
     model = ScriptedModel(
         [
@@ -173,19 +192,22 @@ async def test_a_retry_after_a_failed_attempt_resumes_instead_of_starting_over(m
     app.inbox.add(timer("brief", "MONDAY"))
     await drain(app)
     app.inbox.add(timer("brief", "TUESDAY"))
-    await drain(app)  # fails: the event waits for a retry
+    await drain(app)  # fails: the event waits for a retry / 失败：事件等着重试
     clock.advance(400)
     await drain(app)
 
     text = seen(model)
-    assert text.count("TUESDAY") == 1  # not written twice
+    assert text.count("TUESDAY") == 1  # not written twice / 没有被写两遍
     assert RESUME_NOTE in text
     assert "MONDAY" not in text
     assert [r["kind"] for r in rows(app, "timer:brief")].count("clear") == 1
 
 
 async def test_a_conversation_waiting_for_approval_is_not_wiped_by_the_next_wake_up(make_app):
-    """The run that is waiting still has its question in the log, and the answer must find it."""
+    """The run that is waiting still has its question in the log, and the answer must find it.
+
+    那个正在等待的运行，在日志里依然有它的问题，而回答必须找得到它。
+    """
     model = ScriptedModel(
         [
             [function_call("shell", {"command": "git push"}, call_id="c1")],
@@ -204,11 +226,13 @@ async def test_a_conversation_waiting_for_approval_is_not_wiped_by_the_next_wake
     await drain(app)
 
     assert [r["kind"] for r in rows(app, "timer:brief")].count("clear") == 0
+    # 它在同一场对话里继续
     assert "FIRST FIRING" in seen(model, 1)  # it carried on in the same conversation
 
     [approval] = app.approvals.pending()
     app.approvals.decide(approval.id, True, by="owner")
     await drain(app)
+    # 回答找到了它的问题，一次
     assert spy.ran("shell") == ["git push"]  # the answer found its question, once
     assert app.runs.get(first.outcome.run_id).status == "silent"
 
@@ -223,6 +247,7 @@ async def test_an_outside_event_keeps_its_untrusted_profile_in_a_new_conversatio
 
 
 # ---- the rule itself ----------------------------------------------------------------------------
+# ---- 规则本身 ----
 def batch_of(key: str, *kinds: str) -> Batch:
     events = [
         Event(
@@ -247,7 +272,9 @@ def test_which_wake_ups_stand_on_their_own():
     assert new(batch_of("webhook:github", Kind.WEBHOOK))
     assert new(batch_of("system:dream", Kind.SYSTEM))
     assert not new(batch_of("main", Kind.MESSAGE))
+    # 一个为“这里”设下的定时器
     assert not new(batch_of("main", Kind.TIMER))  # a timer set for "here"
+    # 一个属于某场对话自己的键
     assert not new(batch_of("telegram:42", Kind.TIMER))  # a key that is some conversation's own
 
 

@@ -1,6 +1,10 @@
 """The page's own files: all there, small enough to read, obeying the page's own security rules, and
 safe from whatever the agent happens to be called. The JavaScript is exercised by Node's test runner
-(`tests/js`), which this file runs when Node is installed."""
+(`tests/js`), which this file runs when Node is installed.
+
+页面自己的文件：都在，小到可以读完，遵守页面自己的安全规则，而且不管 agent 碰巧叫什么名字，都是安全
+的。JavaScript 由 Node 的测试运行器（`tests/js`）来检验，这个文件在安装了 Node 时会运行它。
+"""
 
 from __future__ import annotations
 
@@ -30,7 +34,10 @@ def assets():
 
 
 def url_to_name(url: str) -> str | None:
-    """Which asset a root-relative URL asks for, the way the server routes them."""
+    """Which asset a root-relative URL asks for, the way the server routes them.
+
+    一个以根为起点的相对 URL 要的是哪个资源，按服务器路由它们的方式。
+    """
     path = url.split("#")[0].split("?")[0]
     if path == "/workspace":
         return "workbench.html"
@@ -76,6 +83,7 @@ def page_of(assets):
 
 
 # ---- the look is something the page promises, so it is checked like anything else -----------------
+# ---- 外观是页面所承诺的东西，所以它和别的一切一样被检查 ----
 def stylesheet(assets, name: str) -> str:
     return assets[0][name].body.decode()
 
@@ -102,7 +110,10 @@ def contrast(first: tuple[int, int, int], second: tuple[int, int, int]) -> float
 
 
 def palette(tokens: str) -> dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]]:
-    """Every colour token as (light, dark), read from the stylesheet the pages actually load."""
+    """Every colour token as (light, dark), read from the stylesheet the pages actually load.
+
+    每个颜色令牌，写成（浅色，深色），读自页面实际加载的样式表。
+    """
     colours: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] = {}
     for name, light, dark in re.findall(
         r"--([\w-]+): light-dark\((#[0-9a-fA-F]{3,6}), (#[0-9a-fA-F]{3,6})\);", tokens
@@ -111,6 +122,7 @@ def palette(tokens: str) -> dict[str, tuple[tuple[int, int, int], tuple[int, int
     return colours
 
 
+# 文字颜色，以及它被设在什么上面：普通文字需要 4.5 比 1
 READABLE_TEXT = [  # text colour, what it is set on: ordinary text needs 4.5 to 1
     ("ink", "canvas"),
     ("ink", "surface"),
@@ -140,9 +152,11 @@ def test_the_palette_is_readable_in_both_themes(assets, theme):
     for text, ground in READABLE_TEXT:
         ratio = contrast(colours[text][theme], colours[ground][theme])
         assert ratio >= 4.5, f"{text} on {ground} is {ratio:.2f} to 1"
+    # 占位符、时间戳
     for ground in ("canvas", "surface", "surface-2", "accent-soft"):  # placeholders, timestamps
         ratio = contrast(colours["ink-3"][theme], colours[ground][theme])
         assert ratio >= 4.0, f"ink-3 on {ground} is {ratio:.2f} to 1"
+    # 叶子永远不是文字，但它必须被看到
     for ground in ("canvas", "surface"):  # the leaf is never text, but it has to be seen
         ratio = contrast(colours["leaf"][theme], colours[ground][theme])
         assert ratio >= 3.0, f"the leaf on {ground} is {ratio:.2f} to 1"
@@ -151,6 +165,7 @@ def test_the_palette_is_readable_in_both_themes(assets, theme):
 def test_the_icon_tile_keeps_its_mark_readable(assets):
     tokens = stylesheet(assets, "tokens.css")
     tile = dict(re.findall(r"^  --(tile-[\w-]+): (#[0-9a-fA-F]{6});", tokens, re.M))
+    # 在两个主题里都是深色，所以一项检查就够了
     for ground in ("tile-from", "tile-via", "tile-to"):  # dark in both themes, so one check does
         for mark in ("tile-ink", "tile-leaf"):
             ratio = contrast(rgb(tile[mark]), rgb(tile[ground]))
@@ -174,7 +189,10 @@ def test_a_browser_without_light_dark_gets_exactly_the_light_theme(assets):
 
 
 def styles_of(assets) -> dict[str, str]:
-    """Every stylesheet the pages load, without its comments."""
+    """Every stylesheet the pages load, without its comments.
+
+    页面加载的每一份样式表，去掉它的注释。
+    """
     return {
         name: re.sub(r"/\*.*?\*/", "", asset.body.decode(), flags=re.S)
         for name, asset in assets[0].items()
@@ -205,6 +223,7 @@ def test_colour_is_only_ever_chosen_in_the_tokens(assets):
 def test_every_variable_a_stylesheet_reads_is_defined(assets):
     styles = styles_of(assets)
     defined = {name for text in styles.values() for name in re.findall(r"(--[\w-]+)\s*:", text)}
+    # 有几个在页面运行时被设置（一个面板的拖动）
     for name, asset in assets[0].items():  # a few are set while the page runs (a sheet's drag)
         if name.endswith(".js"):
             defined |= set(re.findall(r'setProperty\??\.?\(\s*"(--[\w-]+)"', asset.body.decode()))
@@ -266,6 +285,8 @@ def test_the_narrow_drawer_keeps_horizontal_drags_for_itself(assets):
     selectors = {selector.strip() for selector in rule.group(1).split(",")}
     # Opening needs the page's own surfaces to stay with the drawer; closing needs the drawer and the
     # veil over the page too (a swipe closed was once claimed by the browser because they were missing).
+    # 打开时，需要页面自己的那些表面，跟抽屉待在一起；关闭时，还需要抽屉和页面上的那层幕布（一次滑动
+    # 关闭，曾经被浏览器占去，因为它们不在）。
     assert {
         ".product-main",
         ".log",
@@ -276,6 +297,7 @@ def test_the_narrow_drawer_keeps_horizontal_drags_for_itself(assets):
 
 
 # ---- everything it needs is there ---------------------------------------------------------------
+# ---- 它需要的一切都在那里 ----
 def test_the_page_is_made_of_exactly_the_expected_files(assets):
     assert sorted(assets[0]) == [
         "activity.js",
@@ -378,7 +400,10 @@ def test_the_home_screen_icon_for_ios_is_a_180_pixel_picture(assets):
 
 
 def test_the_png_icons_are_what_the_script_draws_from_the_svg():
-    """So that a changed icon.svg can't leave stale pictures behind (or a rerun undo it)."""
+    """So that a changed icon.svg can't leave stale pictures behind (or a rerun undo it).
+
+    这样，一个改过的 icon.svg 就不会留下过期的图片（重新运行也不会把它撤销）。
+    """
     spec = importlib.util.spec_from_file_location("make_icons", ROOT / "scripts/make_icons.py")
     assert spec and spec.loader
     drawing = importlib.util.module_from_spec(spec)
@@ -398,6 +423,7 @@ def test_the_png_icons_are_what_the_script_draws_from_the_svg():
         committed = pixels((STATIC_DIR / name).read_bytes())
         assert len(committed) == len(drawn), name
         # Float rounding can differ by a level between machines; a different picture differs a lot.
+        # 浮点数的舍入，在不同的机器之间可能差一个等级；一幅不同的图，差别会大得多。
         worst = max(abs(a - b) for a, b in zip(committed, drawn, strict=True))
         assert worst <= 1, (
             f"{name} is out of step with icon.svg: uv run python scripts/make_icons.py"
@@ -421,6 +447,7 @@ def test_served_types_match_the_files(assets):
 
 
 # ---- the page obeys its own security policy ------------------------------------------------------------
+# ---- 页面遵守它自己的安全策略 ----
 def test_the_page_has_no_inline_script_style_or_event_handler_for_the_policy_to_forbid(assets):
     page = page_of(assets)
     scripts = page.named("script")
@@ -452,6 +479,7 @@ def test_the_policy_allows_nothing_remote_and_no_inline_code():
 
 
 def test_the_files_name_no_address_but_this_server(assets):
+    # 一个从不被抓取的 XML 名字
     namespace = "http://www.w3.org/2000/svg"  # an XML name that is never fetched
     for name, asset in assets[0].items():
         if name.endswith((".js", ".css", ".html", ".webmanifest")):
@@ -504,6 +532,9 @@ def test_the_scripts_never_turn_text_into_markup_or_code(assets, name):
         # Upstream mdurl explicitly lists JavaScript among hostless protocols. Match only that
         # exact two-entry data table; keep all executable sinks and other scheme literals banned.
         # DOM-level malicious/encoded link tests still require the app's safeUrl whitelist.
+        # 上游的 mdurl 明确把 JavaScript 列在无主机的协议里。只匹配那一张恰好两个条目的数据表；所有
+        # 可执行的接收点和其他协议字面量，依然禁止。DOM 层面的恶意/编码链接测试，仍然需要应用的
+        # safeUrl 白名单。
         code, tables = re.subn(r'\bjavascript: !0,\s*"javascript:": !0', "", code)
         assert tables == 1
     for bad in FORBIDDEN_CODE:
@@ -513,6 +544,7 @@ def test_the_scripts_never_turn_text_into_markup_or_code(assets, name):
 def test_bundled_adapters_are_complete_browser_modules(assets):
     for name in ("query.js", "markdown-parser.js"):
         code = assets[0][name].body.decode()
+        # 光靠 Node 测试，会把这个浏览器崩溃藏起来
         assert "process.env" not in code  # Node tests alone would hide this browser crash
         assert not re.search(r"\b(?:from|import)\s*\(?\s*['\"](?:@|node:|https?:)", code)
         assert len(code) < 200_000
@@ -520,6 +552,7 @@ def test_bundled_adapters_are_complete_browser_modules(assets):
 
 def test_the_page_keeps_nothing_secret_where_a_script_could_read_it(assets):
     # The session lives in an HttpOnly cookie. The only thing the page stores is the colour theme.
+    # 会话存在一个 HttpOnly 的 cookie 里。页面存储的唯一东西，是颜色主题。
     code = "".join(
         COMMENTS.sub(" ", a.body.decode()) for n, a in assets[0].items() if n.endswith(".js")
     )
@@ -534,6 +567,7 @@ def test_the_page_keeps_nothing_secret_where_a_script_could_read_it(assets):
 
 
 # ---- the agent's name cannot break out of the page or its manifest ----------------------------------------
+# ---- agent 的名字，不能冲破页面或它的清单 ----
 def test_a_hostile_agent_name_is_text_in_the_page_and_never_markup():
     found, _ = load_assets(agent=HOSTILE)
     page = Page(found["index.html"].body.decode())
@@ -543,6 +577,7 @@ def test_a_hostile_agent_name_is_text_in_the_page_and_never_markup():
     ]
     assert titles == [
         "栖序"
+        # 主屏幕上的标签属于产品，不管 agent 叫什么
     ]  # the home-screen label is the product's, whatever the agent is called
     assert [s.get("src") for s in page.named("script")] == [
         next(s["src"] for s in page.named("script"))
@@ -555,7 +590,7 @@ def test_the_agent_name_stays_out_of_the_manifest():
     found, _ = load_assets(agent=HOSTILE)
     manifest = json.loads(found["manifest.webmanifest"].body)
     assert manifest["name"] == manifest["short_name"] == "栖序"
-    assert len(manifest["icons"]) == 3  # nothing else in the file moved
+    assert len(manifest["icons"]) == 3  # nothing else in the file moved / 文件里别的东西都没动
 
 
 def test_the_name_is_never_read_as_a_placeholder_itself():
@@ -566,6 +601,7 @@ def test_the_name_is_never_read_as_a_placeholder_itself():
 
 def test_the_tab_is_titled_with_the_product_and_the_agent_name_comes_first():
     assert page_title("Sam") == "Sam · 栖序"
+    # 一个以产品命名的 agent，不会被说两遍
     assert page_title("栖序") == "栖序"  # an agent named after the product is not said twice
     assert page_title("") == "栖序"
 
@@ -576,6 +612,7 @@ def test_no_placeholder_is_left_unfilled(assets):
 
 
 # ---- the version: changes when anything the page shows changes ------------------------------------------------
+# ---- 版本：页面显示的任何东西变了，它就会变 ----
 def test_the_version_is_stable_for_the_same_files_and_name():
     assert load_assets(agent="Sam")[1] == load_assets(agent="Sam")[1]
     assert re.fullmatch(r"[0-9a-f]{12}", load_assets(agent="Sam")[1])
@@ -586,6 +623,7 @@ def test_a_different_name_is_a_different_version_so_phones_fetch_the_page_again(
     two, version_two = load_assets(agent="Grace")
     assert version_one != version_two
     assert one["index.html"].etag != two["index.html"].etag
+    # 工作者的缓存名跟着它一起变
     assert one["sw.js"].etag != two["sw.js"].etag  # the worker's cache name moves with it
 
 
@@ -623,6 +661,7 @@ def test_hidden_files_and_unknown_kinds_in_the_folder_are_not_served(tmp_path):
 
 
 # ---- the scripts run under Node's test runner -------------------------------------------------------------------
+# ---- 这些脚本在 Node 的测试运行器下运行 ----
 def node_major() -> int | None:
     node = shutil.which("node")
     if not node:
@@ -672,4 +711,5 @@ def test_the_scripts_own_tests_pass():
     )
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     passed = re.search(r"# pass (\d+)", result.stdout)
+    # 一个什么也没匹配上的 glob，也会“通过”
     assert passed and int(passed.group(1)) >= 70  # a glob that matched nothing would also "pass"

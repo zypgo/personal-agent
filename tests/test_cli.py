@@ -8,6 +8,7 @@ from personal_agent.commands import conversation
 
 
 # ---- setup commands ---------------------------------------------------------------------
+# ---- 设置命令 ----
 def test_version_flag():
     result = invoke("--version")
     assert result.exit_code == 0 and "Qixu" in result.output and "personal-agent" in result.output
@@ -32,7 +33,7 @@ def test_init_creates_a_private_home_and_is_safe_to_repeat(home):
     assert second.exit_code == 0
     assert (
         home / "memory/preferences/instructions.md"
-    ).read_text() == "Reply in Chinese."  # never overwritten
+    ).read_text() == "Reply in Chinese."  # never overwritten / 绝不覆盖
 
 
 def test_init_makes_the_files_of_an_earlier_run_private_and_says_so(home):
@@ -44,6 +45,7 @@ def test_init_makes_the_files_of_an_earlier_run_private_and_says_so(home):
     for name in (".env", "state.db"):
         assert (home / name).stat().st_mode & 0o077 == 0, name
         assert f"made {name} private" in again.output
+    # 下一次就没什么可说的了
     assert "made" not in invoke("init").output  # and nothing to say the next time
 
 
@@ -54,7 +56,7 @@ def test_doctor_warns_about_a_database_other_users_can_read(home, monkeypatch):
     result = invoke("doctor")
     line = next(line for line in result.output.splitlines() if "database" in line)
     assert line.startswith("warn") and "state.db" in line and "can be read by other users" in line
-    assert result.exit_code == 0  # a warning, not a failure
+    assert result.exit_code == 0  # a warning, not a failure / 一个警告，而不是失败
 
 
 def test_doctor_fails_without_a_key_and_says_where_to_put_it(home):
@@ -144,11 +146,11 @@ def test_chat_loop_runs_commands_and_turns(wired, capsys):
     conversation.chat_loop(app, "main", read_line=lambda _prompt: next(lines))
 
     output = capsys.readouterr().out
-    assert "Hello there!" in output  # the agent's reply was printed
+    assert "Hello there!" in output  # the agent's reply was printed / agent 的回复被打印出来了
     assert "start a fresh conversation" in output  # /help
     assert "spend" in output  # /status
     assert "Unknown command /bogus" in output
-    assert next(lines) == "never reached"  # /exit really stopped the loop
+    assert next(lines) == "never reached"  # /exit really stopped the loop / /exit 真的停掉了循环
     assert app.outbox.counts()["sent"] == 1
     assert [r.status for r in app.runs.recent()] == ["completed"]
 
@@ -159,6 +161,7 @@ def test_chat_ends_on_end_of_input(wired):
     def eof(_prompt):
         raise EOFError
 
+    # 返回，而不是挂住或抛出异常
     conversation.chat_loop(app, "main", read_line=eof)  # returns instead of hanging or raising
 
 

@@ -1,4 +1,7 @@
-"""Real Git worktrees preserve source changes and produce bounded, reviewable receipts."""
+"""Real Git worktrees preserve source changes and produce bounded, reviewable receipts.
+
+真实的 Git 工作树保留源码改动，并产出有边界、可审阅的回执。
+"""
 
 from __future__ import annotations
 
@@ -131,6 +134,7 @@ def test_collect_preserves_binary_patch_and_new_files_without_applying_them(
         assert stream is not None and stream.read() == b"New output.\n"
     assert (source / "tracked.txt").read_text() == "Original baseline.\n"
     assert not (source / "new.txt").exists()
+    # 结果会一直保留，直到另外一次明确的审阅/清理
     assert cwd.is_dir()  # results are retained until a separate explicit review/cleanup
 
 
@@ -166,6 +170,7 @@ def test_source_reserved_input_path_and_profile_inside_source_are_rejected(
     nested_profile = source / "ignored-profile"
     nested_profile.mkdir(mode=0o700)
     # Marking a host profile ignored cannot turn it into a safe external state directory.
+    # 把一个主机配置档标成忽略，并不能把它变成一个安全的外部状态目录。
     with (source / ".git" / "info" / "exclude").open("a") as stream:
         stream.write("\nignored-profile\n")
     with pytest.raises(WorktreeError, match="outside"):
@@ -175,7 +180,10 @@ def test_source_reserved_input_path_and_profile_inside_source_are_rejected(
 def test_a_process_group_that_is_already_gone_does_not_hide_the_real_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """macOS answers a kill aimed at a group holding only zombies with EPERM instead of ESRCH."""
+    """macOS answers a kill aimed at a group holding only zombies with EPERM instead of ESRCH.
+
+    macOS 对一个瞄准只剩僵尸进程的进程组的 kill，回答的是 EPERM，而不是 ESRCH。
+    """
     real_popen, real_killpg = subprocess.Popen, os.killpg
 
     def flood(command: Any, **options: Any) -> subprocess.Popen[bytes]:
@@ -266,10 +274,12 @@ def test_direct_mode_keeps_its_inputs_in_the_profile_and_leaves_the_directory_as
     assert inputs == profile / "inputs" / "attempt-1"
     assert (profile / "inputs").stat().st_mode & 0o077 == 0
     # The bridge makes this folder for every task, whether it has files or not.
+    # bridge 为每个任务都建这个文件夹，不管它有没有文件。
     inputs.mkdir(parents=True)
     (inputs / "dependency.txt").write_text("data")
     assert list(source.iterdir()) == []
     # So the next task is not held up by what the last one left.
+    # 这样，下一个任务就不会被上一个留下的东西拖住。
     assert validate_source(source, allow_directory=True)["mode"] == "directory"
     second = prepare(source, profile, "attempt-2", allow_directory=True)
     assert Path(second["input_dir"]) == profile / "inputs" / "attempt-2"

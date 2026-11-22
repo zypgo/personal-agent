@@ -47,6 +47,7 @@ def queue(app, text="hello", **kw):
 
 
 # ---- the basics ------------------------------------------------------------------------------
+# ---- 基本情况 ----
 async def test_a_message_goes_to_the_chat_it_answers_as_html(rig):
     app, channel, fake, _ = rig
     await channel.send(queue(app, "Hello **there**"))
@@ -91,11 +92,13 @@ async def test_nothing_is_ever_sent_to_an_account_that_is_not_approved(rig):
     app.pairing.revoke("telegram", "7")
     revoke_owner(app, "telegram", "7")
     with pytest.raises(ChannelError):
+        # 自从消息排队以来被撤销了
         await channel.send(queue(app))  # revoked since the message was queued
     assert fake.sent() == []
 
 
 # ---- when the markup is refused ----------------------------------------------------------------
+# ---- 当标记被拒绝的时候 ----
 async def test_if_telegram_cannot_parse_the_html_the_words_go_out_as_plain_text(rig):
     app, channel, fake, _ = rig
     fake.script("sendMessage", Fail(400, "Bad Request: can't parse entities: Unexpected end tag"))
@@ -106,6 +109,7 @@ async def test_if_telegram_cannot_parse_the_html_the_words_go_out_as_plain_text(
 
 
 # ---- when it goes wrong ------------------------------------------------------------------------
+# ---- 出了问题的时候 ----
 async def test_a_rate_limit_is_waited_out_and_the_message_still_arrives(rig):
     app, channel, fake, sleeps = rig
     fake.script("sendMessage", Fail(429, "Too Many Requests", retry_after=3))
@@ -134,6 +138,7 @@ async def test_a_rate_limit_that_never_clears_is_given_up_on_as_not_delivered(ri
 async def test_a_server_error_is_retried_and_then_reported_as_unknown_not_as_failed(rig):
     app, channel, fake, sleeps = rig
     fake.script("sendMessage", *[Fail(502, "Bad Gateway")] * MAX_SEND_ATTEMPTS)
+    # 不是 ChannelError：它可能已经被送达了
     with pytest.raises(TelegramApiError):  # not ChannelError: it may have been delivered
         await channel.send(queue(app))
     assert fake.count("sendMessage") == MAX_SEND_ATTEMPTS
@@ -173,10 +178,12 @@ async def test_a_timeout_after_sending_is_left_as_it_is_because_it_may_have_arri
     fake.script("sendMessage", httpx.ReadTimeout("no answer"))
     with pytest.raises(httpx.ReadTimeout):
         await channel.send(queue(app))
+    # 而且渠道自己不会再试
     assert fake.count("sendMessage") == 1  # and not tried again by the channel itself
 
 
 # ---- long messages and buttons -----------------------------------------------------------------
+# ---- 长消息和按钮 ----
 LONG = "\n\n".join(f"Paragraph {n} " + "word " * 150 for n in range(20))
 
 
@@ -224,7 +231,11 @@ def test_several_requests_get_buttons_each_and_one_for_all():
 
 
 def test_there_is_no_all_button_where_all_would_not_cover_the_requests():
-    """`all` is what waits in the owner's own conversation: not a timer's or a webhook's."""
+    """`all` is what waits in the owner's own conversation: not a timer's or a webhook's.
+
+    在 `all` 覆盖不了这些请求的地方，就没有“全部”按钮。`all` 等待的，是主人自己的对话：不是某个定时
+    器或 webhook 的。
+    """
     rows = approval_markup([3, 4], all_button=False)["inline_keyboard"]
     assert [[b["callback_data"] for b in row] for row in rows] == [
         ["ap:3:y", "ap:3:n"],
@@ -244,16 +255,19 @@ async def test_a_requests_of_a_timer_run_get_no_all_button(rig):
 
 def test_a_single_request_has_no_all_button_and_a_flood_is_capped():
     assert len(approval_markup([9])["inline_keyboard"]) == 1
+    # 6 对，和“all”
     assert len(approval_markup(list(range(40)))["inline_keyboard"]) == 7  # 6 pairs and "all"
 
 
 async def test_a_plain_message_never_gets_buttons(rig):
     app, channel, fake, _ = rig
+    # kind 是“message”
     await channel.send(queue(app, "hi", extra={"approval_ids": [3]}))  # kind is "message"
     assert "reply_markup" not in fake.sent()[0]
 
 
 # ---- through the dispatcher ---------------------------------------------------------------------
+# ---- 通过调度器 ----
 async def test_a_delivered_message_is_marked_sent_and_enters_the_history(rig):
     app, channel, _, _ = rig
     message = queue(app, "Your brief")

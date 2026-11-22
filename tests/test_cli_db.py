@@ -1,4 +1,7 @@
-"""`pa db`: size, pruning, checks, backups, and what other commands say about a damaged database."""
+"""`pa db`: size, pruning, checks, backups, and what other commands say about a damaged database.
+
+`pa db`：大小、清理、检查、备份，以及其他命令对一个损坏的数据库会说什么。
+"""
 
 from __future__ import annotations
 
@@ -16,6 +19,7 @@ from personal_agent.paths import Paths
 from personal_agent.presence import LOCK_NAME, EngineLock
 from rows import DAY, insert, rowids
 
+# 测试时钟从 2023-11-14 22:13:20 UTC 开始
 BACKUP_NAME = "state-20231114-221320.db"  # the test clock starts at 2023-11-14 22:13:20 UTC
 
 
@@ -33,6 +37,7 @@ def test_pa_db_shows_the_size_the_tables_and_what_could_be_removed(wired):
     out = result.output
     assert "state.db" in out and f"schema v{SCHEMA_VERSION}" in out
     row = next(line for line in out.splitlines() if line.startswith("events"))
+    # 行，以及其中有多少可以删掉
     assert row.split() == ["events", "3", "3"]  # rows, and how many could go
     assert next(line for line in out.splitlines() if line.startswith("outbox")).split() == [
         "outbox",
@@ -45,6 +50,7 @@ def test_pa_db_says_what_is_kept_and_how_long_with_the_section_name_visible(wire
     out = invoke("db").output
     assert "records 7 days" in out and "runs 180 days" in out
     assert "audit for ever" in out and "memory history 365 days" in out
+    # 方括号是文字，不是标记
     assert "config.toml [retention]" in out  # the brackets are text, not markup
     assert "has not run yet" in out
 
@@ -85,7 +91,7 @@ def test_pa_db_suggests_a_vacuum_only_when_a_good_part_of_the_file_is_empty(wire
                 (big,),
             )
     app.db.checkpoint("TRUNCATE")
-    assert "vacuum" not in invoke("db").output  # full, not empty
+    assert "vacuum" not in invoke("db").output  # full, not empty / 满的，不是空的
     invoke("db", "prune")
     app.db.checkpoint("TRUNCATE")
     assert "could be given back by `pa db vacuum`" in invoke("db").output
@@ -100,7 +106,7 @@ def test_a_dry_run_says_what_would_go_and_removes_nothing(wired):
     assert "Would remove 4 record(s)" in result.output
     assert "events: inbox events that were handled" in result.output
     assert len(rowids(app.db, "events")) == 4
-    assert app.janitor.last() is None  # a look is not an upkeep
+    assert app.janitor.last() is None  # a look is not an upkeep / 看一眼不是维护
 
 
 def test_prune_removes_and_reports_by_kind_and_writes_it_down(wired):
@@ -112,6 +118,7 @@ def test_prune_removes_and_reports_by_kind_and_writes_it_down(wired):
     assert "Removed 5 record(s)" in result.output
     assert "events: inbox events that were handled" in result.output
     assert "tool call records" in result.output
+    # 那些都没有被删掉
     assert "outbox:" not in result.output and "runs:" not in result.output  # none of those went
     assert rowids(app.db, "events") == set() and rowids(app.db, "audit") == set()
     assert app.janitor.last().total == 5
@@ -217,7 +224,10 @@ def test_check_names_the_problems_it_found_and_fails(home, monkeypatch):
 
 def test_check_reads_the_file_without_being_able_to_write_to_it(home, monkeypatch):
     """A check of a damaged file must not change it (a connection that may write also folds the
-    log into the file and deletes it when it closes)."""
+    log into the file and deletes it when it closes).
+
+    对一个损坏的文件做检查，不能改动它（一个可以写的连接，还会把日志合并进文件，并在关闭时把它删掉）。
+    """
     from personal_agent.commands import db as db_command
 
     make_home(home)
@@ -271,7 +281,7 @@ def test_backup_never_overwrites_an_earlier_one(wired):
     target = app.paths.backups_dir / BACKUP_NAME
     first = target.read_bytes()
     app.db.kv_set("later", "x", now=2.0)
-    again = invoke("db", "backup")  # the same second, so the same name
+    again = invoke("db", "backup")  # the same second, so the same name / 同一秒，所以是同一个名字
     assert again.exit_code == 1 and "already exists" in again.output
     assert target.read_bytes() == first
 
@@ -284,6 +294,7 @@ def test_backup_to_a_chosen_file_or_folder(wired, tmp_path):
     folder.mkdir()
     assert invoke("db", "backup", str(folder)).exit_code == 0
     assert (folder / BACKUP_NAME).is_file()
+    # 不需要默认的那个位置
     assert not app.paths.backups_dir.exists()  # the default place was not needed
 
 
@@ -315,7 +326,11 @@ def test_a_backup_that_fails_leaves_nothing_behind(wired, tmp_path):
 
 def test_a_backup_never_removes_a_file_that_was_there_before(wired, tmp_path, monkeypatch):
     """Even when something goes wrong in the very place it checked first (someone else made the
-    file a moment after the check): what is not ours is not removed."""
+    file a moment after the check): what is not ours is not removed.
+
+    即使在它最先检查过的那个地方出了问题（有人在检查之后的一瞬间，造出了那个文件）：不是我们的东西，
+    就不会被删掉。
+    """
     app = wired()
     target = tmp_path / "precious.db"
     target.write_bytes(b"mine")
@@ -327,7 +342,7 @@ def test_a_backup_never_removes_a_file_that_was_there_before(wired, tmp_path, mo
     assert target.read_bytes() == b"mine"
     assert (
         app.db.scalar("SELECT COUNT(*) FROM kv") is not None
-    )  # and the agent's own database is fine
+    )  # and the agent's own database is fine / 而 agent 自己的数据库是好的
 
 
 def test_a_backup_that_does_not_pass_its_own_check_is_removed(wired, tmp_path, monkeypatch):
@@ -376,6 +391,7 @@ def test_vacuum_rewrites_the_file_and_gives_the_lock_back(wired):
     assert "->" in result.output
     assert app.paths.db_file.stat().st_size < before * 0.3
     assert not EngineLock.is_taken(app.paths.run_dir / LOCK_NAME)
+    # 没有被删掉的，依然在那里
     assert app.db.kv_get("note") == "kept"  # what was not removed is still there
 
 
@@ -404,6 +420,7 @@ def test_vacuum_blocked_by_another_program_says_so_and_still_gives_the_lock_back
 
 
 # ---- what every other command says about a database it cannot use ------------------------------
+# ---- 其他每条命令，对一个它用不了的数据库说什么 ----
 def test_a_damaged_database_is_one_line_and_a_pointer_not_a_traceback(home):
     paths = make_home(home)
     paths.db_file.write_bytes(b"this is not a database " * 500)

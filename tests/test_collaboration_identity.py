@@ -1,4 +1,7 @@
-"""Identity, invitation, revocation and physical data-root boundaries for collaboration."""
+"""Identity, invitation, revocation and physical data-root boundaries for collaboration.
+
+协作的身份、邀请、撤销和物理数据根的边界。
+"""
 
 from __future__ import annotations
 
@@ -62,6 +65,7 @@ def test_member_invite_is_single_use_hashed_and_has_expiry(identities, db, clock
 
 def test_a_project_invite_lasts_a_day_while_pairing_codes_stay_short(identities, clock):
     # A link sent to another person is opened when they get to it, not within ten minutes.
+    # 发给另一个人的链接，是在他们看到它的时候才被打开，而不是在十分钟之内。
     project = identities.create_project("owner", "Research")
     invite = identities.create_member_invite("owner", project.id)
     pairing = identities.create_device_invite("owner")
@@ -133,6 +137,7 @@ def test_someone_already_in_the_project_does_not_use_up_the_invite(identities, d
     assert already.recovery_code is None and already.space.id == member.space.id
     # Nothing happened, so nothing is recorded as a joining; the link still works for the person
     # it was sent to.
+    # 什么也没发生，所以没有任何东西被记录为一次加入；这条链接对收到它的那个人依然有效。
     assert (
         db.scalar(
             "SELECT COUNT(*) FROM collaboration_audit WHERE action = 'member_joined' AND actor_id = ?",
@@ -181,6 +186,7 @@ def test_only_a_live_project_invite_can_be_previewed(identities):
 
 def test_unused_project_invites_can_be_taken_back(identities, clock):
     project = identities.create_project("owner", "Research")
+    # 等任何人去看的时候，已经过期了
     identities.create_member_invite("owner", project.id)  # expired by the time anyone looks
     clock.advance(MEMBER_INVITE_SECONDS + 1)
     unused = identities.create_member_invite("owner", project.id)
@@ -190,6 +196,7 @@ def test_unused_project_invites_can_be_taken_back(identities, clock):
     elsewhere = identities.create_project("owner", "Elsewhere")
     untouched = identities.create_member_invite("owner", elsewhere.id)
     # Only what could still be used, and only people-invitations: a chat-account code is not one.
+    # 只有还能被使用的，而且只有给人的邀请：一个聊天账号的码不是。
     assert identities.revoke_invites("owner", space_id=project.id, kind="member") == 1
     with pytest.raises(InvalidInvite):
         identities.redeem_member(unused.code)

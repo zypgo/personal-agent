@@ -1,4 +1,7 @@
-"""User-facing contracts: configuration, pairing, a non-sending probe, and notification routing."""
+"""User-facing contracts: configuration, pairing, a non-sending probe, and notification routing.
+
+面向用户的约定：配置、配对、一次不发送的探测，以及通知的路由。
+"""
 
 from __future__ import annotations
 

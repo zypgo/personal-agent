@@ -1,4 +1,7 @@
-"""The web page's server side, on a test client: no sockets, no daemon."""
+"""The web page's server side, on a test client: no sockets, no daemon.
+
+网页的服务器端，跑在一个测试客户端上：没有套接字，没有守护进程。
+"""
 
 from __future__ import annotations
 
@@ -22,7 +25,10 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x01" * 64
 
 
 class Web:
-    """The page's server with a browser-like client attached."""
+    """The page's server with a browser-like client attached.
+
+    页面的服务器，带着一个像浏览器的客户端。
+    """
 
     def __init__(self, app: App, *, public_url: str | None = None, extra_hosts=()) -> None:
         self.app = app
@@ -46,6 +52,7 @@ class Web:
         self.woken += 1
 
     # ---- being signed in ----------------------------------------------------------------
+    # ---- 已登录 ----
     def pair(self, label: str = "phone"):
         code = self.app.web_auth.invite(label).code
         response = self.client.post("/api/pair", json={"code": code}, headers=self.write)
@@ -56,6 +63,7 @@ class Web:
         return self.client.cookies.get("pa_session") or ""
 
     # ---- what the page does ---------------------------------------------------------------
+    # ---- 页面做什么 ----
     def send(
         self,
         text: str = "",

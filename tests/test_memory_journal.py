@@ -1,4 +1,7 @@
-"""File projections survive crashes without repeating edits or losing their version history."""
+"""File projections survive crashes without repeating edits or losing their version history.
+
+文件投影在崩溃之后依然成立，不重复编辑，也不丢掉它们的版本历史。
+"""
 
 from __future__ import annotations
 
@@ -21,7 +24,9 @@ def test_outer_rollback_changes_neither_files_nor_versions(make_app):
     count = len(app.memory.history(path))
     with pytest.raises(ProcessStopped), app.db.tx():
         app.memory.write_text(path, "after")
+        # 事务性的读自己的写
         assert app.memory.read_text(path) == "after"  # transactional read-your-writes
+        # 没有未提交的文件系统副作用
         assert actual.read_text() == "before"  # no uncommitted filesystem side effect
         raise ProcessStopped()
     assert app.memory.read_text(path) == actual.read_text() == "before"
@@ -219,6 +224,7 @@ def test_bootstrap_does_not_overwrite_deleted_templates_before_recovery(make_app
     before = {path: app.memory.read_text(path) for path in paths}
     for path in paths:
         app.memory.delete(path, actor=Actor.DREAM, run_id="interrupted-dream")
+    # build_app 在引擎获取它的锁之前运行这个
     assert bootstrap(app.memory) == []  # build_app runs this before the engine acquires its lock
     app.memory.revert_run("interrupted-dream")
     assert {path: app.memory.read_text(path) for path in paths} == before

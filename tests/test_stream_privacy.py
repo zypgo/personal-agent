@@ -1,4 +1,7 @@
-"""A streamed preview must not expose bytes the eventual message would scrub."""
+"""A streamed preview must not expose bytes the eventual message would scrub.
+
+一段流式的预览，不能暴露最终消息会擦掉的字节。
+"""
 
 from __future__ import annotations
 
@@ -47,7 +50,10 @@ def test_a_malformed_provider_string_cannot_break_the_sse_connection(complete):
 
 @pytest.fixture
 async def cancellable_sdk_stream(monkeypatch):
-    """Use the actual SDK's cancellation and owned-provider cleanup, with no HTTP transport."""
+    """Use the actual SDK's cancellation and owned-provider cleanup, with no HTTP transport.
+
+    使用真实 SDK 的取消和自有提供方的清理，不带 HTTP 传输。
+    """
     started = asyncio.Event()
     cleanup_started = asyncio.Event()
     release_cleanup = asyncio.Event()
@@ -71,6 +77,8 @@ async def cancellable_sdk_stream(monkeypatch):
     )
     # A config mapping lets Runner own its default provider; passing a RunConfig instance
     # explicitly transfers that provider's lifecycle to the caller in SDK 0.24.
+    # 一个配置映射，让 Runner 拥有它的默认提供方；在 SDK 0.24 里，显式地传一个 RunConfig 实例，会把
+    # 那个提供方的生命周期转交给调用者。
     result = Runner.run_streamed(agent, "test", run_config={"tracing_disabled": True})
     live = LiveBus()
     task = asyncio.create_task(consume_stream(result, live, "run"))
@@ -90,6 +98,7 @@ async def test_cancellation_waits_for_sdk_provider_cleanup(cancellable_sdk_strea
     task.cancel("worker stopped")
     await asyncio.wait_for(started.wait(), timeout=5)
     # The main SDK task has already stopped; provider cleanup deliberately has not.
+    # SDK 的主任务已经停了；而提供方的清理，有意没有停。
     done, _ = await asyncio.wait({task}, timeout=0.01)
     assert not done
     release.set()
@@ -104,6 +113,7 @@ async def test_a_second_cancellation_is_not_masked_by_stream_cleanup(cancellable
     task.cancel("first cancellation")
     await asyncio.wait_for(started.wait(), timeout=5)
     # Let consume_stream enter the public cleanup drain before cancelling that drain.
+    # 让 consume_stream 在取消那个清理排空之前，先进入公开的清理排空。
     done, _ = await asyncio.wait({task}, timeout=0.01)
     assert not done
     task.cancel("second cancellation")
@@ -116,7 +126,10 @@ async def test_a_cleanup_error_does_not_replace_the_stream_failure():
     failure = RuntimeError("original provider failure")
 
     class FailingStream:
-        """A public result stub whose cleanup also fails, after the original stream failure."""
+        """A public result stub whose cleanup also fails, after the original stream failure.
+
+        一个公开的结果桩，在原来的流失败之后，它的清理也失败了。
+        """
 
         cancelled = False
 
@@ -127,6 +140,7 @@ async def test_a_cleanup_error_does_not_replace_the_stream_failure():
             if self.cancelled:
                 raise ValueError("secondary cleanup failure")
             # One harmless event makes this an async generator, like the SDK's public method.
+            # 一个无害的事件，让它成为异步生成器，就像 SDK 的公开方法一样。
             yield type("IgnoredEvent", (), {"type": "agent_updated_stream_event"})()
             raise failure
 
@@ -140,6 +154,7 @@ async def test_a_cleanup_error_does_not_replace_the_stream_failure():
 
 
 # ---- Gaps found by breaking the code on purpose (scripts/mutation/lists/v02_channels_files.py) ----
+# ---- 故意破坏代码找出的漏洞（scripts/mutation/lists/v02_channels_files.py） ----
 
 
 def test_a_preview_is_cut_at_the_size_limit_and_says_so():
@@ -159,6 +174,8 @@ def test_a_cut_off_preview_still_withholds_the_start_of_a_credential(monkeypatch
     live.response_started("run")
     # A complete message that continues past the limit, which falls inside the credential:
     # what was cut off is not settled, so a possible beginning of the credential stays hidden.
+    # 一条超过上限仍在继续的完整消息，上限恰好落在凭据里面：被切掉的部分还没有定论，所以凭据可能的开
+    # 头依然保持隐藏。
     live.response_text("run", "a" * (MAX_DRAFT_CHARS - 9) + secret, complete=True)
     [draft] = live.response_drafts()
     assert draft["truncated"] is True
@@ -197,10 +214,14 @@ def raw(kind, **fields):
 
 
 class ScriptedStream:
-    """A public result stub: some events, then perhaps a failure the SDK recorded itself."""
+    """A public result stub: some events, then perhaps a failure the SDK recorded itself.
+
+    一个公开的结果桩：一些事件，然后也许是一个 SDK 自己记下的失败。
+    """
 
     def __init__(self, events, live, failure=None):
         self.events, self.live, self.run_loop_exception = events, live, failure
+        # 每个事件之后的预览，就是它们当时的样子
         self.seen: list[list[str]] = []  # the previews as they stood after each event
         self.cancelled = False
 

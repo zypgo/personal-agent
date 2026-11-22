@@ -1,4 +1,7 @@
-"""Grok's optional env CLI against the real worker API; no Grok login or cloud requests."""
+"""Grok's optional env CLI against the real worker API; no Grok login or cloud requests.
+
+Grok 的可选环境变量命令行，对着真实的工作者 API；没有 Grok 登录，也没有云端请求。
+"""
 
 from __future__ import annotations
 
@@ -176,6 +179,7 @@ def test_confirmed_result_rejects_late_reports_without_blocking_next_wake(connec
     assert env.run("local-status")["pending_action"] is None
 
     # Each CLI invocation rebuilds the bridge and dispatcher from the same home.
+    # 每次命令行调用，都从同一个家目录重建 bridge 和调度器。
     following = create_task(env.site, [env.agent_id], key="following-wake")
     approve(env.site, following)
     claimed = env.run("claim")
@@ -223,6 +227,7 @@ def test_confirmed_result_preserves_legacy_pending_heartbeat_until_owner_reconci
     path = env.home / "attempts" / f"{attempt_id}.json"
 
     # A previous worker version could persist this heartbeat after the result ACK.
+    # 之前的一个工作者版本，可能在结果的 ACK 之后，还把这个心跳持久化下来。
     record = bridge._read_private(path)
     record["pending"] = {
         "action": "heartbeat",
@@ -506,6 +511,7 @@ def test_updated_examples_run_with_only_verified_standalone_bridge(tmp_path, pro
         token_env="PA_GROK_AGENT_TOKEN",
     )
     # This is the exact pre-extraction v1 idle ledger shape; its nonce must remain intact.
+    # 这正是抽取之前的 v1 空闲账本的确切形状；它的 nonce 必须保持完好。
     ledger = home / ("grok-dispatch.json" if provider == "grok" else "muse-dispatch.json")
     bridge._write_private(
         ledger,
@@ -601,6 +607,7 @@ def test_system_proxy_https_denial_never_falls_back_to_direct(monkeypatch):
             client.request("GET", "status")
         assert TOKEN not in str(caught.value)
         assert len(seen) == 1 and seen[0][0] == "control.example.test:443"
+        # Bearer 不会在 TLS 隧道之前暴露。
         assert "Authorization" not in seen[0][1]  # Bearer is not exposed before the TLS tunnel.
     finally:
         server.shutdown()

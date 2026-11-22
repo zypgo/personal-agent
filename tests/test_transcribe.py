@@ -21,6 +21,7 @@ from personal_agent.config import MediaConfig, ModelConfig
 
 
 # ---- names and lengths ---------------------------------------------------------------------
+# ---- 名字和长度 ----
 @pytest.mark.parametrize(
     ("mime", "name", "extension"),
     [
@@ -44,6 +45,7 @@ def test_a_clip_with_no_length_is_estimated_from_its_size():
     assert estimate_seconds(10, 12.5) == 12.5
     assert estimate_seconds(NOMINAL_BYTES_PER_SECOND * 90, None) == 90
     assert estimate_seconds(NOMINAL_BYTES_PER_SECOND * 90, 0) == 90
+    # 绝不为零：一段很短的片段，也还是要花点钱
     assert estimate_seconds(10, None) == 1.0  # never zero: a tiny clip still costs something
 
 
@@ -103,6 +105,7 @@ async def test_the_scratch_files_are_removed(bin_dir, tmp_path, monkeypatch):
 
 
 # ---- the OpenAI call -------------------------------------------------------------------------
+# ---- OpenAI 调用 ----
 class FakeSpeech:
     def __init__(self, text="hello world", error: Exception | None = None):
         self.calls: list[dict] = []

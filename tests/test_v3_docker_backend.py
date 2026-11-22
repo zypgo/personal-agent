@@ -3,6 +3,11 @@
 A node is somebody's own computer. What runs there is arbitrary code from a task, so the container
 is closed in every way Docker allows without breaking a plain command, and the node only ever acts
 on a container whose labels say it was created for this very attempt.
+
+一个节点为一次尝试启动的容器，以及“这个容器是这次尝试自己的”这个证明。
+
+一个节点是某个人自己的电脑。在那里运行的，是来自任务的任意代码，所以容器在 Docker 允许的每一个方面都
+被封上，只要不弄坏一条普通命令，而节点只会对标签写明“这个容器正是为这一次尝试创建的”的容器采取行动。
 """
 
 from __future__ import annotations
@@ -54,6 +59,7 @@ def test_the_container_has_no_network_no_privileges_and_hard_resource_limits(tmp
     assert values(args, "--pids-limit") == ["128"]
     assert values(args, "--memory") == ["256m"]
     # Equal to the memory limit means the container has no swap to hide behind.
+    # 等于内存上限，意味着容器没有可以躲在后面的交换区。
     assert values(args, "--memory-swap") == ["256m"]
     assert values(args, "--cpus") == ["0.5"]
     assert sorted(values(args, "--ulimit")) == ["fsize=67108864:67108864", "nofile=256:256"]
@@ -92,7 +98,10 @@ def test_the_limits_come_from_the_node_owner_and_stay_in_range():
 
 
 def docker_says(monkeypatch: pytest.MonkeyPatch, receipt: Receipt, **wrong: str) -> list[list[str]]:
-    """Make `docker inspect` answer with this attempt's labels, except those given."""
+    """Make `docker inspect` answer with this attempt's labels, except those given.
+
+    让 `docker inspect` 用这次尝试的标签来回答，除了给定的那些。
+    """
     labels = {
         "pa.attempt": receipt.attempt_id,
         "pa.plan": receipt.plan_hash,
@@ -147,4 +156,5 @@ async def test_a_container_of_another_attempt_plan_or_generation_is_never_touche
         with pytest.raises(BackendError, match="ownership"):
             await action(receipt)
     # Nothing but looking was ever asked of Docker.
+    # 对 Docker，除了查看之外，什么都没有要求过。
     assert {args[0] for args in asked} == {"inspect"}

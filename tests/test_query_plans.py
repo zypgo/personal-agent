@@ -4,7 +4,14 @@ index however much history the tables hold.
 The loops that wait for work ask "is anything ready?" once a second each, and hold the database
 while they do. Most of what the inbox holds is old: handled events are kept for months. A question
 that reads all of it grows with that history, so it is checked here against a table in which
-almost every row is old, the way a busy agent's is after a few weeks."""
+almost every row is old, the way a busy agent's is after a few weeks.
+
+agent 每一秒都在问的、以及每次运行开始时要问的那些问题，不管表里存了多少历史，都是从索引里回答的。
+
+那些等待工作的循环，每个每秒问一次“有什么准备好了吗？”，而且在问的时候占着数据库。收件箱里存的大部分
+是旧东西：处理过的事件会保留几个月。一个要把所有这些都读一遍的问题，会随着这些历史一起增长，所以在这
+里，它是对着一张几乎每一行都很旧的表来检查的，就像一个忙碌的 agent 在几周之后的那样。
+"""
 
 from __future__ import annotations
 
@@ -30,7 +37,10 @@ WHOLE_TABLE = re.compile(r"^SCAN (events|outbox|timers|approvals|e|o)\b")
 
 @pytest.fixture
 def busy(clock: ManualClock) -> Database:
-    """A database whose events and messages are almost all old and finished."""
+    """A database whose events and messages are almost all old and finished.
+
+    一个数据库，它的事件和消息几乎全都又旧又已经了结。
+    """
     database = open_database(":memory:")
     now = clock.now()
     with database.tx():
@@ -46,13 +56,17 @@ def busy(clock: ManualClock) -> Database:
                VALUES (?, 'web', 'me', 'message', '{}', 'normal', 'sent', ?, ?, ?)""",
             [(f"s{i % 50}", now - i, now - i, now - i + 1) for i in range(HISTORY)],
         )
+    # `PRAGMA optimize` 在一个运行中的 agent 上做的事
     database.execute("ANALYZE")  # what `PRAGMA optimize` does on a running agent
     yield database
     database.close()
 
 
 def plans_of(db: Database, work: Callable[[], object]) -> list[str]:
-    """What the database reads, as it says itself, for every statement `work` runs."""
+    """What the database reads, as it says itself, for every statement `work` runs.
+
+    对于 `work` 运行的每一条语句，数据库自己说它读了什么。
+    """
     statements: list[str] = []
     db._conn.set_trace_callback(statements.append)
     try:
@@ -83,6 +97,7 @@ def test_asking_whether_anything_is_ready_does_not_read_the_history(busy, clock)
             delay_s=3600,
         )
     )
+    # 一份有效的租约，其他工作者就是绕过它走的
     claimed = inbox.claim("worker-a")  # a live lease, which is what the other workers pass by
     assert claimed is not None
 
@@ -94,7 +109,7 @@ def test_asking_whether_anything_is_ready_does_not_read_the_history(busy, clock)
 def test_claiming_does_not_read_the_history_when_there_is_nothing_to_claim(busy, clock):
     inbox = Inbox(busy, clock)
     inbox.add(owner_message("hello", session="s1"))
-    assert inbox.claim("worker-a") is not None  # only a live lease is left
+    assert inbox.claim("worker-a") is not None  # only a live lease is left / 只剩下一份有效的租约
 
     lines = plans_of(busy, lambda: inbox.claim("worker-b"))
 
@@ -115,6 +130,7 @@ def test_looking_for_a_lease_that_ran_out_does_not_read_the_history(busy, clock)
     inbox = Inbox(busy, clock)
     inbox.add(owner_message("hello", session="s1"))
     assert inbox.claim("worker-a") is not None
+    # 工作者没了，它的租约也到期了
     clock.advance(inbox.lease_s + 1)  # the worker is gone and its lease has run out
 
     lines = plans_of(busy, lambda: (inbox.has_ready(), inbox.claim("worker-b")))

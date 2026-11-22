@@ -1,5 +1,9 @@
 """Quiet hours and the hourly limit protect the owner's attention from background work, and never
-delay an answer the owner is waiting for or an urgent alert."""
+delay an answer the owner is waiting for or an urgent alert.
+
+安静时段和每小时的上限，保护主人的注意力不被后台工作打扰，而且绝不会延误主人正在等的回答，或者一次紧
+急提醒。
+"""
 
 from __future__ import annotations
 
@@ -34,7 +38,7 @@ async def test_background_messages_wait_out_quiet_hours(make_app, clock):
 
     assert report.held == [message_id] and channel.sent == []
     held = app.outbox.get(message_id)
-    assert held.status == "pending" and held.attempts == 0  # waiting is free
+    assert held.status == "pending" and held.attempts == 0  # waiting is free / 等待是免费的
     assert held.not_before == epoch(2026, 11, 16, 8, 0)
 
     clock.set(epoch(2026, 11, 16, 8, 1))
@@ -71,13 +75,14 @@ async def test_quiet_hours_are_evaluated_in_the_owners_timezone(make_app, clock)
         agent=AgentConfig(timezone="Asia/Shanghai"), notify=NotifyConfig(quiet_hours="23:00-08:00")
     )
     app = make_app(config=cfg)
+    # 上海的次日 00:00：安静
     clock.set(epoch(2026, 11, 15, 16, 0))  # 00:00 next day in Shanghai: quiet
     channel = FakeChannel()
     queue(app, "late")
     report = await deliver(app, channel)
     assert report.held and app.outbox.recent()[0].not_before == epoch(
         2026, 11, 16, 0, 0
-    )  # 08:00 CST
+    )  # 08:00 CST / 北京时间 08:00
 
 
 async def test_the_hourly_limit_spreads_background_messages_out(make_app, clock):
@@ -92,7 +97,7 @@ async def test_the_hourly_limit_spreads_background_messages_out(make_app, clock)
     assert app.outbox.get(ids[2]).not_before == epoch(2026, 11, 15, 13, 0)
 
     clock.set(epoch(2026, 11, 15, 12, 30))
-    assert (await deliver(app, channel)).sent == []  # still inside the hour
+    assert (await deliver(app, channel)).sent == []  # still inside the hour / 仍在这一小时之内
     clock.set(epoch(2026, 11, 15, 13, 1))
     assert (await deliver(app, channel)).sent == ids[2:]
 

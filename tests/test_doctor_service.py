@@ -1,5 +1,8 @@
 """`pa doctor` and the background service: say something only when a service was asked for, and
-then only what the owner can act on."""
+then only what the owner can act on.
+
+`pa doctor` 和后台服务：只有在要求过服务的时候才开口，而且只说主人可以采取行动的内容。
+"""
 
 from __future__ import annotations
 
@@ -19,7 +22,10 @@ def where(tmp_path, monkeypatch):
 
 
 def installed(paths, where, *, loaded=True, program=None, fake=None):
-    """A manager whose job file is on disk, running `program` (default: a program that exists)."""
+    """A manager whose job file is on disk, running `program` (default: a program that exists).
+
+    一个管理器，它的任务文件在磁盘上，运行 `program`（默认：一个存在的程序）。
+    """
     if program is None:
         program = where / "tools" / "bin" / "python"
         program.parent.mkdir(parents=True, exist_ok=True)
@@ -142,6 +148,7 @@ def test_the_installed_interpreter_is_the_one_before_the_module_flag(paths, wher
 
 def test_a_status_that_cannot_be_read_is_reported_not_raised(paths, where):
     manager, _ = installed(paths, where)
+    # `status()` 现在会拒绝，就像 launchd 够不着时那样
     manager.platform = "linux"  # `status()` now refuses, as it does when launchd is out of reach
     check = only(_service_checks(paths, manager))
     assert check.status == "warn" and "LaunchAgent" in check.detail

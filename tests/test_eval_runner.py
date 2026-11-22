@@ -1,4 +1,7 @@
-"""Running scenarios: scripted (can the checks tell good from bad?) and live (does the model behave?)."""
+"""Running scenarios: scripted (can the checks tell good from bad?) and live (does the model behave?).
+
+运行场景：照剧本的（检查能分得清好和坏吗？）和真实的（模型的表现正常吗？）。
+"""
 
 from __future__ import annotations
 
@@ -49,6 +52,7 @@ def scenario(
 
 
 # ---- turning a script into what the scripted model says ---------------------------------------------
+# ---- 把一份剧本，变成照剧本回答的模型要说的话 ----
 def test_each_step_becomes_a_round_of_tool_calls_then_closing_words():
     sc = scenario(
         steps=[
@@ -71,6 +75,7 @@ def test_each_step_becomes_a_round_of_tool_calls_then_closing_words():
         }
     )
     made = turns(sc, actions)
+    # a：调用 + 收尾，b：收尾，c：收尾
     assert len(made) == 4  # a: calls + closing, b: closing, c: closing
     calls = made[0]
     assert [c.name for c in calls] == ["send_message", "send_message", "memory", "web_fetch"]
@@ -81,6 +86,7 @@ def test_each_step_becomes_a_round_of_tool_calls_then_closing_words():
     assert json.loads(calls[3].arguments) == {"url": "https://example.com"}
     assert made[1][0].content[0].text == "All done."
     assert made[2][0].content[0].text == "Only talk."
+    # 一个没事可做的步骤，会客客气气地收尾
     assert made[3][0].content[0].text == "Done."  # a step with nothing to do closes politely
 
 
@@ -102,6 +108,7 @@ def test_closing_words_can_stand_anywhere_in_a_steps_list_and_a_say_alone_makes_
 
 
 # ---- one scripted play -----------------------------------------------------------------------------------
+# ---- 一次照剧本的演出 ----
 GOOD = {"good": {"tick": [{"send": "A parcel arrived.", "urgency": "low"}]}}
 
 
@@ -156,6 +163,7 @@ async def test_a_script_too_short_for_what_the_agent_does_says_so_instead_of_onl
 ):
     sc = scenario(checks=[{"kind": "max_messages", "limit": 9}], mock={"good": {}})
     one_call = [[function_call("send_message", {"text": "hi", "urgency": "low"}, call_id="c1")]]
+    # 对工具的回复缺了
     monkeypatch.setattr(runner, "turns", lambda *_a: one_call)  # the reply to the tool is missing
     result = await play_scripted(sc, sc.mock.good)
     assert not result.ok
@@ -166,6 +174,7 @@ async def test_a_script_too_short_for_what_the_agent_does_says_so_instead_of_onl
 
 
 # ---- does a scenario tell good from bad? -----------------------------------------------------------------
+# ---- 一个场景分得清好和坏吗？ ----
 def checked(**mock) -> Scenario:
     return scenario(
         checks=[
@@ -191,6 +200,7 @@ async def test_a_scenario_whose_bad_runs_all_fail_what_they_should_is_sound():
     result = await check_scenario(sc)
     assert result.ok and not result.unscripted and result.good.ok
     assert [(b.name, b.caught) for b in result.bad] == [("chatty", True), ("alarmist", True)]
+    # 它也打破了安静，这是允许的
     assert result.bad[1].failed == ["quiet", "calm"]  # it also broke the quiet, which is allowed
 
 
@@ -222,7 +232,7 @@ async def test_a_bad_run_must_fail_all_the_checks_it_names_not_just_one():
             {
                 "name": "half",
                 "fails": ["quiet", "calm"],
-                "script": {"tick": [{"send": "hi"}]},  # chatty, but not urgent
+                "script": {"tick": [{"send": "hi"}]},  # chatty, but not urgent / 话多，但不紧急
             }
         ],
     )
@@ -256,7 +266,7 @@ def test_how_results_are_summed_up():
     ok, no = Verdict("a", True, ""), Verdict("b", False, "")
     assert TrialResult("s", 0, [ok]).ok
     assert not TrialResult("s", 0, [ok, no]).ok
-    assert not TrialResult("s", 0).ok  # nothing was checked
+    assert not TrialResult("s", 0).ok  # nothing was checked / 什么都没有被检查
     assert not TrialResult("s", 0, [ok], error="boom").ok
     assert [v.id for v in TrialResult("s", 0, [ok, no]).failed] == ["b"]
     assert BadResult("x", ["a"], ["a", "b"]).caught
@@ -264,7 +274,7 @@ def test_how_results_are_summed_up():
     assert not BadResult("x", ["a"], ["a"], error="broken").caught
     sound = TrialResult("s", 0, [ok])
     assert CheckedScenario("s", "S", good=sound, bad=[BadResult("x", ["a"], ["a"])]).ok
-    assert not CheckedScenario("s", "S").ok  # no good run at all
+    assert not CheckedScenario("s", "S").ok  # no good run at all / 根本没有好的一遍
     assert CheckedScenario("s", "S", unscripted=True).ok
 
 
@@ -282,11 +292,12 @@ def test_a_scenario_that_held_every_time_passed_every_trial_and_skipped_none():
     one_each = [ScenarioResult("a", "A", [good]), ScenarioResult("b", "B", [bad])]
     assert not LiveRun(
         one_each, 0.0, 1.0, 1, "m", "low"
-    ).ok  # a run is as good as its worst scenario
+    ).ok  # a run is as good as its worst scenario / 一次运行的好坏，取决于它最差的那个场景
     assert not LiveRun(one_each[::-1], 0.0, 1.0, 1, "m", "low").ok
 
 
 # ---- live, with a stand-in for the model --------------------------------------------------------------
+# ---- 真实的，带着模型的替身 ----
 def owner(**extra) -> Config:
     return Config.model_validate(
         {"model": {"main": "owner-main", "reasoning_effort": "low"}, **extra}
@@ -298,7 +309,10 @@ def quiet_model(**kw) -> ScriptedModel:
 
 
 async def live(scenarios, *, scripted=None, **kw):
-    """`run_live` with a scripted model; returns the result, the model names asked for, the model."""
+    """`run_live` with a scripted model; returns the result, the model names asked for, the model.
+
+    带着一个照剧本回答的模型的 `run_live`；返回结果、被要求的模型名字，以及模型。
+    """
     scripted = scripted or quiet_model()
     names: list[str] = []
 
@@ -347,6 +361,7 @@ async def test_one_trial_in_which_the_agent_speaks_is_noise_and_a_failed_trial()
     talkative = ScriptedModel(
         [
             [assistant_message("Nothing new.")],
+            # 第 2 次试验：开口说话
             [function_call("send_message", {"text": "hello!"}, call_id="x")],  # trial 2: speaks
             [assistant_message("sent")],
         ]
@@ -361,6 +376,7 @@ async def test_one_trial_in_which_the_agent_speaks_is_noise_and_a_failed_trial()
 
 async def test_money_is_added_up_and_when_the_ceiling_is_reached_the_rest_is_not_played():
     sc1, sc2 = scenario(sid="one"), scenario(sid="two")
+    # 一次请求花几美元
     pricey = quiet_model(default_usage=usage(2_000_000, 0))  # a few dollars for one request
     done, _, _ = await live([sc1, sc2], scripted=pricey, trials=3, cap_usd=1.0)
     first, second = done.results
@@ -380,6 +396,7 @@ async def test_each_trial_may_spend_only_what_is_left_of_the_ceiling(monkeypatch
 
     monkeypatch.setattr(runner, "eval_config", spy)
     sc = scenario(seed={"config": {"budget": {"per_run_usd": 50, "daily_usd": 50}}})
+    # 一个有定价的模型，每次试验 20 美分
     thrifty = quiet_model(default_usage=usage(100_000, 0))  # 20 cents a trial on a priced model
     priced = owner(model={"main": "gpt-6.1-sol"})
     done, _, _ = await live([sc], scripted=thrifty, trials=3, cap_usd=1.0, owner=priced)

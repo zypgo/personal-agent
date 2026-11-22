@@ -81,8 +81,9 @@ def test_a_run_that_is_suspended_again_can_be_resumed_again(approvals, inbox):
     approvals.decide(first.id, True, by="cli")
     assert len(pending_events(inbox)) == 1
 
-    [second] = suspend(approvals, calls=("c2",))  # same run, next round
+    [second] = suspend(approvals, calls=("c2",))  # same run, next round / 同一次运行，下一轮
     approvals.decide(second.id, True, by="cli")
+    # 没有被当作第一轮的重复而吞掉
     assert len(pending_events(inbox)) == 1  # not swallowed as a duplicate of round one
 
 
@@ -99,6 +100,7 @@ def test_answering_an_expired_request_does_not_approve_it(approvals, inbox, cloc
     assert not result.changed and "expired" in result.message
     assert not approvals.is_approved("r1", "c1")
     assert approvals.get(a.id).rejection_message() == EXPIRED_MESSAGE
+    # 运行被唤醒
     assert [e.kind for e in pending_events(inbox)] == [Kind.APPROVAL_RESPONSE]  # run is woken
 
 
@@ -118,7 +120,7 @@ def test_a_new_owner_message_supersedes_waiting_requests(approvals, inbox):
     approvals.decide(a.id, True, by="cli")
     closed = approvals.supersede_session("main")
 
-    assert [x.id for x in closed] == [b.id]  # the unanswered one only
+    assert [x.id for x in closed] == [b.id]  # the unanswered one only / 只有没回答的那个
     late = approvals.decide(b.id, True, by="cli")
     assert not late.changed and "superseded" in late.message
     assert not approvals.is_approved("r1", "c2")
@@ -152,7 +154,11 @@ def test_the_request_text_names_every_pending_call(approvals):
 
 def test_the_request_text_offers_all_only_where_all_would_cover_it(approvals):
     """`all` is what waits in the conversation it is typed in. A request from a timer's run is not
-    in it, so that text names the numbers instead of promising something `all` would not do."""
+    in it, so that text names the numbers instead of promising something `all` would not do.
+
+    只有在 `all` 能涵盖的地方，请求的文字才会提供 `all`。`all` 等待的，是在它被键入的那场对话里的东
+    西。一个来自定时器运行的请求不在其中，所以那段文字会点出编号，而不是许诺一件 `all` 做不到的事。
+    """
     elsewhere = suspend(approvals, run_id="r2", session="timer:brief", calls=("c1", "c2"))
     text = request_text(elsewhere)
     assert "/approve all" not in text

@@ -166,6 +166,7 @@ def test_connect_command_preserves_other_settings_and_prints_a_usable_invite(wir
     assert result.exit_code == 0, result.output
     assert "http://192.168.1.23:9010/#pair=" in result.output
     assert "pa service restart" in result.output
+    # --no-qr 不打印可以扫的码
     assert "scan the code" not in result.output  # --no-qr prints no code to scan
     cfg = load_config(app.paths)
     assert cfg.web.enabled and cfg.web.host == "192.168.1.23" and cfg.agent.name == "Sam"
@@ -244,10 +245,15 @@ def test_http_200_from_an_unrelated_service_is_not_a_healthy_agent(wired, monkey
 
 def test_an_anonymous_probe_does_not_take_the_write_lock_once_its_key_exists(make_app, monkeypatch):
     """`/api/health` needs no sign-in, so every call from the network must be a plain read: a
-    write transaction per request would queue anyone on the Wi-Fi in front of the agent's writers."""
+    write transaction per request would queue anyone on the Wi-Fi in front of the agent's writers.
+
+    `/api/health` 不需要登录，所以来自网络的每一次调用，都必须是一次普通的读取：每个请求一次写事务，
+    会让 Wi-Fi 上的任何人，排到 agent 的写入者前面去。
+    """
     from personal_agent.channels.web.probe import probe_signature
 
     app = make_app()
+    # 第一次调用创建密钥：那一次可以写
     first = probe_signature(app.db, "a" * 32)  # the first call creates the key: that one may write
     opened = []
     original = app.db.tx

@@ -119,13 +119,16 @@ def test_preferences_are_read_only_for_the_agent(store):
     )
     assert "read-only" in out and "/memories/state/proposals.md" in out
     # the owner (and system tooling) can write there
+    # 主人（和系统工具）可以往那里写
     store.write_text("/memories/preferences/instructions.md", "Reply in Chinese.", actor=Actor.USER)
     assert store.read_text("/memories/preferences/instructions.md") == "Reply in Chinese."
     # and the agent can read it
+    # 而 agent 可以读它
     assert "Reply in Chinese." in run(
         store, command="view", path="/memories/preferences/instructions.md"
     )
     # but not edit, delete or rename it
+    # 但不能编辑、删除或重命名它
     assert "read-only" in run(
         store,
         command="str_replace",
@@ -223,6 +226,7 @@ def test_insert_after_a_last_line_without_newline(store):
 
 
 # ---- delete / rename -----------------------------------------------------------------------
+# ---- 删除 / 重命名 ----
 def test_delete_file_and_directory(store):
     run(store, command="create", path="/memories/state/d/a.md", file_text="a")
     run(store, command="create", path="/memories/state/d/b.md", file_text="b")
@@ -294,7 +298,11 @@ def test_unknown_command_and_missing_arguments(store):
     ],
 )
 def test_an_argument_that_is_not_text_is_an_error_the_model_can_read(store, command, key, value):
-    """A number where text belongs once crashed `str_replace` with a TypeError."""
+    """A number where text belongs once crashed `str_replace` with a TypeError.
+
+    一个本该是文字却不是文字的参数，是模型读得懂的一个错误。在该放文字的地方放了个数字，曾经让
+    `str_replace` 崩溃于一个 TypeError。
+    """
     base = {
         "create": {"file_text": "new"},
         "str_replace": {"old_str": "hi", "new_str": "yo"},
@@ -305,12 +313,17 @@ def test_an_argument_that_is_not_text_is_an_error_the_model_can_read(store, comm
     message = f"Error: `{key}` must be text for {command}"
 
     assert store.execute(edit, actor=Actor.AGENT) == message
+    # 审批检查说的是同一件事
     assert store.check_command(edit) == message  # the approval check says the same
     assert "hi" in run(store, command="view", path="/memories/state/x.md")
 
 
 def test_a_file_that_is_not_utf8_is_reported_not_crashed_on_and_left_alone(store, paths):
-    """An editor that saves GBK instead of UTF-8 leaves a file the tool cannot edit as text."""
+    """An editor that saves GBK instead of UTF-8 leaves a file the tool cannot edit as text.
+
+    一个不是 UTF-8 的文件，会被报告出来，而不是在它上面崩溃，并且保持原样。一个把文件存成 GBK 而不是
+    UTF-8 的编辑器，会留下一个这个工具无法按文字来编辑的文件。
+    """
     original = "\u4f60\u597d\uff0c\u4e16\u754c".encode("gbk") + b"\n"
     (paths.state_dir / "gbk.md").write_bytes(original)
     attempts = [
@@ -335,7 +348,11 @@ def test_a_file_that_is_not_utf8_is_reported_not_crashed_on_and_left_alone(store
 
     assert (paths.state_dir / "gbk.md").read_bytes() == original
     assert run(
-        store, command="rename", old_path="/memories/state/gbk.md", new_path="/memories/state/ok.md"
+        store,
+        command="rename",
+        old_path="/memories/state/gbk.md",
+        new_path="/memories/state/ok.md",
+        # 移动或删除它，从来不需要读它
     ).startswith("Successfully")  # moving or deleting it never needed to read it
 
 
@@ -348,6 +365,7 @@ def test_new_text_may_be_left_out_to_delete_what_was_matched(store):
 
 
 # ---- path safety ---------------------------------------------------------------------------
+# ---- 路径安全 ----
 @pytest.mark.parametrize(
     "bad",
     [
@@ -395,6 +413,7 @@ def test_symlink_escape_is_blocked(store, paths, tmp_path):
 
 
 # ---- limits and content checks --------------------------------------------------------------
+# ---- 上限和内容检查 ----
 def test_size_limits(paths, db, clock):
     s = MemoryStore(
         paths, db, MemoryConfig(max_file_bytes=1024, max_total_bytes=65_536, max_files=10), clock
@@ -466,13 +485,13 @@ def test_every_change_is_versioned_and_restorable(store):
     assert all(h["actor"] == "agent" for h in hist)
 
     delete_version = hist[0]["id"]
-    assert "Restored" in store.restore(delete_version)  # undo the deletion
+    assert "Restored" in store.restore(delete_version)  # undo the deletion / 撤销删除
     assert store.read_text("/memories/state/v.md") == "two\n"
     update_version = hist[1]["id"]
-    store.restore(update_version)  # undo the edit
+    store.restore(update_version)  # undo the edit / 撤销编辑
     assert store.read_text("/memories/state/v.md") == "one\n"
     create_version = hist[2]["id"]
-    store.restore(create_version)  # undo the creation => file is removed
+    store.restore(create_version)  # undo the creation => file is removed / 撤销创建 => 文件被移除
     assert store.read_text("/memories/state/v.md") is None
 
 
@@ -481,6 +500,7 @@ def test_restore_unknown_version(store):
 
 
 # ---- preferences and index ---------------------------------------------------------------
+# ---- 偏好和索引 ----
 def test_load_preferences_missing_is_empty_but_unreadable_is_an_error(store, paths):
     assert store.load_preferences().empty
     store.write_text("/memories/preferences/instructions.md", "Be brief.", actor=Actor.USER)

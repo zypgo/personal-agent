@@ -1,4 +1,7 @@
-"""A whole conversation through the real daemon: Telegram in, the agent, Telegram out."""
+"""A whole conversation through the real daemon: Telegram in, the agent, Telegram out.
+
+一整场对话，穿过真实的守护进程：Telegram 进来，agent，Telegram 出去。
+"""
 
 from __future__ import annotations
 
@@ -56,10 +59,11 @@ async def test_a_new_person_pairs_then_talks_and_nobody_else_ever_costs_a_model_
 
     async with running(app, {"telegram": channel}, services=[channel]):
         await eventually(lambda: fake.sent(), what="the pairing code")
-        assert not model.calls  # nothing reached the model
+        assert not model.calls  # nothing reached the model / 没有任何东西到达模型
         [request] = app.pairing.pending("telegram")
         assert "/bind" in fake.texts()[0]
         app.pairing.approve(request.code)
+        # 在受信任的电脑上，明确的主人设备链接。
         bind_owner(app, "telegram", "99")  # Explicit owner-device link at the trusted computer.
         fake.deliver(tg.text(3, "it is me, Eve", sender=99))
         await eventually(lambda: len(fake.sent()) >= 2, what="the first real answer")
@@ -87,7 +91,7 @@ async def test_an_action_that_needs_approval_is_asked_with_buttons_and_resumes_o
             f"ap3:personal-owner:1:{app.approvals.pending()[0].id}:y",
             f"ap3:personal-owner:1:{app.approvals.pending()[0].id}:n",
         ]
-        assert spy.ran("shell") == []  # nothing ran yet
+        assert spy.ran("shell") == []  # nothing ran yet / 还什么都没有运行
         fake.deliver(tg.callback(2, buttons[0]["callback_data"], message_id=77))
         await eventually(
             lambda: "Pushed." in " ".join(fake.texts()), what="the result after the tap"
@@ -141,6 +145,7 @@ async def test_background_news_reaches_the_phone_the_owner_last_used(make_app):
     app, channel, fake = build(make_app, model)
     app.pairing.allow("telegram", "7")
     bind_owner(app, "telegram", "7")
+    # 主人最后一次是从 Telegram 写的
     app.transcript.add_in("telegram", "good morning")  # the owner last wrote from Telegram
 
     async with running(app, {"telegram": channel}, services=[channel]):

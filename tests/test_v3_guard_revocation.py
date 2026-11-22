@@ -3,6 +3,12 @@
 A call goes through four stages: the policy decides, the guard starts it, a review may take its
 time, and the tool begins to run. The grant can end between any two of them, so each stage looks
 again. These tests end the grant at one stage each and check how far the call got.
+
+一次工具调用，在它的使用者不再有权做它的第一个时刻就会停下。
+
+一次调用要经过四个阶段：策略决定，守卫启动它，审阅可以花它的时间，工具开始运行。授权可以在其中任意两
+个阶段之间结束，所以每个阶段都会再看一遍。这些测试在每一个阶段各结束一次授权，并检查这次调用走到了哪
+一步。
 """
 
 from __future__ import annotations
@@ -55,6 +61,7 @@ async def test_a_person_who_lost_access_is_not_told_how_an_interrupted_call_ende
         rc.run_id, "main", [PendingCall("c1", "shell", "git push")]
     )
     assert shared.approvals.decide(approval.id, True, by="owner").approval.status == "approved"
+    # 一次更早的尝试可能已经开始了
     shared.audit.set_outcome(rc.run_id, "c1", "running")  # an earlier attempt may have started
     root.identities.revoke_member("owner", shared.space_id, actor)
     with pytest.raises(AccessDenied):
@@ -78,6 +85,7 @@ async def test_a_call_the_reviewer_approved_after_the_grant_ended_is_not_even_st
     with pytest.raises(AccessDenied):
         await ToolGuard(shared).invoke(tool, tool.tool, context_for_call, RAW)
     [row] = shared.audit.recent()
+    # 已决定，而且从没被标记为已开始
     assert row.verdict == "allow" and row.outcome is None  # decided, and never marked as started
     assert not spy.calls
 

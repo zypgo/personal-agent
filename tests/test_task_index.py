@@ -3,6 +3,11 @@
 Anthropic's "task progress" memory: one file per ongoing task, and only an index is loaded each run.
 The index is built here from the files, so it is as current as they are and stays a few lines long
 however many tasks have ever been finished.
+
+跨越多次唤醒的工作的进度文件，以及指向它们的那份短清单。
+
+Anthropic 的“task progress”记忆：每个进行中的任务一个文件，每次运行只加载一份索引。这份索引是在这里
+由文件建出来的，所以它和文件一样新，而且不管已经完成过多少任务，它都只有几行长。
 """
 
 from __future__ import annotations
@@ -20,7 +25,10 @@ from tooling import drain
 
 
 def task(app, name: str, text: str, *, age_s: float = 0) -> None:
-    """A progress file, written the way the agent would write it."""
+    """A progress file, written the way the agent would write it.
+
+    一个进度文件，按 agent 会写的那样写下。
+    """
     app.memory.write_text(f"/memories/state/tasks/{name}", text, actor=Actor.AGENT)
     if age_s:
         path = app.paths.state_dir / "tasks" / name
@@ -33,6 +41,7 @@ def index(app) -> str:
 
 
 # ---- the list --------------------------------------------------------------------------------
+# ---- 清单 ----
 def test_no_tasks_no_list(make_app):
     assert index(make_app()) == ""
 
@@ -144,7 +153,10 @@ def test_only_markdown_files_directly_in_the_folder_count(make_app):
 
 
 def test_a_folder_named_like_a_note_is_not_a_task(make_app):
-    """The journal also reports directories; only regular files may be listed as tasks."""
+    """The journal also reports directories; only regular files may be listed as tasks.
+
+    一个名字像笔记的文件夹，不是任务。日志也会报告目录；只有普通文件才可以被列为任务。
+    """
     app = make_app()
     task(app, "real.md", "# Real\nstatus: in progress\n")
     tasks_dir = app.paths.state_dir / "tasks"
@@ -154,7 +166,11 @@ def test_a_folder_named_like_a_note_is_not_a_task(make_app):
 
 
 def test_the_renderer_itself_ignores_a_status_beyond_the_first_4096_characters():
-    """`load_task_index` already cuts the text; the renderer must not rely on its caller for it."""
+    """`load_task_index` already cuts the text; the renderer must not rely on its caller for it.
+
+    渲染器自己会忽略前 4096 个字符之后的状态。`load_task_index` 已经裁掉了文字；渲染器不能依赖它的调
+    用者去做这件事。
+    """
     from personal_agent.memory.tasks import TaskHead, task_index
 
     note = TaskHead("long.md", "# Long\n" + "x" * 5000 + "\nstatus: done\n", 1.0)
@@ -170,7 +186,11 @@ def test_the_renderer_itself_lists_nothing_when_the_limit_is_zero():
 
 def test_a_named_pipe_in_the_folder_is_never_opened(make_app):
     """Opening a pipe waits for someone to write to it: one in the folder must not hold up every
-    run that starts."""
+    run that starts.
+
+    文件夹里的一个命名管道，绝不会被打开。打开一个管道会等着有人往里面写：文件夹里的一个，不能拖住每
+    一次启动的运行。
+    """
     app = make_app()
     task(app, "real.md", "# Real\nstatus: in progress\n")
     os.mkfifo(app.paths.state_dir / "tasks" / "pipe.md")
@@ -198,7 +218,10 @@ def test_a_folder_that_is_a_symlink_is_not_followed(make_app, tmp_path):
 
 
 def test_only_the_top_of_a_file_is_used_for_task_labels(make_app):
-    """The title and status belong at the top; text deeper in a note cannot hide an open task."""
+    """The title and status belong at the top; text deeper in a note cannot hide an open task.
+
+    任务标签只用文件的顶部。标题和状态属于顶部；笔记更深处的文字，不能藏起一个未完成的任务。
+    """
     app = make_app()
     task(app, "deep.md", "# Deep\n" + "x" * 5000 + "\nstatus: done\n")
     assert index(app) == "- tasks/deep.md: Deep"
@@ -231,6 +254,7 @@ def test_what_is_in_a_title_cannot_become_more_than_a_short_line(make_app):
 
 
 # ---- what the run is shown ---------------------------------------------------------------------
+# ---- 一次运行被展示什么 ----
 async def test_the_instructions_list_the_open_tasks(make_app):
     model = ScriptedModel([[assistant_message("ok")]])
     app = make_app(model)
@@ -310,7 +334,10 @@ async def test_hidden_characters_in_the_memory_index_are_not_passed_on(make_app)
 
 
 def test_a_note_that_is_mostly_empty_lines_is_read_at_once():
-    """Blank lines at the start must not be walked again from every line that follows."""
+    """Blank lines at the start must not be walked again from every line that follows.
+
+    一条大部分是空行的笔记，会被立刻读完：开头的空行，不能从后面的每一行再走一遍。
+    """
     from personal_agent.memory.tasks import TaskHead, task_index
 
     started = time.perf_counter()

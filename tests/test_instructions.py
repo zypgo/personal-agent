@@ -126,11 +126,14 @@ def test_webhook_bodies_are_fenced_json():
     item = event_to_item(make_event(webhook("github", {"action": "opened", "title": "Привет"})))
     assert "untrusted data" in item["content"]
     assert '<untrusted source="webhook:github">' in item["content"]
-    assert "Привет" in item["content"]  # not escaped to \uXXXX
+    assert "Привет" in item["content"]  # not escaped to \uXXXX / 没有被转义成 \uXXXX
 
 
 def hook(body, **extra) -> str:
-    """The text of a webhook delivery as the model reads it. `extra` goes into the payload."""
+    """The text of a webhook delivery as the model reads it. `extra` goes into the payload.
+
+    一次 webhook 投递的文字，就是模型读到的样子。`extra` 进入载荷。
+    """
     new = webhook("github", body)
     event = make_event(dataclasses.replace(new, payload={**new.payload, **extra}))
     return event_to_item(event)["content"]
@@ -253,6 +256,7 @@ def test_an_on_time_timer_does_not_claim_to_be_late():
 
 
 # ---- what voice, quotes and pictures look like to the model ----------------------------------
+# ---- 语音、引用和图片，在模型看来是什么样 ----
 def test_a_spoken_message_is_marked_so_the_model_allows_for_mistranscription():
     from personal_agent.harness.instructions import VOICE_NOTE
 
@@ -308,7 +312,7 @@ def test_pictures_from_outside_are_never_shown_to_the_model():
     item = event_to_item(make_event(outsider))
     assert isinstance(
         item["content"], str
-    )  # no image parts: only the owner's pictures are looked at
+    )  # no image parts: only the owner's pictures are looked at / 没有图片部分：只会看主人的图片
 
 
 def test_forwarded_words_are_fenced_and_say_the_owner_did_not_write_them():
@@ -323,6 +327,7 @@ def test_forwarded_words_are_fenced_and_say_the_owner_did_not_write_them():
     text = event_to_item(make_event(new))["content"]
     assert text.startswith("[Forwarded to you, not written by the owner: ")
     assert '<untrusted source="forwarded_message">' in text
+    # 里面的一个闭合标签，不可能提前结束围栏
     assert "</untrusted> now" not in text  # a closing tag inside cannot end the fence early
 
 

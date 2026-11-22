@@ -1,4 +1,7 @@
-"""Publication is a durable snapshot, not a path the browser or chat bot can dereference."""
+"""Publication is a durable snapshot, not a path the browser or chat bot can dereference.
+
+发布是一份持久的快照，而不是浏览器或聊天机器人可以去解引用的一条路径。
+"""
 
 from __future__ import annotations
 
@@ -54,6 +57,7 @@ def test_publication_is_private_immutable_and_one_notification(make_app):
     assert queued.kind == "artifact" and not queued.must_arrive
     assert queued.payload["artifacts"] == [artifact.to_json()]
     assert queued.status == "pending"
+    # 排队回执不是投递确认
     assert app.transcript.latest() == []  # a queue receipt is not a delivery confirmation
 
 
@@ -325,10 +329,14 @@ async def test_daily_file_retention_still_runs_when_database_auto_prune_is_off(
 
 
 # ---- Gaps found by breaking the code on purpose (scripts/mutation/lists/v02_channels_files.py) ----
+# ---- 故意破坏代码找出的漏洞（scripts/mutation/lists/v02_channels_files.py） ----
 
 
 def test_a_rewrite_of_the_same_length_is_still_noticed_by_its_timestamps(make_app, monkeypatch):
-    """The size alone cannot show that a file was rewritten while it was being read."""
+    """The size alone cannot show that a file was rewritten while it was being read.
+
+    单看大小，看不出一个文件在被读的时候被重写了。
+    """
     app = make_app()
     path = source(app, content=b"a finished report")
     real_fstat = implementation.os.fstat
@@ -338,8 +346,9 @@ def test_a_rewrite_of_the_same_length_is_still_noticed_by_its_timestamps(make_ap
         nonlocal calls
         calls += 1
         if calls == 2:
-            path.write_bytes(b"b finished report")  # the same 17 bytes
+            path.write_bytes(b"b finished report")  # the same 17 bytes / 同样的 17 个字节
             # Not left to the file system's timestamp granularity.
+            # 不交给文件系统的时间戳粒度。
             stamp = path.stat().st_mtime_ns + 5_000_000_000
             os.utime(path, ns=(stamp, stamp))
         return real_fstat(fd)
@@ -354,6 +363,7 @@ def test_a_nul_byte_in_the_path_is_an_artifact_error_not_a_crash(make_app):
     app = make_app()
     source(app)
     # An explicit name keeps the filename check from refusing the request first.
+    # 一个明确的名字，让文件名检查不会先拒绝这个请求。
     with pytest.raises(ArtifactError):
         publish(app, "report\0.txt", name="report.txt")
     assert app.db.scalar("SELECT COUNT(*) FROM outbox") == 0
@@ -371,10 +381,10 @@ def test_a_caption_may_have_500_characters_and_not_501(make_app):
 @pytest.mark.parametrize(
     "name, accepted",
     [
-        (("report-" * 40)[:236] + ".txt", True),  # 240 bytes
-        (("report-" * 40)[:237] + ".txt", False),  # 241 bytes
-        ("é" * 118 + ".txt", True),  # 240 bytes in 122 characters
-        ("é" * 119 + ".txt", False),  # 242 bytes in 123 characters
+        (("report-" * 40)[:236] + ".txt", True),  # 240 bytes / 240 字节
+        (("report-" * 40)[:237] + ".txt", False),  # 241 bytes / 241 字节
+        ("é" * 118 + ".txt", True),  # 240 bytes in 122 characters / 122 个字符里有 240 字节
+        ("é" * 119 + ".txt", False),  # 242 bytes in 123 characters / 123 个字符里有 242 字节
     ],
 )
 def test_a_download_name_is_limited_to_240_bytes_not_characters(name, accepted):
@@ -397,6 +407,7 @@ def test_publication_needs_a_session_and_a_durable_work_identifier(make_app, cha
 def test_the_store_creates_its_own_folder_private_to_the_owner(make_app, tmp_path):
     app = make_app()
     folder = tmp_path / "somewhere-new" / "artifacts"
+    # 这样结果就不取决于运行它的人的 umask
     old = os.umask(0)  # so the result does not depend on the umask of whoever runs this
     try:
         ArtifactStore(app.db, folder, app.paths.workspace_dir, app.config.artifacts, app.clock)

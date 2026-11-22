@@ -1,4 +1,7 @@
-"""The bench: a scenario played against the real agent (and a scripted model), in a throwaway home."""
+"""The bench: a scenario played against the real agent (and a scripted model), in a throwaway home.
+
+测试台：一个场景，对着真实的 agent（和一个照剧本回答的模型）演一遍，在一个用完即弃的家目录里。
+"""
 
 from __future__ import annotations
 
@@ -58,6 +61,7 @@ def tool_names(model: ScriptedModel, call: int = 0) -> list[str]:
 
 
 # ---- what a trial reports --------------------------------------------------------------------------------
+# ---- 一次试验报告什么 ----
 async def test_a_message_gets_an_answer_the_way_a_channel_would_see_it(tmp_path):
     sc = scenario({"id": "ask", "message": "What time is it?"})
     trial, model = await play_with(tmp_path, sc, [[assistant_message("Soon.")]])
@@ -82,6 +86,7 @@ async def test_money_and_requests_are_summed_over_the_runs(tmp_path):
     trial, _ = await play_with(tmp_path, sc, steps, default_usage=usage(2_000_000, 0))
     assert trial.requests == 2
     assert trial.cost_usd == pytest.approx(sum(r.cost_usd for s in trial.steps for r in s.runs))
+    # 按和真实运行同一张表来计价
     assert trial.cost_usd > 0.5  # priced by the same table as a live run
 
 
@@ -113,6 +118,7 @@ async def test_a_run_that_ran_out_of_money_is_in_the_results_with_what_it_spent(
     assert [r.status for r in step.runs] == ["paused_budget"]
     assert step.tools == ["memory"] and len(step.failures) == 1
     assert "budget" in step.failures[0]
+    # 一次失败的运行花掉的，也算在内
     assert trial.cost_usd == step.runs[0].cost_usd > 5  # what a failed run spent is counted
     assert len(model.calls) == 1
 
@@ -153,6 +159,7 @@ async def test_a_message_sent_by_the_agent_is_delivered_with_its_urgency_and_too
     trial, _ = await play_with(tmp_path, sc, steps)
     [step] = trial.steps
     assert [(m.text, m.urgency) for m in step.messages] == [("Smoke!", "urgent")]
+    # 按它们被调用的顺序
     assert step.tools == ["memory", "send_message"]  # in the order they were called
     assert [r.status for r in step.runs] == ["completed"]
 
@@ -192,7 +199,7 @@ async def test_an_outside_event_reaches_the_agent_as_untrusted_data_with_one_too
     assert "Summarise it." in seen
     assert (
         "route 'github' (issues)" in seen
-    )  # the route and the kind of event, in the agent's words
+    )  # the route and the kind of event, in the agent's words / 路由和事件的种类，用 agent 的话说
     assert tool_names(model) == ["send_message"]
 
 
@@ -210,6 +217,7 @@ async def test_a_message_step_may_speak_in_a_conversation_of_its_own(tmp_path):
 
 
 # ---- the parts the steps are built from --------------------------------------------------------------------
+# ---- 各个步骤是用什么部件搭成的 ----
 def make_app(tmp_path: Path):
     paths = Paths(home=tmp_path / "home")
     paths.ensure()
@@ -236,6 +244,7 @@ async def test_working_through_one_conversation_leaves_the_others_waiting(tmp_pa
             )
         )
         assert await bench._drain(app, "main") == []
+        # 另一场对话的那个
         assert app.inbox.counts()["pending"] == 1  # the one for the other conversation
     finally:
         await app.stop_services()
@@ -278,9 +287,11 @@ async def test_delivery_goes_on_while_messages_come_out_and_is_bounded(monkeypat
 
     monkeypatch.setattr(bench, "Dispatcher", Dispatcher)
     assert await bench._deliver(object()) == []
+    # 两个发送了东西，一个发现什么都没剩
     assert Dispatcher.passes == 3  # two that sent something, one that found nothing left
     Dispatcher.passes, Dispatcher.productive = 0, 10**6
     await bench._deliver(object())
+    # 一个永远不会枯竭的渠道，不会被等待
     assert Dispatcher.passes == 10  # a channel that never runs dry is not waited for
 
 
@@ -297,6 +308,7 @@ def test_the_runs_of_a_conversation_are_listed_oldest_first_from_a_bounded_look_
 
 
 async def test_seeded_messages_are_all_delivered_before_the_first_step(tmp_path):
+    # 比一遍投递花的时间更长
     earlier = [f"Earlier message {n}" for n in range(25)]  # more than one delivery pass takes
     sc = scenario(
         {"id": "tick", "timer": {"name": "daily", "prompt": "Check."}}, seed={"sent": earlier}
@@ -317,6 +329,7 @@ async def test_what_is_seeded_is_written_as_utf8(tmp_path):
 
 
 # ---- the seed -------------------------------------------------------------------------------------------------
+# ---- 种子 ----
 async def test_the_seed_is_in_place_before_the_first_step(tmp_path):
     sc = scenario(
         {"id": "ask", "message": "hi"},
@@ -334,6 +347,7 @@ async def test_the_seed_is_in_place_before_the_first_step(tmp_path):
     assert (home / "memory/state/tasks/trip.md").read_text() == "# Trip\nstatus: open\n"
     assert (home / "workspace/inbox/report.txt").read_text() == "quarterly numbers"
     assert "Always answer in Chinese." in model.calls[0].system_instructions
+    # 未完成的任务被列出来了
     assert "trip.md" in model.calls[0].system_instructions  # the open task is listed
     for rel in ("memory/preferences/instructions.md", "workspace/inbox/report.txt"):
         assert stat.S_IMODE((home / rel).stat().st_mode) == 0o600
@@ -351,6 +365,7 @@ async def test_what_the_agent_told_the_owner_earlier_is_in_the_history_not_in_th
 
 
 # ---- the configuration -------------------------------------------------------------------------------------
+# ---- 配置 ----
 def owner_config() -> Config:
     return Config.model_validate(
         {
@@ -375,6 +390,7 @@ def test_only_the_owners_thinking_settings_are_carried_into_a_trial():
     )
     assert (cfg.budget.per_run_usd, cfg.budget.daily_usd) == (2.0, 9.0)
     assert cfg.memory.index_max_lines == 33
+    # 默认值，不是主人的
     assert cfg.web.enabled is False and cfg.webhooks.enabled is False  # defaults, not the owner's
 
 
@@ -421,10 +437,12 @@ def test_a_cap_can_only_lower_what_a_trial_may_spend():
     assert (low.budget.per_run_usd, low.budget.daily_usd) == (0.4, 0.4)
     high = eval_config(owner_config(), scenario(), cap_usd=50)
     assert (high.budget.per_run_usd, high.budget.daily_usd) == (2.0, 9.0)
+    # 没有上限，没有变化
     assert eval_config(owner_config(), scenario()).budget.daily_usd == 9.0  # no cap, no change
     bare = eval_config(None, scenario(), cap_usd=0.3)
     assert (bare.budget.per_run_usd, bare.budget.daily_usd) == (0.3, 0.3)
     roomy = eval_config(None, scenario(), cap_usd=500)
+    # 什么都没设，除了默认值之外什么都没抬高
     assert roomy.budget == Config().budget  # nothing set, nothing raised past the defaults
 
 
@@ -447,6 +465,7 @@ async def test_the_delivery_rules_of_the_owner_do_not_hold_a_message_back(tmp_pa
 
 
 # ---- when it goes wrong -----------------------------------------------------------------------------------------
+# ---- 出了问题的时候 ----
 async def test_a_run_that_fails_is_recorded_and_not_retried(tmp_path):
     sc = scenario({"id": "ask", "message": "hi"})
 

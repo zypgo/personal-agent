@@ -1,4 +1,7 @@
-"""What the deployed control plane refuses, however it was configured or started."""
+"""What the deployed control plane refuses, however it was configured or started.
+
+部署的控制面拒绝什么，不管它是怎样配置或者怎样启动的。
+"""
 
 from __future__ import annotations
 
@@ -47,6 +50,7 @@ def test_a_startup_without_a_secure_public_address_is_refused():
 
 def test_administrator_commands_are_held_to_the_same_checks_as_the_service(tmp_path, monkeypatch):
     # `main` changes the umask and the environment of the whole process; give both back.
+    # `main` 会改变整个进程的 umask 和环境；把两者都还回去。
     previous = os.umask(0o077)
     monkeypatch.setenv("PA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("PA_CONTROL_ONLY", "1")

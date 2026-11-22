@@ -4,6 +4,13 @@ The owner opens the same folder in Obsidian, so the night works in it like a car
 start a short note or add to one it wrote itself, it never rewrites, it leaves the owner's own
 notes untouched (a new note that links to them already appears beside them), it starts only a few
 notes a night, and whatever it added is taken back when the pass is undone or does not finish.
+
+夜间的那一遍，和知识库。
+
+主人用 Obsidian 打开的是同一个文件夹，所以夜里的这一遍，在里面像一位小心的客人那样工作：它可以新开一
+条简短的笔记，或者往它自己写的笔记里添加内容，绝不重写；主人自己的笔记它不碰（一条链接到它们的新笔记，
+已经会出现在它们旁边）；它一晚上只新开几条笔记；而它添加的任何东西，在这一遍被撤销或者没有完成时，都
+会被收回。
 """
 
 from __future__ import annotations
@@ -25,7 +32,10 @@ def note_call(call_id: str, path: str, text: str, mode: str = "create", **more: 
 
 
 def shown(model) -> str:
-    """Everything the model was told on its last call, tool results included."""
+    """Everything the model was told on its last call, tool results included.
+
+    模型在它最近一次调用里被告知的一切，包括工具结果。
+    """
     return "\n".join(
         str(item.get("output") or item.get("content") or "") for item in model.calls[-1].input
     )
@@ -45,6 +55,7 @@ def plain(**dreaming) -> Config:
 
 
 # ---- what the night may do in the owner's notes -----------------------------------------------
+# ---- 夜里可以在主人的笔记里做什么 ----
 async def test_the_night_starts_a_note_and_adds_to_it_but_never_rewrites(make_app, clock):
     model = ScriptedModel(
         [
@@ -164,11 +175,13 @@ def test_the_rules_hold_for_the_store_itself_not_only_the_prompt(make_app):
         with pytest.raises(VaultError):
             vault.write(path, "x", actor=Actor.DREAM)
     # the day-time assistant keeps the lighter rules it always had
+    # 白天的助手，保持它一直有的那些较轻的规则
     vault.write("wiki/我的.md", "白天加的。", mode="append", actor=Actor.AGENT)
     assert "白天加的" in vault.read("wiki/我的.md", actor=Actor.USER).text
 
 
 # ---- taking it back ---------------------------------------------------------------------------
+# ---- 把它收回 ----
 async def test_a_night_that_does_not_finish_takes_its_notes_back(make_app, clock):
     model = ScriptedModel(
         [[note_call("c1", "wiki/预算流程.md", "# 预算流程")], RuntimeError("provider exploded")]
@@ -231,6 +244,7 @@ async def test_what_someone_edited_afterwards_is_not_taken_back(make_app, clock)
 
 
 # ---- what it is shown -------------------------------------------------------------------------
+# ---- 它被展示什么 ----
 def test_the_digest_lists_captured_notes_that_nothing_points_to(make_app):
     app = make_app(config=config())
     path, _ = app.vault.capture(
@@ -304,6 +318,7 @@ async def test_the_night_is_told_how_to_use_the_notes_only_when_it_has_them(make
     await night(app, clock)
     told = model.calls[0].system_instructions
     assert "The knowledge base, at night" in told and "You can add; you cannot change" in told
+    # 那是给主人的对话用的
     assert "Look before you answer" not in told  # that is for the owner's conversations
 
 

@@ -5,6 +5,12 @@ imports it itself, when it runs; everything else (the command tree, the help tex
 parsing) stays light. A stray top-level import in any command module would silently bring the
 slowness back, so each is checked here, in a fresh interpreter (this process has long since loaded
 the SDK).
+
+`pa` 立刻就有回应：启动它、`--help` 和 shell 补全，都不能加载模型 SDK。
+
+SDK（`agents`、`openai`、`mcp`）导入就要差不多一秒。需要它的命令，在运行时自己导入；其他一切（命令树、
+帮助文字、参数解析）都保持轻量。任何一个命令模块里一个多余的顶层导入，都会悄悄把慢带回来，所以每一个
+都在这里检查，在一个全新的解释器里（这个进程早已加载了 SDK）。
 """
 
 from __future__ import annotations
@@ -81,6 +87,7 @@ def test_every_command_has_help_and_asking_for_it_does_not_load_the_model_sdk():
         "top of its module instead of inside the command that needs it"
     )
     # The walk must really have visited the tree, not an empty one.
+    # 这次遍历必须真的走过了整棵树，而不是一棵空的。
     names = set(walked["commands"])
     assert {"ask", "chat", "serve", "timers add", "memory view", "mcp list"} <= names, names
 

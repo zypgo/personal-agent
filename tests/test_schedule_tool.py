@@ -1,4 +1,7 @@
-"""The `schedule` tool and `send_message(after_sent=...)`, exercised through real runs."""
+"""The `schedule` tool and `send_message(after_sent=...)`, exercised through real runs.
+
+`schedule` 工具和 `send_message(after_sent=...)`，通过真实的运行来检验。
+"""
 
 from __future__ import annotations
 
@@ -29,7 +32,10 @@ class FakeChannel:
 
 
 def full(**args) -> dict:
-    """Every parameter, as a strict function schema expects."""
+    """Every parameter, as a strict function schema expects.
+
+    每一个参数，都像严格的函数 schema 所期望的那样。
+    """
     base = dict(
         action="create", name=None, prompt=None, delay_minutes=None, at=None, cron=None,
         timezone=None, session="own",
@@ -52,6 +58,7 @@ async def ask(app, text="please"):
 
 
 # ---- one-off reminders ----------------------------------------------------------------------
+# ---- 一次性的提醒 ----
 async def test_a_reminder_is_created_without_asking_the_owner(make_app, clock):
     args = full(name="call-mom", prompt="Remind the owner to call mom.", delay_minutes=90)
     model = ScriptedModel([[call(args)], [assistant_message("I will remind you.")]])
@@ -74,6 +81,7 @@ async def test_at_is_read_in_the_owners_timezone(make_app):
     model = ScriptedModel([[call(args)], [assistant_message("ok")]])
     app = make_app(model, config=cfg)
     await ask(app)
+    # UTC+8 的 09:00
     expected = datetime(2023, 12, 2, 1, 0, tzinfo=UTC).timestamp()  # 09:00 in UTC+8
     assert app.timers.get("standup").due_at == expected
 
@@ -125,12 +133,14 @@ async def test_a_reminder_set_after_reading_outside_content_carries_no_owner_aut
     install(app, Spy())
     [result] = await ask(app)
 
+    # 一次提醒是无害的：不问任何问题
     assert result.outcome.status == "completed"  # a reminder is harmless: no question asked
     assert app.timers.get("note").trust is Trust.UNTRUSTED
     assert "without owner authority" in last_output(app)
 
 
 # ---- recurring jobs ---------------------------------------------------------------------------
+# ---- 重复的任务 ----
 async def test_a_recurring_job_is_a_standing_authorization_and_waits_for_the_owner(make_app):
     args = full(name="brief", prompt="Send the morning brief.", cron="0 8 * * *", timezone="UTC")
     model = ScriptedModel([[call(args)], [assistant_message("Scheduled the brief.")]])
@@ -138,10 +148,12 @@ async def test_a_recurring_job_is_a_standing_authorization_and_waits_for_the_own
     [result] = await ask(app, "send me a brief every morning")
 
     assert result.outcome.status == "awaiting_approval"
+    # 在主人同意之前，什么都不存在
     assert app.timers.get("brief") is None  # nothing exists until the owner agrees
     [approval] = app.approvals.pending()
     assert approval.summary == (
         "create brief 0 8 * * * | prompt (23 characters): Send the morning brief."
+        # 提示词就是一个重复任务可以做的全部：主人会读它
     )  # the prompt is the whole of what a recurring job may do: the owner reads it
 
     app.approvals.decide(approval.id, True, by="owner")
@@ -158,6 +170,7 @@ async def test_a_recurring_job_that_cannot_work_is_not_put_to_the_owner(make_app
     app = make_app(ScriptedModel(steps))
     [result] = await ask(app)
 
+    # 没有任何东西被暂停；模型看到了错误
     assert result.outcome.status == "completed"  # nothing suspended; the model saw the error
     assert app.approvals.pending() == []
     assert "not a valid 5-field cron" in last_output(app) and last_output(app).startswith("Error")
@@ -188,14 +201,15 @@ async def test_listing_and_cancelling_need_no_approval(make_app):
 
 async def test_mistakes_come_back_as_errors_the_model_can_fix(make_app):
     cases = [
-        full(name="x", prompt="p"),  # no time given
+        full(name="x", prompt="p"),  # no time given / 没有给时间
+        # 给了两个时间
         full(name="x", prompt="p", delay_minutes=5, cron="0 8 * * *"),  # two times given
-        full(prompt="p", delay_minutes=5),  # no name
-        full(name="x", delay_minutes=5),  # no prompt
-        full(name="x", prompt="p", cron="every day"),  # bad cron
-        full(name="x", prompt="p", cron="* * * * *"),  # too frequent
-        full(name="x", prompt="p", at="tomorrow morning"),  # not ISO
-        full(name="x", prompt="p", delay_minutes=-5),  # in the past
+        full(prompt="p", delay_minutes=5),  # no name / 没有名字
+        full(name="x", delay_minutes=5),  # no prompt / 没有提示词
+        full(name="x", prompt="p", cron="every day"),  # bad cron / 坏的 cron
+        full(name="x", prompt="p", cron="* * * * *"),  # too frequent / 太频繁
+        full(name="x", prompt="p", at="tomorrow morning"),  # not ISO / 不是 ISO 格式
+        full(name="x", prompt="p", delay_minutes=-5),  # in the past / 在过去
         full(action="cancel", name="ghost"),
     ]
     steps = [[call(args, f"c{i}")] for i, args in enumerate(cases)] + [[assistant_message("hm")]]
@@ -258,6 +272,7 @@ async def test_after_sent_edits_are_applied_only_after_delivery_is_confirmed(mak
     app.timers.tick()
     await drain(app)
 
+    # 已排队，尚未应用
     assert app.memory.read_text("/memories/state/bookmark.md") is None  # queued, not yet applied
     [message] = [m for m in app.outbox.recent() if m.kind == "message"]
     assert message.on_sent[0]["path"] == "/memories/state/bookmark.md"
@@ -282,12 +297,12 @@ async def test_a_bad_after_sent_edit_is_refused_before_anything_is_queued(make_a
     bad = [
         edit(
             command="create", path="/memories/preferences/rules.md", file_text="x"
-        ),  # not writable
+        ),  # not writable / 不可写
         edit(
             command="create", path="/memories/state/n.md", file_text="key sk-" + "c" * 30
-        ),  # secret
-        edit(command="create", path="/memories/state/n.md"),  # missing text
-        edit(command="create", path="/etc/passwd", file_text="x"),  # outside memory
+        ),  # secret / 秘密
+        edit(command="create", path="/memories/state/n.md"),  # missing text / 缺少文字
+        edit(command="create", path="/etc/passwd", file_text="x"),  # outside memory / 在记忆之外
     ]
     steps = [[send("hello", [e], f"m{i}")] for i, e in enumerate(bad)] + [[assistant_message("hm")]]
     app = make_app(ScriptedModel(steps))

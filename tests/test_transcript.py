@@ -8,7 +8,7 @@ from personal_agent.core.transcript import Transcript
 
 
 def delivered(db, clock, text="hi", **kw):
-    """An outbox message, as a channel would receive it."""
+    """An outbox message, as a channel would receive it.  一条发件箱消息，就像渠道会收到的那样。"""
     outbox = Outbox(db, clock)
     kw.setdefault("channel", "telegram")
     message_id = outbox.enqueue(session_key="main", text=text, **kw)
@@ -37,6 +37,7 @@ def test_a_delivered_message_is_recorded_once_whatever_happens_next(db, clock):
     assert first is not None
     assert (first.direction, first.channel, first.text) == ("out", "telegram", "Your brief")
     assert first.meta["urgency"] == "urgent"
+    # 第二次投递尝试，什么也不加
     assert transcript.add_out(message) is None  # a second delivery attempt adds nothing
     assert len(transcript.latest()) == 1
 
@@ -54,6 +55,7 @@ def test_approval_requests_keep_the_ids_the_buttons_need(db, clock):
 def test_history_is_read_in_order_in_pages(db, clock):
     transcript = Transcript(db, clock)
     ids = [transcript.add_in("cli", f"m{n}").id for n in range(7)]
+    # 最新的，最旧的在前
     assert [t.text for t in transcript.latest(3)] == ["m4", "m5", "m6"]  # newest, oldest first
     assert [t.text for t in transcript.latest(3, before=ids[4])] == ["m1", "m2", "m3"]
     assert [t.text for t in transcript.after(ids[4])] == ["m5", "m6"]
@@ -71,6 +73,7 @@ def test_the_channel_the_owner_last_spoke_on(db, clock):
     transcript = Transcript(db, clock)
     assert transcript.last_in_channel() is None
     transcript.add_in("telegram", "a")
+    # 我们说过的，不算数
     transcript.add_out(delivered(db, clock, channel="web"))  # what we said does not count
     assert transcript.last_in_channel() == "telegram"
     transcript.add_in("web", "b")

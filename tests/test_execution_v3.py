@@ -1,4 +1,7 @@
-"""Real database transitions for interrupted node execution and collaboration scope."""
+"""Real database transitions for interrupted node execution and collaboration scope.
+
+被打断的节点执行和协作范围的真实数据库转换。
+"""
 
 from __future__ import annotations
 
@@ -319,6 +322,7 @@ def test_membership_rejoin_cannot_revive_approved_or_running_work(jobs):
     second = submit(jobs, request_id="second")
     job = second["jobs"][0]
     jobs.approve_job(job["id"], actor_id="owner", plan_hash=job["plan_hash"])
+    # 被撤销，然后以一个新的成员资格版本重新加入
     authorization["membership"] = 3  # revoked, then rejoined under a new membership version
     assert not jobs.authorized(task["id"])
     assert jobs.claim("node-a", CAPABILITIES) is None
@@ -411,6 +415,7 @@ def test_log_ring_keeps_recent_cumulative_output_and_cursor_resume(jobs):
     assert logs[-1]["sequence"] == 19
     assert jobs.logs(env["attempt_id"], after=18)[0]["text"] == "snapshot 19"
     # A stale reconnect cannot insert an old snapshot or regress the durable sequence.
+    # 一次过期的重新连接，不能插入一份旧快照，也不能让持久的序号倒退。
     jobs.observe(env["attempt_id"], 1, node_id="node-a", state="running", sequence=1, stdout="old")
     assert jobs.get_attempt(env["attempt_id"])["log_sequence"] == 19
 
@@ -439,7 +444,7 @@ def test_artifact_collection_is_atomic_with_receipt_and_dedupes(jobs, tmp_path, 
     assert jobs.db.scalar("SELECT COUNT(*) FROM artifacts") == 1
     assert (
         jobs.db.scalar("SELECT COUNT(*) FROM outbox") == 2
-    )  # immutable file and completion notice
+    )  # immutable file and completion notice / 不可变的文件和完成通知
     assert (
         jobs.get_job(env["job_id"])["result"]["artifacts"][0]["sha256"]
         == hashlib.sha256(b"result").hexdigest()
@@ -513,6 +518,7 @@ def test_structured_input_pauses_dispatch_and_answer_never_changes_approved_plan
         )
     env = jobs.claim("node-a", CAPABILITIES)
     assert env["plan_hash"] == job["plan_hash"] and env["command"] == "printf hello"
+    # 回答不可能启动一个模型循环
     assert jobs.db.scalar("SELECT COUNT(*) FROM events") == 0  # answering cannot start a model loop
 
 

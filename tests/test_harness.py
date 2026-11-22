@@ -1,4 +1,7 @@
-"""End-to-end tests of the harness with a scripted model (no network, no API key)."""
+"""End-to-end tests of the harness with a scripted model (no network, no API key).
+
+用一个照剧本回答的模型，对运行框架做的端到端测试（没有网络，没有 API 密钥）。
+"""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ def tool_names(model: ScriptedModel, call: int = 0) -> list[str]:
 
 
 # ---- the basic loop ---------------------------------------------------------------------
+# ---- 基本循环 ----
 async def test_owner_message_gets_a_reply_in_the_outbox(make_app):
     model = ScriptedModel(
         [
@@ -55,6 +59,7 @@ async def test_the_user_item_carries_time_trigger_and_text(make_app):
     text = text_of(first)
     assert first["role"] == "user"
     assert "<context>" in text
+    # ManualClock 从 1_700_000_000 开始
     assert "now: 2023-11-14" in text  # ManualClock starts at 1_700_000_000
     assert "trigger: message from owner via cli" in text
     assert text.endswith("what time is it?")
@@ -121,6 +126,7 @@ async def test_empty_final_answer_gets_an_explicit_notice(make_app):
 
 
 # ---- what the model is told -------------------------------------------------------------
+# ---- 模型被告知什么 ----
 async def test_preferences_are_reread_on_every_run(make_app):
     model = ScriptedModel([[assistant_message("one")], [assistant_message("two")]])
     app = make_app(model)
@@ -166,12 +172,14 @@ async def test_unreadable_preferences_stop_the_run_before_anything_is_written(ma
     assert not model.calls
     assert app.sessions.items("main") == []
     event = app.inbox.get(1)
+    # 不是消息的错
     assert event["status"] == "pending" and event["attempts"] == 0  # not the message's fault
     [notice] = app.outbox.recent()
     assert "偏好" in notice.text
 
 
 # ---- trust and profiles -----------------------------------------------------------------
+# ---- 信任和配置档 ----
 async def test_untrusted_runs_have_no_memory_tool_and_see_fenced_content(make_app):
     model = ScriptedModel([[assistant_message("noted")]])
     app = make_app(model)
@@ -234,10 +242,12 @@ async def test_owner_runs_get_the_full_tool_set(make_app):
         "web_search",
         "workspace_capabilities",
         "write_file",
+        # 没有 `shell`：测试 app 没有沙箱，所以不提供
     ]  # no `shell`: the test app has no sandbox, so none is offered
 
 
 # ---- background runs --------------------------------------------------------------------
+# ---- 后台运行 ----
 async def test_background_run_is_silent_unless_it_sends_a_message(make_app):
     model = ScriptedModel([[assistant_message("Nothing worth reporting.")]])
     app = make_app(model)
@@ -298,6 +308,7 @@ async def test_interactive_runs_also_get_send_message_without_double_delivery(ma
 
 
 # ---- crash recovery and idempotence -----------------------------------------------------
+# ---- 崩溃恢复和幂等 ----
 async def test_a_failed_run_resumes_without_duplicating_the_owners_message(make_app, clock):
     model = ScriptedModel(
         [
@@ -314,7 +325,7 @@ async def test_a_failed_run_resumes_without_duplicating_the_owners_message(make_
     assert first.failure is not None and not first.failure.environmental
     assert app.runs.recent(1)[0].status == "failed"
 
-    clock.advance(30)  # past the first backoff
+    clock.advance(30)  # past the first backoff / 越过第一次退避
     second = await worker.run_once()
     assert second.outcome.status == "completed"
 
@@ -324,13 +335,18 @@ async def test_a_failed_run_resumes_without_duplicating_the_owners_message(make_
     assert any(RESUME_NOTE in t for t in user_texts)
     assert roles(items).count("function_call") == roles(items).count("function_call_output") == 1
     # The owner is told once that the first attempt failed, then gets the real answer.
+    # 主人被告知一次：第一次尝试失败了，然后得到真正的回答。
     sent = [m.text for m in sorted(app.outbox.recent(), key=lambda m: m.id)]
     assert sent == ["出了点问题。我会自动再试一次。", "recovered"]
 
 
 async def test_a_wake_up_that_is_tried_again_does_not_queue_the_same_message_twice(make_app, clock):
     """The model asks to send the brief, then the run dies; the retry asks again. The owner gets
-    one brief: what a run queues is deduplicated by the events that woke it, not by the attempt."""
+    one brief: what a run queues is deduplicated by the events that woke it, not by the attempt.
+
+    模型要求发出简报，然后运行死了；重试又要求了一次。主人得到一份简报：一次运行排队的东西，是按唤醒
+    它的那些事件去重的，而不是按尝试。
+    """
     model = ScriptedModel(
         [
             [function_call("send_message", {"text": "Your brief."}, call_id="s1")],
@@ -373,13 +389,17 @@ async def test_the_same_message_in_a_later_wake_up_is_a_new_message(make_app, cl
 
 async def test_an_event_that_was_already_answered_is_not_run_again(make_app, clock):
     """The worker died after the run finished but before it said so. The event comes back when the
-    lease runs out; answering it a second time would be the owner's problem."""
+    lease runs out; answering it a second time would be the owner's problem.
+
+    工作者在运行结束之后、说出来之前死了。事件在租约用完时回来；第二次回答它，就会是主人的麻烦。
+    """
     model = ScriptedModel([[assistant_message("Hello!")], [assistant_message("Hello again!")]])
     app = make_app(model)
     app.inbox.add(owner_message("hi"))
     harness = Harness(app)
 
     first = app.inbox.claim("worker-1")
+    # 而工作者就死在这里
     assert (await harness.run(first)).status == "completed"  # and the worker dies right here
     clock.advance(app.inbox.lease_s + 1)
     second = app.inbox.claim("worker-2")
@@ -397,6 +417,7 @@ async def test_only_the_new_events_of_a_batch_that_comes_back_are_run(make_app, 
     app = make_app(model)
     app.inbox.add(owner_message("first"))
     harness = Harness(app)
+    # 工作者在完成这一批之前死了
     await harness.run(app.inbox.claim("worker-1"))  # the worker dies before it completes the batch
     clock.advance(app.inbox.lease_s + 1)
     app.inbox.add(owner_message("second"))
@@ -412,7 +433,10 @@ async def test_only_the_new_events_of_a_batch_that_comes_back_are_run(make_app, 
 
 async def test_the_answer_and_the_end_of_the_run_are_one_commit(make_app, clock, monkeypatch):
     """If closing the run fails, the answer must not have been queued: after the retry the owner
-    gets one answer, not two."""
+    gets one answer, not two.
+
+    如果关闭这次运行失败了，回答就不能已经排进队：重试之后，主人得到一个回答，而不是两个。
+    """
     model = ScriptedModel([[assistant_message("Hello!")], [assistant_message("Hello!")]])
     app = make_app(model)
     app.inbox.add(owner_message("hi"))
@@ -424,6 +448,7 @@ async def test_the_answer_and_the_end_of_the_run_are_one_commit(make_app, clock,
     monkeypatch.setattr(app.runs, "finish", broken)
     first = await Worker(app).run_once()
     assert first.failure is not None
+    # 没有任何东西停在半路
     assert [m for m in app.outbox.recent() if m.kind == "message"] == []  # nothing half-way
 
     monkeypatch.setattr(app.runs, "finish", finish)
@@ -470,6 +495,7 @@ async def test_step_limit_ends_the_run_tells_the_owner_and_does_not_retry(make_a
 
 
 # ---- failures are attributed correctly --------------------------------------------------
+# ---- 失败被正确地归因 ----
 async def test_a_missing_api_key_does_not_use_up_an_attempt_and_tells_the_owner_once(
     make_app, clock
 ):
@@ -486,6 +512,7 @@ async def test_a_missing_api_key_does_not_use_up_an_attempt_and_tells_the_owner_
     assert first.failure.environmental
     event = app.inbox.get(1)
     assert event["status"] == "pending" and event["attempts"] == 0
+    # 什么都没写，所以之后的重试是干净的
     assert app.sessions.items("main") == []  # nothing was written, so a later retry is clean
 
     clock.advance(400)
@@ -504,7 +531,7 @@ async def test_an_event_that_keeps_failing_is_given_up_on_and_the_owner_is_told(
     for _ in range(app.inbox.max_attempts):
         await worker.run_once()
         clock.advance(400)
-    await worker.run_once()  # claim reaps the exhausted event
+    await worker.run_once()  # claim reaps the exhausted event / 认领会收割已耗尽的事件
 
     assert app.inbox.counts()["dead"] == 1
     assert any("放弃" in m.text for m in app.outbox.recent())
@@ -526,6 +553,7 @@ async def test_nothing_to_do_returns_none(make_app):
 
 
 # ---- sessions and ordering --------------------------------------------------------------
+# ---- 会话和顺序 ----
 async def test_messages_that_arrive_together_are_handled_in_one_run_in_order(make_app):
     model = ScriptedModel([[assistant_message("both seen")]])
     app = make_app(model)
@@ -534,6 +562,7 @@ async def test_messages_that_arrive_together_are_handled_in_one_run_in_order(mak
     await Worker(app).run_once()
 
     users = [text_of(i) for i in model.calls[0].input if i.get("role") == "user"]
+    # 上下文只放在第一条
     assert users[0].endswith("first") and users[1] == "second"  # context only on the first item
     assert len(model.calls) == 1
 
@@ -588,6 +617,7 @@ def test_the_memory_tool_schema_works_in_strict_mode():
 
 
 # ---- replaying stored reasoning ---------------------------------------------------------
+# ---- 回放存下来的推理 ----
 def _seed_a_past_turn_with_reasoning(app) -> None:
     app.sessions.append(
         "main",
@@ -615,6 +645,7 @@ async def test_reasoning_item_ids_follow_the_configured_policy(make_app, policy,
     await Worker(app).run_once()
 
     [reasoning] = [i for i in model.calls[0].input if i.get("type") == "reasoning"]
+    # 两种情况下都按存储的样子回放
     assert reasoning["encrypted_content"] == "opaque"  # replayed as stored either way
     assert ("id" in reasoning) is id_kept
 
@@ -638,4 +669,4 @@ async def test_the_model_sees_a_bounded_window_of_a_long_conversation(make_app):
     assert len(seen) <= 20
     assert text_of(seen[-1]).endswith("the new question")
     assert "old question 0" not in " ".join(text_of(i) for i in seen)
-    assert len(app.sessions.items("main")) > 80  # the log itself is untouched
+    assert len(app.sessions.items("main")) > 80  # the log itself is untouched / 日志本身没动过

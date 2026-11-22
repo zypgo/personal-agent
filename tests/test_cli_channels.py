@@ -1,4 +1,7 @@
-"""`pa channels`: who may use the chat channels, and checking that Telegram is reachable."""
+"""`pa channels`: who may use the chat channels, and checking that Telegram is reachable.
+
+`pa channels`：谁可以使用聊天渠道，以及检查 Telegram 能不能连上。
+"""
 
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ def ready(wired, monkeypatch):
 
 
 # ---- the overview -----------------------------------------------------------------------------
+# ---- 总览 ----
 def test_the_overview_says_telegram_is_off_and_how_to_turn_it_on(ready):
     ready()
     out = flat(invoke("channels").output)
@@ -43,7 +47,7 @@ def test_switched_on_with_a_token_the_overview_says_on(ready, monkeypatch):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", TOKEN)
     out = flat(invoke("channels").output)
     assert " on " in out and "not set" not in out
-    assert TOKEN not in out  # the value never leaves the environment
+    assert TOKEN not in out  # the value never leaves the environment / 这个值从不离开环境
 
 
 def test_the_overview_counts_approved_accounts_and_flags_waiting_ones(ready):
@@ -61,6 +65,7 @@ def test_the_overview_includes_the_web_page_and_its_browsers(wired):
     app.web_auth.redeem(app.web_auth.invite("phone").code)
     app.web_auth.invite("laptop")
     out = flat(invoke("channels").output)
+    # 一个已配对的浏览器，一条等待中的链接
     assert "web on (`pa web`) 1 1" in out  # one paired browser, one link waiting
 
 
@@ -124,6 +129,7 @@ def test_a_code_for_another_channel_is_not_accepted_here(ready):
     result = invoke("channels", "approve", "telegram", request.code)
     assert result.exit_code == 1 and "belongs to web" in result.output
     assert not app.pairing.is_approved("web", "99")
+    # 对正确的渠道，仍然在那里
     assert app.pairing.peek(request.code) is not None  # still there for the right channel
 
 
@@ -210,7 +216,7 @@ def test_the_test_command_needs_a_token(ready, telegram):
     assert "TELEGRAM_BOT_TOKEN is not set" in out and "Put TELEGRAM_BOT_TOKEN=..." in out
     assert "".join(str(app.paths.env_file).split()) in "".join(
         out.split()
-    )  # rich may wrap a long path
+    )  # rich may wrap a long path / rich 可能会折一个长路径
     assert telegram.calls == []
 
 

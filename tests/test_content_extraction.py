@@ -1,4 +1,7 @@
-"""The maintained article reader must preserve the application's privacy and fallback rules."""
+"""The maintained article reader must preserve the application's privacy and fallback rules.
+
+那个维护中的文章阅读器，必须守住应用的隐私和回退规则。
+"""
 
 from __future__ import annotations
 

@@ -6,6 +6,13 @@ matter: words are only ever text to look for (never search syntax), Chinese work
 short words still work, the index never disagrees with the table, a SQLite without FTS5 still
 searches, and what comes back is fenced past text that cannot step out of its fence. Untrusted
 runs get no access to it.
+
+找到很久以前说过的话。
+
+模型看到的是被裁剪过的会话（做过总结，或者为它自己的一次唤醒而重置过），所以主人和 agent 之间交换的
+每一条消息的记录，都可以按需搜索。要紧的性质是：词永远只是要去找的文字（绝不是搜索语法），中文不需要
+空格也能用，很短的词也能用，索引绝不会和表不一致，没有 FTS5 的 SQLite 照样能搜，而返回的内容，是被围
+起来的过往文字，不可能跳出它的围栏。不受信任的运行，没有访问它的权限。
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from tooling import Spy, drain, install
 
 
 # ---- the transcript -----------------------------------------------------------------------------
+# ---- 记录 ----
 @pytest.fixture
 def history(db):
     return Transcript(db, ManualClock())
@@ -84,13 +92,16 @@ def test_words_shorter_than_three_characters_are_found_by_scanning(db, history):
     put(db, "let's go home")
     put(db, "nothing here")
     assert found(history, "go") == ["let's go home"]
+    # 短的词，不会把其余的藏起来
     assert found(history, "go home") == ["let's go home"]  # the short word does not hide the rest
 
 
 def test_chinese_is_found_without_spaces_at_two_and_more_characters(db, history):
     put(db, "我下周要去看牙医预约一下")
     put(db, "今天天气不错")
+    # 两个字符：扫描
     assert found(history, "牙医") == ["我下周要去看牙医预约一下"]  # two characters: scanned
+    # 四个：建了索引
     assert found(history, "牙医预约") == ["我下周要去看牙医预约一下"]  # four: indexed
     assert found(history, "天气") == ["今天天气不错"]
 
@@ -100,8 +111,10 @@ def test_search_syntax_is_only_text(db, history):
     put(db, "the dentist said hello")
     put(db, "zebra crossing")
     # NOT is a word to look for here, not an operator: only a message with both words matches.
+    # NOT 在这里是一个要去找的词，不是运算符：只有两个词都有的消息才会匹配。
     assert found(history, "NOT dentist") == ["I do not like the dentist"]
     # OR is two letters: a word to look for as well. Nothing says "dentist OR zebra".
+    # OR 是两个字母：同样是一个要去找的词。没有任何东西在说“dentist OR zebra”。
     assert found(history, "dentist OR zebra") == []
     for hostile in [
         'dentist"',
@@ -114,7 +127,7 @@ def test_search_syntax_is_only_text(db, history):
         "(((",
         "'",
     ]:
-        history.search(hostile)  # none of these may raise
+        history.search(hostile)  # none of these may raise / 这些里面没有一个可以抛出异常
 
 
 def test_a_stray_quote_inside_a_word_is_only_a_character(db, history):
@@ -151,6 +164,7 @@ def test_percent_and_underscore_in_a_short_word_are_only_text(db, history):
     put(db, "50 dollars")
     put(db, "ab and a_b")
     assert found(history, "5%") == ["got 5% off"]
+    # 不是通配符：它需要那个下划线
     assert found(history, "a_") == ["ab and a_b"]  # not a wildcard: it needs the underscore
 
 
@@ -180,7 +194,7 @@ def test_the_number_of_results_is_limited(db, history):
     for n in range(10):
         put(db, f"dentist visit number {n}")
     assert len(history.search("dentist", limit=3)) == 3
-    assert len(history.search("dentist")) == 8  # the default
+    assert len(history.search("dentist")) == 8  # the default / 默认值
 
 
 def test_a_result_says_which_message_it_is(db, history):
@@ -228,6 +242,7 @@ def test_without_the_index_the_same_messages_are_still_found_newest_first(db, hi
         "a different dentist on Friday",
         "the dentist is on Tuesday",
     ]
+    # 而且没有索引要跟着维护时，写入依然行得通
     put(db, "dentist again")  # and writing still works with no index to keep up
     assert found(history, "dentist")[0] == "dentist again"
 
@@ -242,7 +257,8 @@ def test_a_sqlite_without_fts5_skips_the_index_instead_of_failing_the_migration(
             raise sqlite3.OperationalError("no such module: fts5")
 
     conn = NoFts()
-    dbmod._transcript_search_index(conn)  # does not raise
+    dbmod._transcript_search_index(conn)  # does not raise / 不会抛出异常
+    # 它试了，被告知不行，别的一切都没碰
     assert len(conn.statements) == 1  # it tried, was told no, and left everything else alone
 
 
@@ -263,6 +279,7 @@ def test_a_function_can_be_a_migration_and_a_failing_one_leaves_no_trace(tmp_pat
 
 
 # ---- the words of a search --------------------------------------------------------------------
+# ---- 一次搜索的词 ----
 def test_search_terms_split_on_spaces_and_keep_quoted_phrases_whole():
     assert search_terms('dentist "next tuesday" budget') == ["dentist", "next tuesday", "budget"]
 
@@ -324,6 +341,7 @@ def test_around_something_that_is_not_a_message_is_empty(db, history):
 
 
 # ---- the tool ---------------------------------------------------------------------------------
+# ---- 工具 ----
 def search_call(call_id="s1", **kw):
     args = {"query": None, "who": "any", "days": None, "around": None, "limit": 8, **kw}
     return function_call("search_history", args, call_id=call_id)
@@ -375,6 +393,7 @@ async def test_results_are_shown_oldest_first_with_the_time_in_the_owners_zone(m
 
     text = results(app)["s1"]
     assert text.index("dentist: first") < text.index("dentist: second")
+    # 一个本地的日期和时间，而不是一个光秃秃的数字
     assert "1970-01-01" in text  # a local date and time, not a bare number
 
 
@@ -429,6 +448,7 @@ async def test_it_can_be_limited_to_what_you_sent_and_to_the_last_days(
     await ask(app)
 
     out = results(app)
+    # 我发的，被标成是我的，而不是主人的
     assert "| you via telegram]" in out["a"]  # what I sent is labelled as mine, not the owner's
     assert "sent by me recently" in out["a"] and "said by the owner" not in out["a"]
     assert "sent by me recently" in out["b"] and "said by the owner" not in out["b"]
@@ -438,7 +458,7 @@ async def test_around_shows_the_exchange_and_marks_the_message_asked_about(make_
     app = make_app(ScriptedModel([]))
     ids = [remembered(app, f"line {n}", at=1000.0 + n) for n in range(7)]
     model = ScriptedModel([[search_call(around=ids[3])], [assistant_message("ok")]])
-    app = make_app(model)  # same home: the messages are still there
+    app = make_app(model)  # same home: the messages are still there / 同一个家目录：消息依然在那里
     await ask(app)
 
     text = results(app)["s1"]
@@ -511,5 +531,6 @@ async def test_searching_reads_only_so_it_neither_asks_nor_taints_the_run(make_a
     [result] = await ask(app)
 
     # A tainted run would have to ask before running even a pre-approved command.
+    # 一个被污染的运行，即使是一条预先批准的命令，也得先询问才能运行。
     assert result.outcome.status == "completed" and spy.ran("shell") == ["git status --short"]
     assert app.approvals.pending() == []

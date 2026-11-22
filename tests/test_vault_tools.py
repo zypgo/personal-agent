@@ -1,4 +1,7 @@
-"""The knowledge base tools: what the assistant may find, read and write, and how it is told."""
+"""The knowledge base tools: what the assistant may find, read and write, and how it is told.
+
+知识库工具：助手可以找到、读取和写下什么，以及它是怎么被告知的。
+"""
 
 from __future__ import annotations
 
@@ -75,6 +78,7 @@ async def test_search_finds_notes_by_meaning_words_and_says_where_each_came_from
     assert "wiki/张三.md | 张三 | person" in result and "#财务" in result
     assert "raw/agents/Grok/" in result and "[outside]" in result
     only_owner = await call(vault_search_tool, context(app), query="报销")
+    # 没有任何来自外部的东西：运行保持干净
     assert not only_owner.untrusted  # nothing from outside: the run stays clean
     assert "[outside]" not in only_owner
     empty = await call(vault_search_tool, context(app), query="不存在的东西")

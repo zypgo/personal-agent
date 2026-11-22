@@ -1,4 +1,7 @@
-"""Permissions are revalidated at meaningful async and durable-write boundaries."""
+"""Permissions are revalidated at meaningful async and durable-write boundaries.
+
+权限在有意义的异步边界和持久写入的边界上，会被重新校验。
+"""
 
 from __future__ import annotations
 

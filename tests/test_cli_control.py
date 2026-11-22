@@ -1,4 +1,7 @@
-"""The owner's controls from the terminal: approvals, timers, audit, budget, the service."""
+"""The owner's controls from the terminal: approvals, timers, audit, budget, the service.
+
+主人在终端里的各种控制：审批、定时器、审计、预算、服务。
+"""
 
 from __future__ import annotations
 
@@ -21,7 +24,10 @@ def push(call_id: str = "c1", command: str = "git push origin main"):
 
 
 def suspended(wired, script):
-    """An app where the owner asked for something risky and the run is waiting for a yes."""
+    """An app where the owner asked for something risky and the run is waiting for a yes.
+
+    一个 app，主人在里面要求了有风险的事，而运行正在等一个“同意”。
+    """
     app = wired(ScriptedModel(script))
     spy = install(app, Spy())
     result = invoke("ask", "please push my branch")
@@ -44,6 +50,7 @@ def test_pa_approve_lets_the_paused_run_finish_in_this_terminal(wired):
     waiting = invoke("approvals")
     assert "git push origin main" in waiting.output and "#1" in waiting.output
 
+    # 只有一个在等，所以不需要编号
     result = invoke("approve")  # only one is waiting, so no number is needed
     assert result.exit_code == 0, result.output
     assert "Approved #1" in result.output and "Pushed it." in result.output
@@ -76,6 +83,7 @@ def test_with_several_waiting_the_owner_must_say_which(wired):
 
     one = invoke("approve", "1")
     assert "Approved #1" in one.output and [a.id for a in app.approvals.pending()] == [2]
+    # 只有在每个请求都得到回答之后，运行才会继续
     assert spy.ran() == []  # the run continues only after every request is answered
 
     rest = invoke("approve", "all")
@@ -87,16 +95,17 @@ def test_answering_twice_or_a_wrong_number_changes_nothing(wired):
     app, spy, _ = suspended(wired, [[push()], [assistant_message("ok")]])
     wrong = invoke("approve", "99")
     assert "There is no approval #99" in wrong.output
+    # 脚本必须能够分辨，什么都没有被批准
     assert wrong.exit_code == 1  # a script must be able to tell that nothing was approved
-    assert app.approvals.pending()  # still waiting
+    assert app.approvals.pending()  # still waiting / 仍在等待
 
     invoke("approve", "1")
     again = invoke("approve", "1")
     assert "Approval #1 is already approved" in again.output
-    assert again.exit_code == 0  # what was asked for is the case
+    assert again.exit_code == 0  # what was asked for is the case / 被要求的，正是这种情况
     contradicted = invoke("deny", "1")
     assert "already approved" in contradicted.output and contradicted.exit_code == 1
-    assert spy.ran("shell") == ["git push origin main"]  # ran once
+    assert spy.ran("shell") == ["git push origin main"]  # ran once / 运行了一次
 
 
 def test_saying_yes_when_nothing_is_waiting_is_not_an_error(wired):
@@ -131,7 +140,7 @@ def test_chat_can_approve_with_slash_commands(wired, capsys):
     conversation.chat_loop(app, "main", read_line=lambda _prompt: next(lines))
 
     output = capsys.readouterr().out
-    assert "git push origin main" in output  # the request, then the table
+    assert "git push origin main" in output  # the request, then the table / 先是请求，然后是表格
     assert "Approved #1" in output and "All pushed." in output
     assert spy.ran("shell") == ["git push origin main"]
 
@@ -172,7 +181,7 @@ def test_timers_can_be_added_listed_paused_resumed_and_cancelled(wired):
 
     added = invoke("timers", "add", "stretch", "Remind me to stretch.", "--in", "45m")
     assert added.exit_code == 0 and "Scheduled 'stretch'" in added.output
-    assert "pa serve" in added.output  # nothing runs it yet
+    assert "pa serve" in added.output  # nothing runs it yet / 还没有任何东西运行它
     brief = invoke("timers", "add", "brief", "Give me my morning brief.", "--cron", "0 8 * * 1-5")
     assert brief.exit_code == 0, brief.output
     assert app.timers.get("brief").created_by == "owner"
@@ -228,6 +237,7 @@ def test_timers_actions_on_unknown_timers_fail_politely(wired):
 
 
 # ---- audit and budget -------------------------------------------------------------------
+# ---- 审计和预算 ----
 def test_audit_shows_what_ran_and_how_the_policy_decided(wired):
     app = wired(
         ScriptedModel([[push("c1", "git status")], [assistant_message("clean")]]),
@@ -266,6 +276,7 @@ def test_budget_command_rejects_nonfinite_extensions(wired, amount):
 
 
 # ---- status and the service -------------------------------------------------------------
+# ---- 状态和服务 ----
 def test_status_says_when_nothing_is_running_and_what_is_waiting(wired):
     app, _, _ = suspended(wired, [[push()]])
     app.timers.add_followup(name="stretch", prompt="Stretch!", due_at=app.clock.now() + 600)
@@ -283,6 +294,7 @@ def test_status_recognises_the_background_service_by_its_heartbeat(wired):
     lock = EngineLock(app.paths.run_dir / LOCK_NAME)
     assert lock.acquire()
     try:
+        # 持有锁，但不发心跳
         assert daemon_state(app).kind == "terminal"  # holds the lock but sends no heartbeat
         app.db.kv_set(HEARTBEAT_KEY, f"{os.getpid()} {app.clock.now() - 5}")
         state = daemon_state(app)
@@ -290,6 +302,7 @@ def test_status_recognises_the_background_service_by_its_heartbeat(wired):
         assert "running in the background" in invoke("status").output
 
         app.db.kv_set(HEARTBEAT_KEY, f"{os.getpid()} {app.clock.now() - 3600}")
+        # 一个旧的心跳什么也证明不了
         assert daemon_state(app).kind == "terminal"  # an old heartbeat proves nothing
     finally:
         lock.release()

@@ -111,6 +111,7 @@ async def test_expired_inflight_receipt_requires_a_new_message(make_app):
     ingress = Ingress(app)
 
     # Simulate death after the durable claim but before its external call returns.
+    # 模拟在持久的认领之后、但在它的外部调用返回之前的死亡。
     class Crash(BaseException):
         pass
 

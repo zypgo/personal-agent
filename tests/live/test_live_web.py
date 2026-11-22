@@ -2,6 +2,11 @@
 
 Only synthetic data is used. Credentials and pairing tokens stay in memory; the subprocess
 gets its model key through its environment and neither its output nor its cookies are printed.
+
+一个真实的浏览器协议、真实的 serve 进程，以及跨越一次重启的两轮真实模型对话。
+
+只用合成数据。凭据和配对令牌只留在内存里；子进程通过环境变量拿到它的模型密钥，它的输出和它的 cookie
+都不会被打印。
 """
 
 from __future__ import annotations
@@ -38,7 +43,10 @@ def _free_port() -> int:
 
 
 def _prepare(home: Path, port: int) -> str:
-    """Create an isolated configuration and a single-use browser invitation, without a model call."""
+    """Create an isolated configuration and a single-use browser invitation, without a model call.
+
+    建立一份隔离的配置，和一份一次性使用的浏览器邀请，不调用模型。
+    """
     home.mkdir(mode=0o700)
     sections = {
         "agent": {"name": "Web live test", "timezone": "UTC", "max_turns": 3},
@@ -86,6 +94,8 @@ def _prepare(home: Path, port: int) -> str:
 def _environment(home: Path, key: str) -> dict[str, str]:
     # Preserve transport configuration where the real model needs a proxy or custom CA, but
     # carry no unrelated channel credentials, deployment settings or agent home into the child.
+    # 在真实的模型需要代理或自定义 CA 的地方，保留传输配置，但不把无关的渠道凭据、部署设置或 agent
+    # 家目录，带进子进程。
     allowed = {
         "PATH",
         "LANG",
@@ -127,6 +137,7 @@ async def _start(
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.DEVNULL,
     )
+    # 在任何就绪检查可能失败之前，清理就拥有它了
     processes.append(process)  # cleanup owns it before any readiness check can fail
     try:
         async with asyncio.timeout(30):
@@ -138,6 +149,7 @@ async def _start(
                         return process
                 except httpx.TransportError:
                     pass
+                # 轮询就绪状态，绝不等一个猜出来的启动延迟
                 await asyncio.sleep(0.05)  # poll readiness, never wait a guessed startup delay
     except TimeoutError:
         pytest.fail("serve did not become healthy within 30 seconds", pytrace=False)
@@ -202,6 +214,7 @@ async def _send(browser: httpx.AsyncClient, text: str, client_id: str) -> dict[s
     response = await browser.post(
         "/api/messages",
         data={"text": text, "client_id": client_id},
+        # 即使没有附件，页面也用 multipart
         files={"form": (None, "")},  # the page uses multipart even without an attachment
     )
     assert response.status_code == 200
@@ -293,6 +306,7 @@ async def test_web_pairing_reply_deduplication_and_restart_preserve_the_conversa
             _assert_work_count(home, 1)
 
             # An empty second space must not show this conversation. No model call is needed.
+            # 一个空的第二个空间，不能显示这场对话。不需要调用模型。
             created = await browser.post("/api/v3/spaces", json={"name": "Live isolated space"})
             assert created.status_code == 201
             space_id = created.json()["space"]["id"]
@@ -306,6 +320,7 @@ async def test_web_pairing_reply_deduplication_and_restart_preserve_the_conversa
 
             assert await _stop(first) == 0, "serve did not shut down gracefully"
             # The same cookie jar and the same files survive a genuinely new server process.
+            # 同一个 cookie 罐子和同样的文件，在一个真正全新的服务器进程里依然存在。
             second = await _start(home, environment, browser, processes)
             session = await browser.get("/api/session")
             assert session.status_code == 200
@@ -332,6 +347,7 @@ async def test_web_pairing_reply_deduplication_and_restart_preserve_the_conversa
             assert await _stop(second) == 0, "restarted serve did not shut down gracefully"
     finally:
         # Stop every child before reading spend, including failed startup or assertion paths.
+        # 在读取花费之前，先停掉每一个子进程，包括启动失败或断言失败的路径。
         try:
             results = await asyncio.gather(
                 *(_stop(process) for process in processes), return_exceptions=True

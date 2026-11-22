@@ -8,6 +8,17 @@ over (a pending message, a timer that will fire, a run in progress) must survive
 A row that ended at `t` was usually made long before (`LIFETIME`): a timer set two months ago that
 fired yesterday. So the rows here are made that way, and a rule that went by the day the row was
 made instead of the day it ended gives the wrong answer.
+
+给“数据库会忘掉什么”（`maintenance.py`）的测试用的行。
+
+`Janitor` 会查看的任何一类行，都可以用 `insert(db, rule, state, t)` 做出来，其中 `rule` 是规则的名字，
+`state` 是那一类行可能处于的状态之一。`ENDED` 说明其中哪些已经了结；`t` 是决定这一行有多旧的时刻。一
+条还没了结的行（一条待发的消息、一个会触发的定时器、一次正在进行的运行），无论 `t` 是什么，都必须保
+留下来。
+
+在 `t` 结束的一行，通常早在很久以前就建好了（`LIFETIME`）：一个两个月前设下、昨天才触发的定时器。所
+以这里的行都是这样做出来的，而一条按“这一行建好的那一天”、而不是按“它结束的那一天”来算的规则，会给出
+错误的答案。
 """
 
 from __future__ import annotations
@@ -15,6 +26,7 @@ from __future__ import annotations
 from personal_agent.db import Database
 
 # rule name -> state -> is the row over and done with?
+# 规则名 -> 状态 -> 这一行是否已经了结？
 ENDED: dict[str, dict[str, bool]] = {
     "events": {"done": True, "dead": True, "pending": False, "leased": False},
     "outbox": {
@@ -91,7 +103,11 @@ def insert(
     db: Database, rule: str, state: str, t: float, tag: int = 0, *, path: str = "/m/a"
 ) -> int:
     """A row of this kind in this state whose moment (when it ended, or would have) is `t`.
-    `tag` keeps what must be unique unique. Returns the row's rowid."""
+    `tag` keeps what must be unique unique. Returns the row's rowid.
+
+    这一类的、处于这个状态的一行，它的时刻（它结束的时候，或者本来会结束的时候）是 `t`。`tag` 让必须
+    唯一的东西保持唯一。返回这一行的 rowid。
+    """
     assert state in ENDED[rule], f"{rule} has no state {state!r}"
     ident = f"{rule}-{tag}"
     if rule == "events":
@@ -135,6 +151,7 @@ def insert(
                 t - LIFETIME,
                 t - LIFETIME + 43_200
                 if decided
+                # 已决定：它有 12 小时；已过期：在那时结束
                 else t,  # decided: it had 12 hours; expired: ended then
                 t if decided else None,
             ),

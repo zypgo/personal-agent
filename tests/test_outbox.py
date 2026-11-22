@@ -23,7 +23,7 @@ def test_enqueue_claim_send(outbox):
     [msg] = outbox.claim_due()
     assert msg.id == mid and msg.text == "hi" and msg.status == "sending" and msg.attempts == 1
     assert msg.on_sent[0]["command"] == "create"
-    assert outbox.claim_due() == []  # already claimed
+    assert outbox.claim_due() == []  # already claimed / 已经被认领
     outbox.mark_sent(mid)
     assert outbox.get(mid).status == "sent"
     assert outbox.counts()["sent"] == 1
@@ -50,6 +50,7 @@ def test_priority_decides_who_fits_in_the_limit(outbox):
     enq(outbox, "urgent", urgency="urgent")
     enq(outbox, "normal")
     # urgent first, then normal; the low-priority message waits for the next round
+    # 紧急的先走，然后是普通的；低优先级的消息，等下一轮
     assert [m.text for m in outbox.claim_due(limit=2)] == ["urgent", "normal"]
     assert [m.text for m in outbox.claim_due()] == ["low"]
 
@@ -83,7 +84,7 @@ def test_permanent_failure_does_not_retry(outbox):
 def test_hold_puts_message_back_without_using_an_attempt(outbox, clock):
     mid = enq(outbox)
     outbox.claim_due()
-    outbox.hold(mid, until=clock.now() + 3600)  # quiet hours
+    outbox.hold(mid, until=clock.now() + 3600)  # quiet hours / 安静时段
     assert outbox.claim_due() == []
     clock.advance(3601)
     [msg] = outbox.claim_due()
@@ -93,6 +94,7 @@ def test_hold_puts_message_back_without_using_an_attempt(outbox, clock):
 def test_crash_recovery_distinguishes_urgent_from_the_rest(outbox, clock):
     urgent = enq(outbox, "alert", urgency="urgent")
     normal = enq(outbox, "fyi")
+    # 两个现在都是 `sending`；然后进程死了
     outbox.claim_due()  # both now `sending`; then the process dies
     clock.advance(300)
     assert outbox.recover_stuck() == {"retried": 1, "maybe_sent": 1}
@@ -110,7 +112,11 @@ def test_a_message_that_must_arrive_is_retried_after_a_crash_and_the_rest_are_no
     outbox, clock, urgency, kind, interactive
 ):
     """An alert, an answer the owner is waiting for, a request the agent is blocked on: a duplicate
-    beats a lost one. Background messages are parked instead, and the owner decides."""
+    beats a lost one. Background messages are parked instead, and the owner decides.
+
+    一条必须送达的消息，会在崩溃之后重试，其余的则不会。一次提醒，一个主人正在等的回答，一个 agent
+    被卡住等待的请求：重复好过丢失。后台消息则被停放，由主人来决定。
+    """
     mid = enq(outbox, urgency=urgency, kind=kind, extra={"interactive": interactive})
     outbox.claim_due()
     clock.advance(300)
@@ -145,11 +151,11 @@ def test_rejects_unknown_urgency(outbox):
 def test_has_due_agrees_with_what_claim_due_would_return(outbox, clock):
     assert not outbox.has_due()
     enq(outbox, "later", not_before=clock.now() + 60)
-    assert not outbox.has_due()  # held back
+    assert not outbox.has_due()  # held back / 被压住
     enq(outbox, "now", channel="web")
     assert outbox.has_due() and outbox.has_due({"web"}) and not outbox.has_due({"cli"})
     assert not outbox.has_due(set())
     clock.advance(61)
     assert outbox.has_due({"cli"})
     outbox.claim_due()
-    assert not outbox.has_due()  # everything is claimed
+    assert not outbox.has_due()  # everything is claimed / 一切都被认领

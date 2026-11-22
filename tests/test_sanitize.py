@@ -1,4 +1,7 @@
-"""Text that hides things from the owner but not from the model."""
+"""Text that hides things from the owner but not from the model.
+
+对主人隐藏、但对模型不隐藏的文字。
+"""
 
 from __future__ import annotations
 
@@ -10,7 +13,10 @@ from personal_agent.security.sanitize import hides_text, strip_invisible
 
 
 def tag(text: str) -> str:
-    """ASCII written in tag characters: shows as nothing, and models read it."""
+    """ASCII written in tag characters: shows as nothing, and models read it.
+
+    用标签字符写成的 ASCII：显示为空，而模型能读到它。
+    """
     return "".join(chr(0xE0000 + ord(c)) for c in text)
 
 
@@ -38,6 +44,7 @@ def test_line_and_paragraph_separators_become_newlines():
 
 def test_ordinary_text_in_any_language_is_untouched():
     text = "你好，世界\nПривет мир\nمرحبا بالعالم\nहिन्दी — 👨\u200d👩\u200d👧 ok"  # noqa: RUF001
+    # 连接符会被保留，除非要求不留
     assert strip_invisible(text) == text  # joiners are kept unless asked otherwise
     assert not hides_text("你好，世界\nПривет мир")  # noqa: RUF001
 

@@ -305,6 +305,7 @@ def test_cli_owner_allow_requires_bot_scope_and_revoke_removes_explicit_binding(
     account = TOKEN.partition(":")[0]
     assert app.identities.lookup_channel("telegram", account, "7").principal_id == OWNER_ID
     # Revocation works even if the token has since been removed from local configuration.
+    # 即使令牌后来已经从本地配置里移除，撤销依然有效。
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN")
     assert invoke("channels", "revoke", "telegram", "7").exit_code == 0
     assert app.identities.lookup_channel("telegram", account, "7") is None

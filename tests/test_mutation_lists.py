@@ -7,6 +7,14 @@ can also add a second line the anchor matches. The runner changes only the first
 mutation quietly starts testing the wrong line: that happened to five. So the cheap part of that
 check, "the anchor is in its file exactly once and the tests it names exist", runs with every normal
 test run. Whether the tests then really kill the mutation is still the runner's job.
+
+变异清单保持贴在它们所破坏的代码上。
+
+一份变异清单，是测试能察觉坏代码的证明（`scripts/mutation/run.py`）。一次挪动或重排某一行的重构，会
+让它的变异指向虚无，而在有人手工运行那个慢的运行器之前，没有任何东西会这样说：这曾经悄悄发生在其中
+28 个上。一次重构还可能增加第二行，被锚点匹配上。运行器只改第一处匹配，于是这个变异悄悄地开始测试错
+的那一行：这发生在了五个上。所以那项检查里便宜的那部分，“锚点在它的文件里恰好出现一次，而且它点名的
+测试存在”，随每一次正常的测试运行一起跑。测试是不是真的杀掉了变异，仍然是运行器的工作。
 """
 
 from __future__ import annotations
@@ -60,7 +68,10 @@ def test_every_mutation_still_has_its_anchor_and_its_tests(path):
 
 
 def test_the_check_notices_each_way_a_mutation_can_come_loose(tmp_path):
-    """The guard itself must be able to fail, once for every way it is meant to."""
+    """The guard itself must be able to fail, once for every way it is meant to.
+
+    这道防护本身，必须能够失败，它本来要防的每一种方式，各失败一次。
+    """
     (tmp_path / "source.py").write_text("a = 1\nb = 2\nb = 2\n", encoding="utf-8")
     (tmp_path / "tests").mkdir()
     (tmp_path / "tests" / "test_there.py").write_text("", encoding="utf-8")

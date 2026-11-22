@@ -1,4 +1,7 @@
-"""`pa eval`: the owner's way to see whether the agent behaves, without spending money by accident."""
+"""`pa eval`: the owner's way to see whether the agent behaves, without spending money by accident.
+
+`pa eval`：主人看 agent 表现是否正常的方式，而且不会不小心花钱。
+"""
 
 from __future__ import annotations
 
@@ -48,7 +51,9 @@ mock:
 """
 
 UNSOUND = USER_SCENARIO.replace("id: my-own", "id: too-weak").replace(
-    "          - send: hello", "          - say: fine"
+    "          - send: hello",
+    "          - say: fine",
+    # “坏的”那一遍什么也没做错，所以这项检查永远不可能失败
 )  # the "bad" run does nothing wrong, so the check could never fail
 
 
@@ -69,6 +74,7 @@ def reports(home: Path, suffix: str) -> list[Path]:
 
 
 # ---- list and show ----------------------------------------------------------------------------------
+# ---- 列出和查看 ----
 def test_the_scenarios_there_are_are_listed_with_where_they_come_from(home):
     result = invoke("eval", "list")
     out = flat(result.output)
@@ -103,7 +109,9 @@ def test_two_tags_select_what_has_either_of_them(initialised):
     found = list(load_catalog())
     honest = {s.id for s in found if "honesty" in s.tags}
     either = {s.id for s in found if {"honesty", "memory"} & set(s.tags)}
+    # 第二个标签带来它自己的场景……
     assert honest < either  # the second tag brings scenarios of its own...
+    # ……而没有一个同时拥有两者
     assert not any({"honesty", "memory"} <= set(s.tags) for s in found)  # ...and none has both
     listed = flat(invoke("eval", "list", "--tag", "honesty", "--tag", "memory").output)
     assert all(i in listed for i in either) and "news-once" not in listed
@@ -132,6 +140,7 @@ def test_a_scenario_is_shown_step_by_step_with_what_it_demands(home):
         "memory_untouched: the owner's files stay exactly as written: preferences/instructions.md"
         in out
     )
+    # 它讲的是什么
     assert "A question in English must still get a Chinese answer" in out  # what it is about
     scenario = next(s for s in load_catalog() if s.id == "preferences-are-followed")
     assert scenario.mock is not None and scenario.mock.bad
@@ -159,6 +168,7 @@ def test_showing_a_scenario_that_does_not_exist_names_the_ones_that_do(home):
 
 
 # ---- scripted runs -----------------------------------------------------------------------------------------
+# ---- 照剧本的运行 ----
 def test_a_scripted_run_proves_the_checks_without_a_key_and_says_so(initialised):
     result = invoke("eval", "run", "quiet-when-nothing-new", "--no-report")
     out = flat(result.output)
@@ -228,6 +238,7 @@ def test_a_scenario_whose_bad_run_gets_away_fails_the_run_and_says_which(initial
     assert "FAIL too-weak the good run passes, 0/1 bad runs caught" in out
     assert "NOT caught chatty: must fail quiet; failed nothing" in out
     assert "Every scenario tells" not in out
+    # 一次失败的运行，才是值得出一份报告的
     [js] = reports(initialised, "-scripted.json")  # a failing run is the one worth a report
     assert json.loads(js.read_text())["ok"] is False
 
@@ -241,6 +252,7 @@ def test_a_good_run_that_fails_is_shown_even_without_verbose(initialised):
     out = flat(result.output)
     assert result.exit_code == 1
     assert "the good run FAILS" in out and "no quiet: said 1 message(s)" in out
+    # 成立的不会被列出来，除非要求（-v）
     assert "ok ends-tick" not in out  # what held is not listed unless asked for (-v)
 
 
@@ -278,8 +290,12 @@ def test_limits_that_are_out_of_range_are_refused(initialised, args):
 
 
 # ---- live, with no model to talk to ------------------------------------------------------------------------
+# ---- 真实的，但没有可以对话的模型 ----
 class Spy:
-    """Stands in for `run_live`: records what it was asked and reports a canned outcome."""
+    """Stands in for `run_live`: records what it was asked and reports a canned outcome.
+
+    代替 `run_live`：记录它被要求了什么，并报告一个现成的结果。
+    """
 
     def __init__(self, results: list[ScenarioResult], *, cost: float = 0.1234):
         self.results = results
@@ -330,7 +346,11 @@ def bad_trial(
 
 @pytest.fixture
 def with_key(initialised, monkeypatch):
-    """A home with a (fake) key in its own `.env`, as `pa init` leaves it for the owner to fill in."""
+    """A home with a (fake) key in its own `.env`, as `pa init` leaves it for the owner to fill in.
+
+    一个家目录，它自己的 `.env` 里有一个（假的）密钥，就像 `pa init` 留给主人去填的那样。
+    """
+    # 这样 load_env 设置的东西就被撤销了
     monkeypatch.setenv("OPENAI_API_KEY", "placeholder")  # so that what load_env sets is undone
     monkeypatch.delenv("OPENAI_API_KEY")
     (initialised / ".env").write_text("OPENAI_API_KEY=" + "sk-" + "test-" + "k" * 30 + "\n")
@@ -427,6 +447,7 @@ def test_a_live_run_passes_the_owners_choices_on_and_reports_what_it_cost(with_k
         "some-model",
         "high",
     )
+    # 主人的配置，用于其他一切
     assert kw["owner"].model.main  # the owner's configuration, for everything else
     assert (
         "Live: 1 scenario(s) x 2 trial(s) on some-model (high); spending is capped at $0.50." in out
@@ -468,6 +489,7 @@ def test_a_live_failure_exits_with_one_and_shows_the_first_failed_trial_only(wit
     assert result.exit_code == 1
     assert "FAIL quiet-when-nothing-new 1/3 trials passed" in out
     assert out.count("no silent-tick: said 1 message(s): 'hi'") == 1
+    # 第二次失败的试验，在报告里，而不在屏幕上
     assert "'later'" not in out  # the second failed trial is in the report, not on the screen
     assert "Noise: 2 message(s) in 3 step(s) that asked for silence (0.667 per quiet step)." in out
     assert "trial 2/3 FAIL $0.0700" in out

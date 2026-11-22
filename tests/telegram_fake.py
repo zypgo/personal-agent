@@ -1,4 +1,7 @@
-"""A stand-in for the Telegram Bot API, served through `httpx.MockTransport` (no network)."""
+"""A stand-in for the Telegram Bot API, served through `httpx.MockTransport` (no network).
+
+一个 Telegram Bot API 的替身，通过 `httpx.MockTransport` 提供（没有网络）。
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from typing import Any
 
 import httpx
 
+# 分几块拼成，这样任何扫描器都不会把它错认成真的
 TOKEN = "123456789" + ":" + "A" * 35  # built in pieces so no scanner mistakes it for a real one
 
 
@@ -31,13 +35,21 @@ class FakeTelegram:
         self._message_ids = iter(range(100, 10_000))
 
     # ---- setting the scene --------------------------------------------------------------
+    # ---- 布置场景 ----
     def script(self, method: str, *outcomes: Any) -> None:
         """What the next calls of `method` do, in order: a `Fail`, an exception to raise, or the
-        result to return. After that the method behaves normally."""
+        result to return. After that the method behaves normally.
+
+        `method` 接下来的几次调用做什么，按顺序：一个 `Fail`，一个要抛出的异常，或者要返回的结果。在
+        那之后，这个方法就恢复正常。
+        """
         self._scripts[method].extend(outcomes)
 
     def deliver(self, *updates: dict[str, Any]) -> None:
-        """Updates the next `getUpdates` call returns (one call per `deliver`)."""
+        """Updates the next `getUpdates` call returns (one call per `deliver`).
+
+        `getUpdates` 的下几次调用会返回的更新（每次 `deliver` 对应一次调用）。
+        """
         self.batches.append(list(updates))
 
     def file(self, file_id: str, data: bytes, *, claimed_size: int | None = None) -> str:
@@ -47,6 +59,7 @@ class FakeTelegram:
         return file_id
 
     # ---- what happened -----------------------------------------------------------------
+    # ---- 发生了什么 ----
     def count(self, method: str) -> int:
         return sum(1 for name, _ in self.calls if name == method)
 
@@ -60,6 +73,7 @@ class FakeTelegram:
         return [p["text"] for p in self.sent()]
 
     # ---- the wire ------------------------------------------------------------------------
+    # ---- 线路上 ----
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self._handle))
 
@@ -77,6 +91,7 @@ class FakeTelegram:
         queue = self._scripts[method]
         outcome = queue.pop(0) if queue else self._default(method, params)
         if method == "getUpdates" and outcome == []:
+            # 真实的长轮询会等待；一个空转的循环会饿死其他的
             await asyncio.sleep(0.02)  # a real long poll waits; a hot loop would starve the others
         if isinstance(outcome, Exception):
             raise outcome
@@ -111,7 +126,7 @@ class FakeTelegram:
 
 
 class FakeDaemon:
-    """Just what a channel asks of the daemon."""
+    """Just what a channel asks of the daemon.  就是一个渠道向守护进程要求的那些。"""
 
     def __init__(self, stop_when: Callable[[], bool] | None = None) -> None:
         self.stop_when = stop_when
@@ -130,6 +145,7 @@ class FakeDaemon:
 
 
 # ---- updates as Telegram sends them --------------------------------------------------------
+# ---- Telegram 发来的更新 ----
 def user(user_id: int = 7, *, first_name: str = "Owner", is_bot: bool = False) -> dict[str, Any]:
     return {"id": user_id, "is_bot": is_bot, "first_name": first_name}
 

@@ -1,4 +1,7 @@
-"""Browser controls expose and revoke only the intended channel identity and space."""
+"""Browser controls expose and revoke only the intended channel identity and space.
+
+浏览器里的控制，只暴露并撤销预期的那个渠道身份和空间。
+"""
 
 from __future__ import annotations
 
@@ -83,6 +86,7 @@ def test_revoke_cannot_cross_selected_space_or_other_users_binding(group):
     )
     assert root.identities.lookup_channel("telegram", "bot", "mine") is not None
     # Instance admin may revoke a resource binding in a shared space they can access.
+    # 实例管理员，可以撤销他们能访问的共享空间里的一个资源绑定。
     assert post(owner, "/api/v3/channel-bindings/revoke", mine, shared.space_id).status_code == 200
     assert root.identities.lookup_channel("telegram", "bot", "my-private") is not None
 

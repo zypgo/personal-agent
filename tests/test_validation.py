@@ -1,5 +1,7 @@
 """What a person is told when something they wrote is wrong: where, and why, and never the secret
 they pasted into the wrong place.
+
+当一个人写的东西有错时，他被告知什么：在哪里，为什么，而且绝不包括他贴错了地方的那个秘密。
 """
 
 from __future__ import annotations
@@ -12,7 +14,9 @@ from personal_agent.validation import HIDDEN, hide_credentials, problems
 
 KEY = (
     "sk-" + "proj-" + "Zq8Lm2Xv9Rt4Ws7Yb1Nc"
+    # 形状像一个 OpenAI 密钥；拼出来的，这样没有任何东西会扫到它
 )  # shaped like an OpenAI key; assembled so nothing scans it
+# 不是已知的格式，但没有人会把四十个不带空格的字符，当成正文来敲
 BLOB = "q" * 40  # not a known format, but nobody types forty characters without a space as prose
 
 
@@ -110,7 +114,11 @@ def test_a_sentence_is_not_a_credential_however_long():
 
 def test_a_credential_at_the_bottom_of_a_very_deep_document_is_still_found():
     """A file of nothing but brackets must be refused in words, not with a RecursionError (the
-    walk over what was typed is a loop, so no depth can overflow it)."""
+    walk over what was typed is a loop, so no depth can overflow it).
+
+    一个很深的文档最底下的凭据，依然会被找到。一个只有括号的文件，必须用话拒绝，而不是用一个
+    RecursionError（对键入内容的遍历是一个循环，所以没有哪种深度能让它溢出）。
+    """
     deep: object = BLOB
     for _ in range(50_000):
         deep = {"inside": [deep]}

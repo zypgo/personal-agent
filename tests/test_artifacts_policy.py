@@ -1,4 +1,7 @@
-"""File export policy sees the same paths and metadata that publication actually uses."""
+"""File export policy sees the same paths and metadata that publication actually uses.
+
+文件导出策略看到的路径和元数据，与发布实际使用的相同。
+"""
 
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ async def test_equivalent_paths_cannot_bypass_restrictive_rules(
     make_app, monkeypatch, raw_kind, rule_kind, policy_kind
 ):
     # The home is selected by the fixture; use that actual workspace in absolute rules.
+    # 家目录由 fixture 选定；在绝对规则里使用那个真实的工作区。
     initial = make_app()
     workspace = initial.paths.workspace_dir
     pattern = "private/*" if rule_kind == "relative" else str(workspace / "private/*")
@@ -70,6 +74,7 @@ async def test_equivalent_paths_cannot_bypass_restrictive_rules(
     assert decision.layer == ("deny_rule" if policy_kind == "deny" else "always_ask")
     output = await guard.wrap(tool).on_invoke_tool(wrapper(rc, args), json.dumps(args))
     assert output.startswith("Denied:")
+    # 规范化是一个视图，而不是对模型参数的改动
     assert args["path"] == raw  # normalization is a view, not a mutation of model arguments
     assert app.audit.recent()[0].detail == "private/report.txt"
     assert app.db.scalar("SELECT COUNT(*) FROM artifacts") == 0
@@ -129,6 +134,7 @@ async def test_credentials_redacted_in_review_cannot_leave_as_artifact_metadata(
     monkeypatch.setattr(app.artifacts, "_snapshot", no_snapshot)
     rc = context(app)
     # Even an approval persisted by a previous version cannot bypass the publication floor.
+    # 即使是由上一个版本保存下来的审批，也绕不过发布的底线。
     [approval] = app.approvals.create(rc.run_id, "main", [PendingCall("call1", tool.name, summary)])
     app.approvals.decide(approval.id, True, by="owner:test")
     output = await ToolGuard(app).wrap(tool).on_invoke_tool(wrapper(rc, args), json.dumps(args))

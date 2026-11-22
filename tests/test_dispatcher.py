@@ -91,9 +91,10 @@ async def test_a_definite_failure_is_retried_with_backoff_and_then_given_up(make
 
     report = await dispatcher.deliver_once()
     assert report.retrying == [message_id]
+    # 还没到期：什么都没有被认领
     assert (await dispatcher.deliver_once()).retrying == []  # not due yet: nothing is claimed
 
-    for _ in range(MAX_ATTEMPTS - 1):  # the first attempt happened above
+    for _ in range(MAX_ATTEMPTS - 1):  # the first attempt happened above / 第一次尝试发生在上面
         clock.advance(max(RETRY_BACKOFF_S) + 1)
         report = await dispatcher.deliver_once()
     assert report.failed == [message_id]
@@ -187,6 +188,7 @@ async def test_cancellation_does_not_claim_messages_that_were_never_sent(make_ap
             await delivery
 
     # Recovery may park the in-flight message, but it must still deliver the untouched one.
+    # 恢复可以把正在途中的那条消息停放起来，但它依然必须投递那条没动过的消息。
     assert app.outbox.recover_stuck(older_than_s=0) == {"retried": 0, "maybe_sent": 1}
     assert app.outbox.get(first).status == "maybe_sent"
     assert app.outbox.get(second).status == "pending"

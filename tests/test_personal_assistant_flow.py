@@ -1,4 +1,7 @@
-"""A real conversation can prepare a user-reviewed operation and observe its result."""
+"""A real conversation can prepare a user-reviewed operation and observe its result.
+
+一场真实的对话，可以准备一个由用户审阅的操作，并观察它的结果。
+"""
 
 from __future__ import annotations
 
@@ -73,6 +76,7 @@ async def test_conversation_to_card_to_knowledge_and_back(make_app):
         base = f"/api/assistant/cards/{card['id']}"
 
         # The person changes the proposed text before the fixed business operation runs.
+        # 在固定的业务操作运行之前，这个人改了提议的文字。
         approved = {**draft, "text": "周日去公园，带上雨伞。"}
         begun = web.client.post(base + "/begin", headers=web.write, json={"payload": approved})
         assert begun.status_code == 200, begun.text

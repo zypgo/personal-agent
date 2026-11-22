@@ -1,4 +1,7 @@
-"""`pa mcp`: listing, looking at, reviewing, adding and removing servers."""
+"""`pa mcp`: listing, looking at, reviewing, adding and removing servers.
+
+`pa mcp`：列出、查看、审阅、添加和移除服务器。
+"""
 
 from __future__ import annotations
 
@@ -33,7 +36,10 @@ def flat(output: str) -> str:
 
 @pytest.fixture
 def wire(make_app, use_app):
-    """`wire(config, *fakes)` -> the app that `pa` commands now run against."""
+    """`wire(config, *fakes)` -> the app that `pa` commands now run against.
+
+    `wire(config, *fakes)` -> 现在 `pa` 命令对着它运行的那个 app。
+    """
 
     def go(cfg: Config | None = None, *fakes: FakeServer):
         factory, _ = factory_for(*fakes)
@@ -78,6 +84,7 @@ def test_tools_shows_what_will_happen_to_each_tool(wire):
     assert "mcp__fake__add_note action withheld: not reviewed yet" in out
     assert "mcp__fake__delete_notes action left out: in deny_tools" in out
     assert "pa mcp trust fake" in out
+    # 看一眼不是信任
     assert fake.cleanups == 1 and app.mcp.pins.count("fake") == 0  # looking is not trusting
 
 
@@ -145,7 +152,7 @@ def test_a_changed_definition_is_shown_as_a_difference(wire):
     assert "@@" not in out
     assert app.mcp.pins.for_server("fake")["add_note"].definition["description"] == (
         "Add a note to the notebook."
-    )  # declining kept the old review
+    )  # declining kept the old review / 拒绝，保留了旧的审阅
 
 
 def test_a_new_tool_is_shown_and_the_old_ones_are_only_counted(wire):
@@ -185,6 +192,7 @@ def test_a_server_without_tools_has_nothing_to_review(wire):
 
 
 # ---- add / remove -----------------------------------------------------------------------------------------
+# ---- 添加 / 移除 ----
 def test_adding_a_program_writes_it_to_config_toml_and_says_what_next(wire):
     app = wire()
     result = invoke(
@@ -368,4 +376,4 @@ def test_editing_a_config_that_is_not_utf8_is_refused_in_words(tmp_path):
         add_server(path, {"name": "files", "command": "npx"})
     with pytest.raises(ConfigEditError, match="cannot read"):
         remove_server(path, "files")
-    assert path.read_bytes() == original  # and nothing was written
+    assert path.read_bytes() == original  # and nothing was written / 而且什么都没有写

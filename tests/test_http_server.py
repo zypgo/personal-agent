@@ -1,4 +1,7 @@
-"""The embedded web server, on a real socket: it must behave as part of the daemon, not as a program."""
+"""The embedded web server, on a real socket: it must behave as part of the daemon, not as a program.
+
+内嵌的 Web 服务器，在一个真实的套接字上：它必须表现得像守护进程的一部分，而不是一个独立的程序。
+"""
 
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from personal_agent.channels.http import HttpListener, PortUnavailable, bind
 async def asgi(scope, receive, send):
     if scope["type"] != "http":
         return
+    # 自己永远不会结束，就像页面的事件流
     if scope["path"] == "/stream":  # never ends on its own, like the page's event stream
         await send(
             {
@@ -102,6 +106,7 @@ async def test_it_serves_requests_on_the_bound_port():
         async with httpx.AsyncClient() as client:
             response = await client.get(f"http://127.0.0.1:{listener.port}/")
         assert response.status_code == 200 and response.text == "ok"
+        # 没有任何东西说明这是什么软件
         assert "server" not in response.headers  # nothing says what software this is
     finally:
         await stopped(task)
@@ -114,7 +119,7 @@ async def test_stopping_gives_the_port_back():
     await stopped(task)
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(("127.0.0.1", port))  # not "in use"
+        probe.bind(("127.0.0.1", port))  # not "in use" / 不是“被占用”
 
 
 async def test_the_daemons_signals_are_left_alone():
@@ -150,7 +155,7 @@ async def test_a_page_that_keeps_a_stream_open_does_not_stop_the_daemon_from_sto
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
-        assert asyncio.get_running_loop().time() - started_at < 3  # not "forever"
+        assert asyncio.get_running_loop().time() - started_at < 3  # not "forever" / 不是“永远”
     assert stopping.is_set() and told == [1]
 
 
@@ -163,7 +168,7 @@ async def test_stopping_tells_long_responses_first_so_they_can_end_themselves():
             return
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"hi\n", "more_body": True})
-        await stopping.wait()  # what the page's event stream does
+        await stopping.wait()  # what the page's event stream does / 页面的事件流做的事
         seen_by_stream.append(True)
         await send({"type": "http.response.body", "body": b""})
 
@@ -179,6 +184,7 @@ async def test_stopping_tells_long_responses_first_so_they_can_end_themselves():
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
         # It ended because the stream was told, not because it was cut at the grace limit.
+        # 它结束，是因为流被告知了，而不是因为它在宽限期的上限被切断。
         assert asyncio.get_running_loop().time() - started_at < 2.5
     assert seen_by_stream == [True]
 
@@ -196,6 +202,7 @@ async def test_a_listener_that_cannot_bind_fails_in_serve_without_killing_the_pr
 
 async def test_a_server_that_gives_up_becomes_an_ordinary_error(monkeypatch):
     # uvicorn ends a failed start with sys.exit(); inside a task that would stop the whole agent.
+    # uvicorn 用 sys.exit() 来结束一次失败的启动；在一个任务里面，这会让整个 agent 停下来。
     import uvicorn
 
     async def fail(self, sockets=None):

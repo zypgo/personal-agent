@@ -1,4 +1,7 @@
-"""Real HTTP boundaries and revocation through the existing harness/delivery pipeline."""
+"""Real HTTP boundaries and revocation through the existing harness/delivery pipeline.
+
+真实的 HTTP 边界和撤销，穿过现有的运行框架和投递流水线。
+"""
 
 from __future__ import annotations
 

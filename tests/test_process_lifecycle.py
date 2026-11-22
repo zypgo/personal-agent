@@ -1,4 +1,7 @@
-"""A completed or cancelled tool must not leave its background work running."""
+"""A completed or cancelled tool must not leave its background work running.
+
+一个完成了的或被取消的工具，不能让它的后台工作继续运行。
+"""
 
 from __future__ import annotations
 
@@ -101,6 +104,7 @@ async def test_a_second_cancellation_does_not_abandon_backend_cleanup(tmp_path):
     await _wait_for_file(tmp_path / "started")
     task.cancel()
     await asyncio.wait_for(started.wait(), 3)
+    # 例如：外层运行被取消，而工具超时正在清理
     task.cancel()  # e.g. the outer run is cancelled while the tool timeout is cleaning up
     release.set()
     with pytest.raises(asyncio.CancelledError):
@@ -109,7 +113,10 @@ async def test_a_second_cancellation_does_not_abandon_backend_cleanup(tmp_path):
 
 
 async def test_cancelling_docker_removes_the_container_not_just_its_client(paths, monkeypatch):
-    """Exercise real subprocess cancellation without touching an installed Docker daemon."""
+    """Exercise real subprocess cancellation without touching an installed Docker daemon.
+
+    演练真实的子进程取消，而不碰已安装的 Docker 守护进程。
+    """
     create = asyncio.create_subprocess_exec
     launched = asyncio.Event()
     asked = []

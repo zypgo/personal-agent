@@ -1,4 +1,7 @@
-"""A task is a thread: where it stands, putting it away, bringing it back and quieting it."""
+"""A task is a thread: where it stands, putting it away, bringing it back and quieting it.
+
+一个任务就是一条线索：它进行到哪里了，把它收起来，把它带回来，让它安静下来。
+"""
 
 from __future__ import annotations
 
@@ -54,7 +57,9 @@ def test_a_finished_task_is_put_away_and_brought_back(site, task):
     assert away.status_code == 200
     assert away.json()["task"]["thread"]["phase"] == "archived"
     assert standing(site, task["id"])["archived"] is True
+    # 仍然在那里
     assert site.client.get(f"/api/v4/tasks/{task['id']}").status_code == 200  # still there
+    # 说两遍，什么也不会变
     again = thread(site, task["id"], "archive")  # saying it twice changes nothing
     assert again.status_code == 200
     back = thread(site, task["id"], "unarchive")

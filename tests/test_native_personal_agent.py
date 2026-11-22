@@ -1,4 +1,7 @@
-"""The native PA adapter preserves real tool approvals and isolates delegated state."""
+"""The native PA adapter preserves real tool approvals and isolates delegated state.
+
+原生的 PA 适配器保留真实的工具审批，并隔离被委派的状态。
+"""
 
 from __future__ import annotations
 
@@ -309,6 +312,8 @@ async def test_real_worker_module_starts_outside_repository_without_loading_exte
     assert process.stdin is not None and process.stdout is not None
     # Reject before constructing a model: this subprocess never has a model credential
     # and an enabled external channel must fail closed even in its isolated profile.
+    # 在构造模型之前就拒绝：这个子进程从来没有模型凭据，而一个启用了的外部渠道，即使在它隔离的配置档
+    # 里，也必须失败时关上。
     message = {
         "type": "request",
         "run_id": request_profile.run_id,
@@ -321,6 +326,7 @@ async def test_real_worker_module_starts_outside_repository_without_loading_exte
         process.stdin.write(json.dumps(message).encode() + b"\n")
         await process.stdin.drain()
         # Importing the package takes a while on a loaded machine.
+        # 在一台负载很重的机器上，导入这个包要花一阵子。
         async with asyncio.timeout(40):
             receipt = json.loads(await process.stdout.readline())
             await process.wait()
@@ -397,6 +403,7 @@ async def test_peer_inputs_start_tainted_and_cannot_borrow_owner_url_or_tool_gra
     try:
         await run_native(app, request, hooks)
         assert spy.ran("shell") == []
+        # 之前的允许规则，抹不掉最初的污点
         assert len(log["questions"]) == 1  # prior allow rules cannot erase the initial taint
         run = app.runs.recent()[0]
         assert run.profile == "full" and run.tainted

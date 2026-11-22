@@ -2,7 +2,13 @@
 are paid for once rather than once per conversation.
 
 Found with the real API: the SDK's own key is made per session, and OpenAI never shares a cached
-prompt start between keys. Every timer, webhook and chat paid full price for identical text."""
+prompt start between keys. Every timer, webhook and chat paid full price for identical text.
+
+同一类的运行共用一个提示词缓存键，所以指令和工具（几千个令牌）只付一次钱，而不是每场对话付一次。
+
+这是用真实 API 发现的：SDK 自己的键是按会话做的，而 OpenAI 绝不会在不同的键之间共享缓存的提示词开头。
+每一个定时器、webhook 和聊天，为同样的文字都付了全价。
+"""
 
 from __future__ import annotations
 
@@ -32,6 +38,7 @@ def sent(model: ScriptedModel, call: int = 0):
 
 
 # ---- the settings ---------------------------------------------------------------------------
+# ---- 设置 ----
 def test_a_key_is_sent_as_an_extra_argument():
     settings = model_settings(ModelConfig(), cache_key="personal-agent:full")
     assert settings.extra_args == {"prompt_cache_key": "personal-agent:full"}
@@ -40,6 +47,7 @@ def test_a_key_is_sent_as_an_extra_argument():
 def test_without_a_key_nothing_is_added_so_the_sdk_keeps_its_own():
     settings = model_settings(ModelConfig(prompt_cache_retention="24h"))
     assert settings.extra_args is None
+    # 只发给理解这个键的地方
     assert settings.prompt_cache_retention is None  # only sent where the key is understood
 
 
@@ -62,16 +70,21 @@ def test_only_the_two_known_retention_values_are_accepted():
 
 def test_the_key_depends_on_the_kind_of_run_and_nothing_else():
     keys = {cache_key_for(p) for p in ("full", "scheduled", "untrusted", "dream")}
+    # 它们的工具和指令不同，所以它们的缓存也不同
     assert len(keys) == 4  # their tools and instructions differ, so their caches do
     assert cache_key_for("full") == cache_key_for("full")
-    assert all(len(k) <= 64 for k in keys)  # the API's limit
+    assert all(len(k) <= 64 for k in keys)  # the API's limit / API 的上限
     assert all(k.isascii() and k.isprintable() for k in keys)
 
 
 # ---- which endpoints get it -----------------------------------------------------------------
+# ---- 哪些端点会得到它 ----
 def test_the_sdk_still_tells_us_which_endpoints_understand_the_key():
     """We rely on a private hook of the SDK. If an upgrade renames it we would silently lose the
-    savings, so this fails loudly instead."""
+    savings, so this fails loudly instead.
+
+    我们依赖 SDK 的一个私有钩子。如果一次升级把它改了名，我们会悄悄失去那些节省，所以让它大声失败。
+    """
     official = OpenAIResponsesModel(
         model="m", openai_client=AsyncOpenAI(api_key=TEST_KEY, base_url="https://api.openai.com/v1")
     )
@@ -88,6 +101,7 @@ def test_a_model_that_says_nothing_gets_no_key():
 
 
 # ---- in real runs ---------------------------------------------------------------------------
+# ---- 在真实的运行里 ----
 async def test_every_conversation_of_the_same_kind_sends_the_same_key(make_app):
     model = OpenAILike(
         [[assistant_message("a")], [assistant_message("b")], [assistant_message("c")]]
@@ -99,6 +113,7 @@ async def test_every_conversation_of_the_same_kind_sends_the_same_key(make_app):
     await drain(app)
 
     by_session = {}
+    # 第一个条目的上下文块，点出了会话
     for call in model.calls:  # the context block of the first item names the session
         session = call.input[0]["content"].split("session: ")[1].split("\n")[0]
         by_session[session] = call.model_settings.extra_args

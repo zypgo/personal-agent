@@ -1,4 +1,7 @@
-"""Configuration and small pieces of wiring that the chat channels rely on."""
+"""Configuration and small pieces of wiring that the chat channels rely on.
+
+聊天渠道所依赖的配置，和一些小的接线。
+"""
 
 from __future__ import annotations
 
@@ -46,6 +49,7 @@ def test_the_api_address_may_be_https_or_this_machine(base):
 @pytest.mark.parametrize(
     "base",
     [
+        # 令牌会明文穿过网络
         "http://tg.example.com",  # the token would cross the network in the clear
         "http://192.168.1.5:8081",
         "ftp://example.com",
@@ -76,7 +80,7 @@ def test_unknown_telegram_settings_are_an_error_not_silently_ignored():
 def test_the_default_limits_are_within_what_the_services_accept():
     media = MediaConfig()
     assert media.images and media.voice
-    assert media.max_voice_bytes <= 25_000_000  # the speech API's limit
+    assert media.max_voice_bytes <= 25_000_000  # the speech API's limit / 语音 API 的上限
     assert media.transcribe_model == "gpt-transcribe"
 
 
@@ -95,6 +99,7 @@ def test_limits_outside_the_sensible_range_are_refused(field, value):
 
 
 # ---- where unprompted messages go ----------------------------------------------------------------
+# ---- 主动发出的消息去哪里 ----
 TELEGRAM = Config(telegram=TelegramConfig(enabled=True))
 BOTH = Config(telegram=TelegramConfig(enabled=True), web=WebConfig(enabled=True))
 WEB = Config(web=WebConfig(enabled=True))
@@ -102,11 +107,12 @@ WEB = Config(web=WebConfig(enabled=True))
 
 def test_auto_is_the_default(make_app):
     assert NotifyConfig().channel == "auto"
-    assert make_app().notify_channel() == "cli"  # nothing else is switched on
+    assert make_app().notify_channel() == "cli"  # nothing else is switched on / 没有别的东西被打开
 
 
 def test_with_auto_the_owner_is_reached_on_the_chat_app_they_last_wrote_from(make_app):
     app = make_app(config=TELEGRAM)
+    # 还没有历史，也没有更好的去处
     assert app.notify_channel() == "cli"  # no history yet, and nowhere better to go
     app.transcript.add_in("telegram", "hi")
     assert app.notify_channel() == "telegram"
@@ -114,6 +120,7 @@ def test_with_auto_the_owner_is_reached_on_the_chat_app_they_last_wrote_from(mak
 
 def test_a_chat_in_the_terminal_does_not_pull_background_news_back_to_it(make_app):
     # The terminal is only reachable while it is open; the phone is not.
+    # 终端只有在它开着的时候才够得着；手机则不是这样。
     app = make_app(config=TELEGRAM)
     app.transcript.add_in("telegram", "hi")
     app.transcript.add_in("cli", "a quick question at the desk")
@@ -129,6 +136,7 @@ def test_the_web_page_cannot_ping_a_phone_so_it_does_not_take_news_from_one_that
 
 def test_with_only_the_web_page_news_waits_there_for_the_owner_to_open_it(make_app):
     app = make_app(config=WEB)
+    # 还没有人写过：它依然是唯一的地方
     assert app.notify_channel() == "web"  # nobody has written yet: it is still the only place
     app.transcript.add_in("web", "hello")
     assert app.notify_channel() == "web"
@@ -142,6 +150,7 @@ def test_a_chat_app_nobody_has_used_does_not_take_news_from_the_web_page(make_ap
 
 def test_history_from_a_channel_that_has_since_been_switched_off_is_not_followed(make_app):
     # They once wrote from Telegram, but it is off now: a message sent there would never arrive.
+    # 他们曾经从 Telegram 写过，但现在它关了：发到那里的消息永远不会到达。
     app = make_app(config=WEB)
     app.transcript.add_in("telegram", "hi, long ago")
     assert app.notify_channel() == "web"
@@ -175,6 +184,7 @@ def test_the_choice_follows_the_latest_of_several_chat_apps(make_app):
 def test_the_channels_that_can_reach_the_owner_unprompted_are_only_the_pinging_ones(make_app):
     assert make_app().push_channels() == set()
     assert make_app(config=TELEGRAM).push_channels() == {"telegram"}
+    # 一个页面只有开着的时候才看得到
     assert make_app(config=WEB).push_channels() == set()  # a page is only seen when it is open
     app = make_app(config=BOTH)
     app.plugin_channels["sms"] = ChannelSpec("sms", lambda app: None, True, "demo")
@@ -231,10 +241,12 @@ async def test_an_answer_goes_back_to_the_channel_and_chat_that_asked(make_app):
     app.inbox.add(owner_message("weather?", source="telegram", recipient="777"))
     await drain(app)
     [message] = app.outbox.recent()
+    # 不是通知渠道
     assert (message.channel, message.recipient) == ("telegram", "777")  # not the notify channel
 
 
 # ---- the media folder ------------------------------------------------------------------------------
+# ---- 媒体文件夹 ----
 def test_the_media_folder_lives_in_the_agent_home_and_is_private(paths):
     import stat
 

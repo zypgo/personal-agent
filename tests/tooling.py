@@ -1,4 +1,7 @@
-"""Test tools that record what actually ran, so tests can prove an action did or did not happen."""
+"""Test tools that record what actually ran, so tests can prove an action did or did not happen.
+
+记录实际运行了什么的测试工具，这样测试就可以证明一个动作发生了或没有发生。
+"""
 
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ from personal_agent.harness.runctx import RunContext
 from personal_agent.tools.base import ALL_PROFILES, Category, ToolDef
 
 FILE_TOOLS = {"list_files", "read_file", "write_file", "edit_file", "publish_artifact"}
+# web_search 由 OpenAI 托管
 WEB_TOOLS = {"web_fetch", "http_request", "web_search"}  # web_search is hosted by OpenAI
 
 
@@ -25,7 +29,10 @@ class Spy:
 
 
 def install(app: App, spy: Spy, *, shell_profiles=ALL_PROFILES, delay: float = 0.0) -> Spy:
-    """Register `shell` (exec), `fetch` (read, returns outside content), `notes` (write)."""
+    """Register `shell` (exec), `fetch` (read, returns outside content), `notes` (write).
+
+    注册 `shell`（exec）、`fetch`（读取，返回外部内容）、`notes`（写入）。
+    """
 
     @function_tool(name_override="shell", description_override="Run a shell command.")
     async def shell(ctx: RunContextWrapper[RunContext], command: str) -> str:
@@ -50,6 +57,7 @@ def install(app: App, spy: Spy, *, shell_profiles=ALL_PROFILES, delay: float = 0
         return "key is sk-" + "a" * 30 + " " + "y" * 30_000
 
     for name in ("shell", "fetch", "notes", "leaky"):
+        # 同名的真实工具，让位给间谍
         app.tools.unregister(name)  # the real tools of the same name give way to the spies
     app.tools.register(
         ToolDef(
@@ -67,7 +75,10 @@ def install(app: App, spy: Spy, *, shell_profiles=ALL_PROFILES, delay: float = 0
 
 
 async def drain(app: App, *, limit: int = 20, session_key: str | None = None) -> list:
-    """Run the worker until the inbox has nothing ready. Returns the results."""
+    """Run the worker until the inbox has nothing ready. Returns the results.
+
+    运行工作者，直到收件箱里没有任何准备好的东西。返回结果。
+    """
     worker = Worker(app)
     results = []
     for _ in range(limit):
@@ -79,7 +90,10 @@ async def drain(app: App, *, limit: int = 20, session_key: str | None = None) ->
 
 
 def outputs(app: App, key: str = "main") -> dict[str, str]:
-    """Tool results the model saw in a session, by call id."""
+    """Tool results the model saw in a session, by call id.
+
+    模型在一个会话里看到的工具结果，按调用 id 索引。
+    """
     return {
         i["call_id"]: i["output"]
         for i in app.sessions.items(key)

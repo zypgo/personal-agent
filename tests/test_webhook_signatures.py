@@ -1,4 +1,7 @@
-"""How a webhook sender proves who it is: each scheme against what its own documentation says."""
+"""How a webhook sender proves who it is: each scheme against what its own documentation says.
+
+一个 webhook 发送方如何证明自己的身份：每种方案，都对照它自己的文档所说的。
+"""
 
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ PROOF = {
 
 def secret_for(scheme: str) -> str:
     # built from pieces: a literal that looks like a credential would trip the secret scan
+    # 由几块拼成：一个看起来像凭据的字面量，会触发秘密扫描
     return "whsec_" + base64.b64encode(b"k" * 24).decode() if scheme == "standard" else "s" * 24
 
 
@@ -47,6 +51,7 @@ def check(scheme: str, key: bytes, headers: dict[str, str], body: bytes, *, now:
 
 
 # ---- what each scheme's own documentation says ----------------------------------------------
+# ---- 每种方案自己的文档说了什么 ----
 def test_github_matches_the_example_in_github_s_documentation():
     # https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
     key = secret_key("github", "It's a Secret to Everybody")
@@ -61,6 +66,7 @@ def test_github_matches_the_example_in_github_s_documentation():
 
 def test_standard_webhooks_matches_the_example_of_its_specification():
     # github.com/standard-webhooks/standard-webhooks, specification/standard-webhooks.md
+    # github.com/standard-webhooks/standard-webhooks，specification/standard-webhooks.md
     key = secret_key("standard", "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")
     headers = {
         "webhook-id": "msg_p5jXN8AQM9LWM0D4loKWxJek",
@@ -90,6 +96,7 @@ def test_gitlab_compares_the_token_it_was_given():
 
 
 # ---- every scheme -----------------------------------------------------------------------------
+# ---- 每一种方案 ----
 @pytest.mark.parametrize("scheme", SCHEMES)
 def test_what_a_sender_signs_is_accepted(scheme):
     key, headers, body = signed(scheme)
@@ -131,7 +138,12 @@ def test_header_names_may_be_spelled_any_way(scheme):
 def test_a_proof_sent_twice_is_not_accepted(scheme):
     """Two copies join into one value that matches nothing: a header cannot be smuggled in past a
     proxy that read the other one. (Standard Webhooks lists several signatures in one header by
-    design, and any one valid among them is proof enough.)"""
+    design, and any one valid among them is proof enough.)
+
+    发了两次的证明，不会被接受。两份会合并成一个什么都对不上的值：不能从读了另一个的代理旁边，把一个
+    头部夹带进来。（Standard Webhooks 在设计上，会在一个头部里列出几个签名，其中任何一个有效，就足以
+    作为证明。）
+    """
     key, headers, body = signed(scheme)
     doubled = {**headers, **{name: f"{headers[name]}, {headers[name]}" for name in PROOF[scheme]}}
     with pytest.raises(Rejected):
@@ -140,7 +152,10 @@ def test_a_proof_sent_twice_is_not_accepted(scheme):
 
 @pytest.mark.parametrize("scheme", SCHEMES)
 def test_nothing_from_the_request_reaches_the_reason(scheme):
-    """The reason goes to the log; text copied from a request would let a stranger write there."""
+    """The reason goes to the log; text copied from a request would let a stranger write there.
+
+    请求里的任何东西，都不会进入原因。原因会进日志；从请求里抄来的文字，会让一个陌生人能往那里写。
+    """
     key, headers, body = signed(scheme)
     marker = "ATTACKER-WORDS-" + "x1y2"
     for name in PROOF[scheme]:
@@ -190,6 +205,7 @@ def test_github_reads_only_the_header_named_for_sha256_whatever_the_old_one_hold
         with pytest.raises(Rejected):
             check("github", key, {"X-Hub-Signature": legacy}, BODY)
     # the real header, next to a wrong legacy one, is still what decides
+    # 真正的头部，放在一个错误的旧式头部旁边，依然是它说了算
     assert check(
         "github", key, {"X-Hub-Signature": "sha1=0", "X-Hub-Signature-256": f"sha256={good}"}, BODY
     )
@@ -216,7 +232,11 @@ def test_github_does_not_care_about_the_case_of_the_hex_digits():
 
 
 def test_github_has_no_timestamp_so_a_late_delivery_still_counts():
-    """A delivery can be redelivered by hand from GitHub's page days later; the id stops a copy."""
+    """A delivery can be redelivered by hand from GitHub's page days later; the id stops a copy.
+
+    GitHub 没有时间戳，所以一次迟到的投递依然算数。一次投递，可以在几天之后，从 GitHub 的页面上被手
+    工重新投递；由 id 来拦住一份副本。
+    """
     key, headers, body = signed("github")
     check("github", key, headers, body, now=NOW + 10 * 86_400)
 
@@ -238,7 +258,11 @@ def test_gitlab_prefers_the_idempotency_key_that_is_the_same_on_every_retry():
 
 def test_gitlab_does_not_take_the_id_of_the_hook_for_the_id_of_the_delivery():
     """X-Gitlab-Webhook-UUID names the webhook, and is the same on every delivery: used as the
-    delivery id it would make every event after the first look like a repeat."""
+    delivery id it would make every event after the first look like a repeat.
+
+    GitLab 不会把钩子的 id，当成投递的 id。X-Gitlab-Webhook-UUID 指的是 webhook，每一次投递都一样：
+    把它当成投递 id，会让第一个之后的每个事件，都看起来像是重复。
+    """
     key = secret_key("gitlab", secret_for("gitlab"))
     headers = {"X-Gitlab-Token": secret_for("gitlab"), "X-Gitlab-Webhook-UUID": "02affd2d"}
     assert check("gitlab", key, headers, b"{}").delivery == ""
@@ -286,7 +310,10 @@ def test_standard_signs_the_id_and_the_timestamp_too():
 
 
 def test_standard_does_not_mix_the_two_header_families():
-    """A signature in one family with an id from the other is not a signature of anything."""
+    """A signature in one family with an id from the other is not a signature of anything.
+
+    standard 不会把两族头部混在一起。一族里的签名，配上另一族里的 id，不是任何东西的签名。
+    """
     key, headers, body = signed("standard")
     mixed = {
         "webhook-signature": headers["webhook-signature"],
@@ -348,7 +375,11 @@ def test_generic_signature_is_for_one_timestamp_only():
 
 def test_generic_delivery_is_known_by_its_signature_not_by_anything_unsigned():
     """Only the timestamp and the body are signed. Another header on a replayed request must not
-    make it look like a new delivery."""
+    make it look like a new delivery.
+
+    通用的投递，靠它的签名被认出来，而不是靠任何没签名的东西。只有时间戳和正文被签了名。一次重放的请
+    求上的另一个头部，不能让它看起来像一次新的投递。
+    """
     key, headers, body = signed("generic")
     first = check("generic", key, headers, body)
     replayed = check("generic", key, {**headers, "X-Webhook-Id": "something-new"}, body)
@@ -366,6 +397,7 @@ def test_generic_signature_must_say_sha256():
 
 
 # ---- what the sender says about itself --------------------------------------------------------
+# ---- 发送方对它自己说了什么 ----
 def test_event_names_come_out_in_one_spelling():
     for said, written in [
         ("pull_request", "pull_request"),
@@ -435,6 +467,7 @@ def test_a_standard_secret_must_be_base64_of_enough_bytes():
     with pytest.raises(SecretProblem, match="base64"):
         secret_key("standard", "whsec_not base64 at all!!")
     with pytest.raises(SecretProblem, match="base64"):
+        # 不是整数个 base64 分组
         secret_key("standard", "whsec_" + "A" * 23)  # not a whole number of base64 groups
     with pytest.raises(SecretProblem, match="at least"):
         secret_key("standard", "whsec_" + base64.b64encode(b"k" * 8).decode())
@@ -457,6 +490,7 @@ def test_a_generated_secret_signs_and_verifies_under_its_scheme():
 
 
 # ---- ids for senders that send none ----------------------------------------------------------
+# ---- 给不发送 id 的发送方的 id ----
 def test_a_body_without_an_id_counts_as_one_delivery_for_the_day():
     assert fallback_id(BODY, NOW) == fallback_id(BODY, NOW + 3_600)
     assert fallback_id(BODY, NOW) != fallback_id(BODY + b" ", NOW)

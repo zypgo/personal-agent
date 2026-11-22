@@ -1,4 +1,7 @@
-"""Agent Skills: reading SKILL.md leniently, finding skills, the catalog, loading one, installing."""
+"""Agent Skills: reading SKILL.md leniently, finding skills, the catalog, loading one, installing.
+
+Agent 技能：宽松地读取 SKILL.md，找到技能，目录，加载一个，安装。
+"""
 
 from __future__ import annotations
 
@@ -122,6 +125,7 @@ def test_the_flag_that_hides_a_skill_from_the_model_is_read():
 
 
 # ---- finding skills ----------------------------------------------------------------------------------------
+# ---- 找到技能 ----
 def test_an_empty_or_missing_skills_folder_has_no_skills(store, paths):
     assert store.scan().skills == []
     paths.skills_dir.rmdir()
@@ -180,7 +184,7 @@ def test_an_oversized_skill_file_is_refused(store, paths):
 def test_scanning_is_bounded(store, paths):
     for i in range(MAX_ENTRIES + 20):
         (paths.skills_dir / f"folder-{i:04d}").mkdir()
-    assert store.scan().skills == []  # and it returns
+    assert store.scan().skills == []  # and it returns / 而且它回来了
 
 
 def test_disabled_skills_are_not_scanned(paths):
@@ -189,6 +193,7 @@ def test_disabled_skills_are_not_scanned(paths):
 
 
 # ---- the catalog the model sees ----------------------------------------------------------------------------
+# ---- 模型看到的目录 ----
 def test_the_catalog_lists_names_and_descriptions_only(store, paths):
     write_skill(paths.skills_dir, "pdf-tools", GOOD + "\nSECRET-BODY-TEXT\n")
     catalog = store.catalog()
@@ -230,6 +235,7 @@ def test_skills_hidden_from_the_model_are_left_out_but_can_still_be_asked_for(st
 
 
 # ---- loading one ------------------------------------------------------------------------------------------
+# ---- 加载一个 ----
 def test_loading_a_skill_wraps_the_body_and_lists_its_files(store, paths):
     folder = write_skill(
         paths.skills_dir,
@@ -242,7 +248,7 @@ def test_loading_a_skill_wraps_the_body_and_lists_its_files(store, paths):
     text = store.instructions(skill, shell_dir="/skills/pdf-tools")
     assert text.startswith('<skill_content name="pdf-tools">') and text.endswith("</skill_content>")
     assert "Step one. Run scripts/extract.py" in text
-    assert "license:" not in text  # the front matter is not repeated
+    assert "license:" not in text  # the front matter is not repeated / 头部信息不会被重复
     assert f"Skill directory: {folder.resolve()}" in text
     assert "where the same folder is /skills/pdf-tools (read-only)" in text
     assert "<file>scripts/extract.py</file>" in text and "<file>references/spec.md</file>" in text
@@ -284,6 +290,7 @@ def test_a_body_edit_is_seen_the_next_time_it_is_loaded(store, paths):
 
 
 # ---- asking for a skill by name ---------------------------------------------------------------------------
+# ---- 按名字要求一个技能 ----
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -338,6 +345,7 @@ def test_installing_copies_the_folder_with_private_permissions(paths, tmp_path):
     assert stat.S_IMODE((target / "SKILL.md").stat().st_mode) == 0o600
     assert stat.S_IMODE((target / "scripts" / "run.sh").stat().st_mode) == 0o700
     assert stat.S_IMODE(target.stat().st_mode) == 0o700
+    # 没有留下暂存的残余
     assert [p.name for p in paths.skills_dir.iterdir()] == ["pdf-tools"]  # no staging left behind
 
 
@@ -447,7 +455,10 @@ def _git(*args: str, cwd: Path) -> None:
 
 
 def test_a_repository_with_several_skills_asks_which(tmp_path, monkeypatch):
-    """The fetch itself is exercised with a local repository (the https-only rule is checked above)."""
+    """The fetch itself is exercised with a local repository (the https-only rule is checked above).
+
+    抓取本身，用一个本地仓库来检验（只允许 https 的规则，在上面检查过）。
+    """
     repo = tmp_path / "repo"
     write_skill(repo / "skills", "one", GOOD.replace("pdf-tools", "one"))
     write_skill(repo / "skills", "two", GOOD.replace("pdf-tools", "two"))
@@ -482,6 +493,7 @@ def test_a_repository_with_several_skills_asks_which(tmp_path, monkeypatch):
 
 
 # ---- starter skills --------------------------------------------------------------------------------------
+# ---- 入门技能 ----
 def test_the_starter_skills_are_valid_and_installable(paths):
     assert {"skill-builder", "research-brief"} <= set(bundled_names())
     added = install_bundled(paths)
@@ -489,9 +501,10 @@ def test_the_starter_skills_are_valid_and_installable(paths):
     scan = SkillStore(paths, SkillsConfig()).scan()
     assert {s.name for s in scan.skills} >= {"skill-builder", "research-brief"}
     assert [p for p in scan.problems if p.fatal] == []
-    assert scan.problems == []  # not even a warning
+    assert scan.problems == []  # not even a warning / 连警告也没有
     builder = paths.skills_dir / "skill-builder"
     # Scripts are run as `python3 path`, so they need no execute bit.
+    # 脚本是以 `python3 path` 的方式运行的，所以它们不需要可执行位。
     assert stat.S_IMODE((builder / "scripts" / "validate_skill.py").stat().st_mode) == 0o600
     assert stat.S_IMODE(builder.stat().st_mode) == 0o700
 

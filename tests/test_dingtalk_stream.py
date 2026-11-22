@@ -82,6 +82,7 @@ async def test_real_websocket_reconnects_with_a_fresh_ticket_dedupes_and_closes_
 
         monkeypatch.setattr(api, "open_connection", open_connection)
         channel = DingTalkChannel(app, api=api, sleep=sleep)
+        # 配置不是连接
         assert channel.health()["state"] == "stopped"  # configuration is not a connection
         task = asyncio.create_task(channel.run(daemon))
         try:
@@ -135,6 +136,7 @@ async def test_cancellation_closes_owned_http_client_during_open_or_backoff(
         with pytest.raises(asyncio.CancelledError):
             await task
         closed_by_channel = client.is_closed
+        # 如果上面的断言失败，也会关掉测试的 fixture
         await client.aclose()  # also closes the test fixture if an assertion above fails
     assert closed_by_channel and channel._api is None and channel.state == "stopped"
     if phase == "opening":

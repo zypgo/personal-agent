@@ -94,6 +94,8 @@ def worker_server():
             elif action == "claim":
                 # Every worker gets `attempt_a`, unless a test asks for a Host that takes task
                 # after task: then each new worker gets a task and an attempt of its own.
+                # 每个工作者都得到 `attempt_a`，除非某个测试要的是一个一个任务接着做的 Host：那么每
+                # 个新的工作者，都得到一个任务和它自己的一次尝试。
                 suffix = "a"
                 if state["fresh_attempts"] and body["worker_id"] not in state["claims"]:
                     suffix = f"a{len(state['claims'])}" if state["claims"] else "a"

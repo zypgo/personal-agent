@@ -1,4 +1,7 @@
-"""The knowledge base over HTTP: who sees which notes, and what the page can do with them."""
+"""The knowledge base over HTTP: who sees which notes, and what the page can do with them.
+
+HTTP 上的知识库：谁看到哪些笔记，以及页面可以拿它们做什么。
+"""
 
 from __future__ import annotations
 
@@ -134,11 +137,13 @@ def test_status_counts_notes_and_points_out_what_needs_a_look(group):
     assert status["enabled"] and status["exists"] and status["notes"] == 2
     assert status["areas"]["wiki"] == 1 and status["areas"]["raw"] == 1
     assert status["backlog"] == 1 and status["issues"]["broken_link"] == 1
+    # 主人被告知它在哪里
     assert status["root"] == str(root.vault.root)  # the owner is told where it is
     issues = owner.client.get("/api/v3/vault/lint").json()
     assert {i["kind"] for i in issues["issues"]} >= {"broken_link", "orphan", "uncompiled"}
     assert issues["counts"]["broken_link"] == 1
     shared_status = owner.client.get(f"/api/v3/vault?space={shared.space_id}").json()
+    # 不是主人的文件夹
     assert shared_status["root"] is None and shared_status["notes"] == 0  # not the owner's folder
 
 
@@ -151,6 +156,7 @@ def test_each_project_has_its_own_notes_and_its_own_readers(group):
     ).json()
     assert [n["title"] for n in shared_list["notes"]] == ["共享"]
     own_list = user.client.get("/api/v3/vault/notes", params={"folder": "wiki"}).json()
+    # 成员自己的空间，不是主人的
     assert own_list["notes"] == []  # the member's own space, not the owner's
     forbidden = user.client.get(f"/api/v3/vault/notes?space={root.space_id}")
     assert forbidden.status_code == 403

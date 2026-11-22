@@ -4,6 +4,12 @@ The job must be a file launchd accepts, hold no secret, start the right program 
 home, and be installed, replaced and removed without ever touching anything but its own file. All
 of launchd is replaced by a recorder here; the one real thing checked is the property-list parser
 (`plutil -lint`), because a job file that the machine rejects is the failure that matters.
+
+让 agent 一直在后台运行：登录时启动 `pa serve` 的那个 LaunchAgent。
+
+这个任务必须是 launchd 接受的文件，不含任何秘密，用正确的家目录启动正确的程序，而且安装、替换和移除
+的时候，绝不碰它自己的文件以外的任何东西。launchd 整个在这里被一个记录器代替；唯一真实检查的，是属性
+列表的解析器（`plutil -lint`），因为一个被机器拒绝的任务文件，才是要紧的那种失败。
 """
 
 from __future__ import annotations
@@ -41,9 +47,11 @@ from personal_agent.paths import Paths
 
 UID = 501
 REAL_PLUTIL = Path("/usr/bin/plutil").exists()
+# 在 conftest 里的防护替换它之前取得
 REAL_AGENTS_DIR = launchd.agents_dir  # taken before the guard in conftest replaces it
 
 # What `launchctl print` really prints for a running job (shortened, from a Mac).
+# `launchctl print` 对一个在运行的任务真正打印的内容（缩短过，来自一台 Mac）。
 RUNNING = """\
 gui/501/local.personal-agent = {
 \tactive count = 1
@@ -71,7 +79,10 @@ STARTED_AGAIN = RUNNING.replace("runs = 3", "runs = 4").replace("pid = 689", "pi
 
 
 class FakeLaunchctl:
-    """Remembers every call and plays launchd's part for the few commands the code uses."""
+    """Remembers every call and plays launchd's part for the few commands the code uses.
+
+    记住每一次调用，并为代码用到的那几条命令，扮演 launchd 的角色。
+    """
 
     def __init__(
         self,
@@ -85,7 +96,12 @@ class FakeLaunchctl:
     ):
         """`linger`: how many times `print` still finds a job after a successful `bootout` (a
         daemon that is finishing its work). `spawn_after`: how many times `print` still shows the
-        old run after a `kickstart` before the new one shows (None: it never does)."""
+        old run after a `kickstart` before the new one shows (None: it never does).
+
+        `linger`：在一次成功的 `bootout` 之后，`print` 还会找到一个任务多少次（一个正在收尾的守护进
+        程）。`spawn_after`：在一次 `kickstart` 之后，在新的那个出现之前，`print` 还会显示旧的运行多
+        少次（None：永远不会出现）。
+        """
         self.calls: list[tuple[str, ...]] = []
         self.loaded = loaded
         self.bootstrap_codes = list(bootstrap)
@@ -137,7 +153,7 @@ class FakeLaunchctl:
                 self.kicked = True
                 self.since_kick = 0
             return Done(self.kickstart_code, "", "" if self.kickstart_code == 0 else "no such job")
-        return Done(0)  # enable
+        return Done(0)  # enable / 启用
 
     def names(self) -> list[str]:
         return [c[0] for c in self.calls]
@@ -152,7 +168,10 @@ def paths(tmp_path):
 
 @pytest.fixture
 def python(tmp_path):
-    """A program that exists and can be run, standing in for the interpreter of the install."""
+    """A program that exists and can be run, standing in for the interpreter of the install.
+
+    一个存在且可以运行的程序，代替安装时的解释器。
+    """
     program = tmp_path / "venv" / "bin" / "python"
     program.parent.mkdir(parents=True)
     program.write_text("#!/bin/sh\n")
@@ -187,6 +206,7 @@ def test_the_default_home_has_the_plain_name_and_another_home_its_own(tmp_path, 
 
 
 # ---- what may be copied into the job ---------------------------------------------------------------
+# ---- 什么可以被复制进任务里 ----
 ENV_FILE = Path("/home/x/.env")
 
 
@@ -213,6 +233,7 @@ def test_a_proxy_setting_can_be_copied_into_the_job():
     ],
 )
 def test_a_variable_that_looks_like_a_secret_is_refused_and_pointed_at_the_env_file(name):
+    # 一个没有任何检测器会标记的值
     with pytest.raises(ServiceError) as caught:  # a value that no detector would flag
         pass_env([name], {name: "plain-looking-value"}, ENV_FILE)
     assert "looks like a secret" in str(caught.value) and str(ENV_FILE) in str(caught.value)
@@ -229,7 +250,11 @@ def test_a_variable_that_looks_like_a_secret_is_refused_and_pointed_at_the_env_f
     ],
 )
 def test_a_harmless_name_does_not_make_a_password_acceptable(value):
-    """A proxy address can carry a password, and a job's definition is a file that gets copied."""
+    """A proxy address can carry a password, and a job's definition is a file that gets copied.
+
+    一个无害的名字，并不会让一个密码变得可以接受。一个代理地址可以带着密码，而一个任务的定义，是一个
+    会被复制的文件。
+    """
     with pytest.raises(ServiceError) as caught:
         pass_env(["HTTPS_PROXY"], {"HTTPS_PROXY": value}, ENV_FILE)
     assert str(ENV_FILE) in str(caught.value) and "HTTPS_PROXY" in str(caught.value)
@@ -258,6 +283,7 @@ def test_a_variable_that_is_not_set_cannot_be_copied():
 
 
 # ---- the folders macOS keeps from background jobs ---------------------------------------------------
+# ---- macOS 对后台任务保留的那些文件夹 ----
 @pytest.mark.parametrize(
     ("path", "folder"),
     [
@@ -288,7 +314,11 @@ def test_a_path_outside_the_home_is_fine(tmp_path):
 
 def test_a_link_in_a_protected_folder_counts_wherever_it_points(tmp_path):
     """A virtualenv on the Desktop is on the Desktop, even though its `python` is a link to an
-    interpreter somewhere else: the packages it loads are on the Desktop."""
+    interpreter somewhere else: the packages it loads are on the Desktop.
+
+    受保护文件夹里的一个链接，不管它指向哪里都算数：桌面上的虚拟环境，就在桌面上，即便它的 `python`
+    是指向别处某个解释器的链接：它加载的那些包，是在桌面上的。
+    """
     target = tmp_path / ".local" / "python"
     target.parent.mkdir(parents=True)
     target.write_text("")
@@ -307,6 +337,7 @@ def test_a_dotdot_path_is_judged_by_where_it_ends_up(tmp_path):
 
 
 # ---- the job itself ---------------------------------------------------------------------------------
+# ---- 任务本身 ----
 def job(paths, **kw):
     kw.setdefault("python", "/opt/venv/bin/python")
     kw.setdefault("label", "local.personal-agent")
@@ -409,6 +440,7 @@ def test_the_job_as_shown_on_a_screen_hides_the_copied_values(paths):
 
 
 # ---- reading launchd's answer ------------------------------------------------------------------------
+# ---- 读 launchd 的回答 ----
 def test_the_state_of_a_running_job_is_read_from_what_launchctl_prints():
     assert parse_print(RUNNING) == {
         "state": "running",
@@ -447,7 +479,7 @@ def test_installing_writes_the_job_privately_and_loads_it(paths, python, agents)
         ("print", f"gui/{UID}/{service.label}"),
         ("bootstrap", f"gui/{UID}", str(done.plist_file)),
     ]
-    assert not list(agents.glob(".*tmp"))  # nothing is left lying about
+    assert not list(agents.glob(".*tmp"))  # nothing is left lying about / 没有任何东西被丢在一边
 
 
 def test_the_log_files_exist_and_are_private_before_the_job_can_write_to_them(
@@ -605,6 +637,7 @@ def test_anywhere_but_a_mac_the_service_says_what_to_do_instead(paths, python, a
 
 
 # ---- removing, restarting, looking ---------------------------------------------------------------------
+# ---- 移除、重启、查看 ----
 def test_uninstalling_stops_the_job_and_removes_its_file_but_nothing_else(paths, python, agents):
     service, fake = manager(paths, python, agents, FakeLaunchctl(loaded=True))
     service.install(grace_s=30, start=False)
@@ -673,6 +706,7 @@ def test_a_restart_launchd_refuses_is_reported(paths, python, agents):
 
 
 # ---- waiting for launchd: it answers before it is done -------------------------------------------------
+# ---- 等待 launchd：它在做完之前就回答了 ----
 def test_uninstalling_waits_until_launchd_has_really_let_go_of_the_job(paths, python, agents):
     sleeps: list[float] = []
     fake = FakeLaunchctl(loaded=True, linger=3)
@@ -680,6 +714,7 @@ def test_uninstalling_waits_until_launchd_has_really_let_go_of_the_job(paths, py
     service.install(grace_s=30, start=False)
     removed = service.uninstall()
     assert removed.was_loaded and removed.stopped
+    # 它看了，等了，又看，直到任务没了
     assert sleeps == [POLL_S] * 3  # it looked, waited, looked again until the job was gone
     assert not service.is_loaded()
 
@@ -689,10 +724,11 @@ def test_a_job_that_will_not_go_is_reported_not_hidden(paths, python, agents):
     service, _ = manager(
         paths, python, agents, FakeLaunchctl(loaded=True, linger=10**6), sleep=sleeps.append
     )
-    service.install(grace_s=1, start=False)  # ExitTimeOut is 16 seconds
+    service.install(grace_s=1, start=False)  # ExitTimeOut is 16 seconds / ExitTimeOut 是 16 秒
     assert service.installed_exit_timeout() == 16
     removed = service.uninstall()
     assert not removed.stopped and removed.removed_file and not service.plist_file.exists()
+    # 任务自己停下来的时间，再加一点余量
     assert len(sleeps) == math.ceil((16 + 5) / POLL_S)  # the job's own time to stop, plus a margin
 
 
@@ -713,6 +749,7 @@ def test_reinstalling_over_a_job_that_is_still_stopping_waits_before_loading_aga
     names = fake.names()
     assert done.loaded and fake.loaded
     assert names.index("bootout") < names.index("bootstrap")
+    # 它等着，而不是被拒绝后重试
     assert names.count("bootstrap") == 1  # it waited instead of being refused and retrying
     between = names[names.index("bootout") + 1 : names.index("bootstrap")]
     assert between.count("print") >= 4 and set(between) == {"print"}
@@ -727,7 +764,7 @@ def test_a_new_copy_is_not_loaded_while_the_old_one_is_still_running(paths, pyth
 
 def test_the_exit_timeout_is_read_back_from_the_job_file(paths, python, agents):
     service, _ = manager(paths, python, agents)
-    assert service.installed_exit_timeout() is None  # no file yet
+    assert service.installed_exit_timeout() is None  # no file yet / 还没有文件
     service.install(grace_s=30, start=False)
     assert service.installed_exit_timeout() == 45.0
 
@@ -760,6 +797,7 @@ def test_a_restart_that_launchd_delays_is_waited_for(paths, python, agents):
     )
     again = service.restart()
     assert again.started and again.status.pid == 700 and again.status.runs == 4
+    # 对旧的运行看三次，然后是新的
     assert sleeps == [1.0] * 4  # three looks at the old run, then the new one
 
 
@@ -780,7 +818,7 @@ def test_the_default_wait_for_a_restart_covers_the_throttle_and_the_old_copys_ex
     service, _ = manager(
         paths, python, agents, FakeLaunchctl(loaded=True, spawn_after=None), sleep=sleeps.append
     )
-    service.install(grace_s=30, start=False)  # ExitTimeOut: 45 seconds
+    service.install(grace_s=30, start=False)  # ExitTimeOut: 45 seconds / ExitTimeOut：45 秒
     service.restart()
     assert len(sleeps) == THROTTLE_S + 45 + 5
     sleeps.clear()
@@ -801,7 +839,7 @@ def test_a_restart_is_told_by_a_new_pid_when_launchd_does_not_count_the_runs(pat
 
 def test_a_job_between_two_runs_is_not_taken_for_a_restart(paths, python, agents):
     fake = FakeLaunchctl(loaded=True, spawn_after=0)
-    fake.printed = WAITING  # a new `runs` count, but no process
+    fake.printed = WAITING  # a new `runs` count, but no process / 一个新的 `runs` 计数，但没有进程
     service, _ = manager(paths, python, agents, fake)
     again = service.restart(wait_s=3)
     assert not again.started and again.status.pid is None
@@ -856,6 +894,7 @@ def test_a_job_file_that_cannot_be_read_gives_no_program(paths, python, agents):
 
 
 # ---- the real machine, where it is safe to touch ------------------------------------------------------
+# ---- 真正的机器，在可以安全触碰的地方 ----
 def test_the_interpreter_running_the_tests_can_import_the_agent():
     assert launchd.can_import(sys.executable) is None
 
@@ -888,6 +927,7 @@ def test_the_system_launchctl_reports_a_missing_job_without_raising():
 
 
 # ---- the tail of a log ---------------------------------------------------------------------------------------
+# ---- 日志的末尾 ----
 def test_the_tail_of_a_small_file_is_its_last_lines(tmp_path):
     log = tmp_path / "log"
     log.write_text("".join(f"line {n}\n" for n in range(10)))
@@ -921,6 +961,7 @@ def test_the_tail_survives_bytes_that_are_not_text(tmp_path):
 
 
 # ---- details that decide whether the job works on a real machine -----------------------------------------
+# ---- 决定这个任务在真实机器上能不能工作的细节 ----
 def test_job_files_go_in_the_users_launchagents_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert REAL_AGENTS_DIR() == tmp_path / "Library" / "LaunchAgents"
@@ -961,7 +1002,7 @@ def test_hiding_a_value_never_invents_a_variable():
     assert masked({"Label": "x"}, ["A"]) == {"Label": "x", "EnvironmentVariables": {}}
     assert (
         plist["EnvironmentVariables"]["HTTPS_PROXY"] == "http://u:p@h:1"
-    )  # the original is intact
+    )  # the original is intact / 原件完好
 
 
 def completed(code: int, out: str = "", err: str = "") -> object:
@@ -1116,10 +1157,13 @@ def test_a_new_run_is_told_by_the_run_count_when_there_is_one_and_by_the_pid_whe
 
     assert _is_a_new_run(status(1, 3), status(2, 4))
     assert not _is_a_new_run(status(1, 3), status(1, 3))
+    # 计数胜过一个不同的 pid
     assert not _is_a_new_run(status(1, 3), status(2, 3))  # the count wins over a different pid
     assert not _is_a_new_run(status(1, 4), status(2, 3))
+    # 之前没有计数：由 pid 决定
     assert _is_a_new_run(status(1, None), status(2, 7))  # no count before: the pid decides
     assert not _is_a_new_run(status(1, None), status(1, 7))
+    # 现在没有计数：由 pid 决定
     assert _is_a_new_run(status(1, 3), status(2, None))  # no count now: the pid decides
     assert not _is_a_new_run(status(1, 3), status(1, None))
     assert _is_a_new_run(status(None, None), status(5, None))
@@ -1176,6 +1220,7 @@ def test_a_log_is_private_from_the_moment_it_exists_even_where_chmod_is_refused(
 
     monkeypatch.setattr(Path, "chmod", refuse)
     log = tmp_path / "service.err.log"
+    # 不管用户的 umask 是什么，这个文件都不能依赖它
     before = os.umask(0)  # whatever the user's umask is, the file must not rely on it
     try:
         launchd._touch_private(log)

@@ -1,4 +1,7 @@
-"""Tool outcome and provenance must survive independently of the wording shown to the model."""
+"""Tool outcome and provenance must survive independently of the wording shown to the model.
+
+工具的结果和来源，必须独立于展示给模型的措辞而保留下来。
+"""
 
 from __future__ import annotations
 

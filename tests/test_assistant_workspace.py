@@ -1,4 +1,7 @@
-"""Real workspace state and action fences; the assistant never grants itself authority."""
+"""Real workspace state and action fences; the assistant never grants itself authority.
+
+真实的工作区状态和动作围栏；助手绝不会自己授予自己权力。
+"""
 
 from __future__ import annotations
 
@@ -114,6 +117,7 @@ def test_resource_owner_stop_card_never_reads_private_task_payload(workspace, st
         action = "confirm_agent_stopped"
         draft = {"step_id": "s1", "attempt_id": attempt["attempt_id"]}
         # A live run cannot be cleared just because its owner asks the model.
+        # 一次正在运行的运行，不能仅仅因为它的主人去请求模型，就被清掉。
         with pytest.raises(AccessDenied):
             propose(shared, action=action, target=task["id"], draft=draft)
         if state == "revoked":
@@ -156,6 +160,7 @@ def test_resource_owner_stop_card_never_reads_private_task_payload(workspace, st
     assert stopped["redacted"] and stopped["state"] == "stopped"
     assert "PRIVATE_MEMBER" not in json.dumps(stopped)
     # Once stopped, a fresh proposal cannot authorize a second native send.
+    # 一旦停止，一份新的提议，不能授权第二次原生发送。
     with pytest.raises(AccessDenied):
         propose(shared, action=action, target=task["id"], draft=draft, key="after-stop")
 
@@ -207,6 +212,8 @@ def test_model_resource_reviews_never_copy_other_spaces_into_tool_history(worksp
             assert "PRIVATE_MEMBER" not in result
     # Cross-space resource review is explicitly browser-only and private to the
     # resource approver. It is not a grant to that person's private conversation.
+    # 跨空间的资源审阅，明确只能在浏览器里进行，并且只对资源的批准人私有。它不是对那个人私人对话的授
+    # 权。
     assert "PRIVATE_MEMBER_COMMAND" in json.dumps(
         action_cards(root, "owner", include_cross_space_reviews=True)
     )
@@ -373,6 +380,7 @@ def test_invalidated_proposals_do_not_block_new_authorized_cards(workspace, stat
     fresh = propose(shared, actor, key="new-authority")
     assert [card["id"] for card in action_cards(shared, actor)["cards"]] == [fresh["id"]]
     # Retain the original fences and receipts; restored access cannot revive them.
+    # 保留最初的围栏和回执；恢复后的访问，不能让它们复活。
     with pytest.raises(AccessDenied):
         begin_action(shared, actor, old_cards[0]["id"], {"name": "Try again"})
     assert (

@@ -3,6 +3,11 @@
 Run as `python tests/mcp_fixture_server.py`. The tools are chosen to exercise what the agent has
 to be careful about: environment isolation, slow and failing calls, huge and odd results, text that
 tries to give orders, and annotations that claim a tool is safe.
+
+一个给测试用的小型 MCP 服务器（默认走 stdio，`--http PORT` 走可流式的 HTTP）。
+
+这样运行：`python tests/mcp_fixture_server.py`。这些工具是特意挑出来，去考验 agent 必须小心的那些地
+方：环境隔离、缓慢和失败的调用、巨大和古怪的结果、试图发号施令的文字，以及声称某个工具很安全的注解。
 """
 
 from __future__ import annotations

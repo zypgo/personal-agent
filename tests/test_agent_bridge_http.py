@@ -1,4 +1,7 @@
-"""The shipped worker Bridge and controller speak through an actual HTTP listener."""
+"""The shipped worker Bridge and controller speak through an actual HTTP listener.
+
+随发布提供的工作者 Bridge 和控制器，通过一个真实的 HTTP 监听器对话。
+"""
 
 from __future__ import annotations
 
@@ -84,6 +87,7 @@ async def test_real_bridge_claim_question_restart_and_result(make_app, tmp_path)
                 "answer"
             ] == "Small"
             # A fresh bridge process must reuse durable identity and sequence state.
+            # 一个全新的 bridge 进程，必须复用持久的身份和序号状态。
             recovered = WorkerBridge(home)
             resumed = (await asyncio.to_thread(recovered.claim, nonce))["attempt"]
             assert resumed["attempt_id"] == attempt_id

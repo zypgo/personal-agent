@@ -1,5 +1,9 @@
 """What `pa doctor` says about state.db: that it opens, which version it is, how big, and when a good
-part of it is empty space that `pa db vacuum` would give back."""
+part of it is empty space that `pa db vacuum` would give back.
+
+`pa doctor` 对 state.db 说了什么：它能不能打开、是哪个版本、多大，以及它的很大一部分什么时候是空闲空
+间，`pa db vacuum` 可以把它还回来。
+"""
 
 from __future__ import annotations
 
@@ -19,7 +23,10 @@ def database_check(paths: Paths):
 
 
 def fill_and_empty(paths: Paths, rows: int, *, keep: int = 0) -> None:
-    """Rows go in and (all but `keep` of them) come out again: the file stays as big as it was."""
+    """Rows go in and (all but `keep` of them) come out again: the file stays as big as it was.
+
+    行进去了，又（除了 `keep` 条之外）都出来了：文件依然和原来一样大。
+    """
     db = open_database(paths.db_file)
     try:
         with db.tx():
@@ -78,11 +85,12 @@ def test_mostly_empty_space_is_a_warning_that_names_the_command(paths, monkeypat
 
 def test_a_database_that_is_less_than_half_empty_is_fine(paths, monkeypatch):
     monkeypatch.setattr(doctor, "EMPTY_SPACE_WARN_BYTES", 100_000)
-    fill_and_empty(paths, 600, keep=400)  # a third of the pages are free
+    fill_and_empty(paths, 600, keep=400)  # a third of the pages are free / 三分之一的页是空闲的
     assert database_check(paths).status == "ok"
 
 
 def test_a_small_database_is_fine_however_empty_it_is(paths):
+    # 远低于几十兆字节的默认阈值
     fill_and_empty(paths, 600)  # far below the default threshold of tens of megabytes
     assert doctor.EMPTY_SPACE_WARN_BYTES >= 10_000_000
     assert database_check(paths).status == "ok"

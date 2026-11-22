@@ -17,7 +17,10 @@ def old_document(app, name, text):
 
 
 def not_moved_yet(app):
-    """Building the app already ran the move (for nothing); undo that to run it by hand."""
+    """Building the app already ran the move (for nothing); undo that to run it by hand.
+
+    建立 app 时，已经运行过那次迁移（白做了）；把它撤销，好手工运行一遍。
+    """
     app.db.execute("DELETE FROM kv WHERE key=?", (FLAG,))
 
 
@@ -29,6 +32,7 @@ def test_old_documents_become_notes_once(make_app):
     made = bring_over(app.db, app.vault, app.clock)
     assert made == ["wiki/budget.md", "wiki/weekend.md"]
     assert app.vault.read_text("wiki/weekend.md") == "# 周末\n去爬山"
+    # 原件保留
     assert app.memory.read_text(OLD + "weekend.md") == "# 周末\n去爬山"  # the original stays
     log = app.vault.read_text("wiki/log.md")
     assert "搬家" in log and "2 篇" in log
@@ -40,6 +44,7 @@ def test_nothing_to_bring_is_remembered_too(make_app):
     app = make_app()
     assert bring_over(app.db, app.vault, app.clock) == []
     assert app.db.kv_get(FLAG) == "0"
+    # 在迁移之后保存：迁移不会把它带走
     old_document(app, "late.md", "later")  # saved after the move: not picked up by the move
     assert bring_over(app.db, app.vault, app.clock) == []
     assert app.vault.read_text("wiki/late.md") is None
@@ -71,6 +76,7 @@ def test_a_document_too_large_for_a_note_is_reported_not_lost(make_app):
 def test_opening_a_home_with_old_documents_brings_them_over(make_app):
     first = make_app()
     old_document(first, "plan.md", "计划")
+    # 就像还没有发生过迁移
     first.db.execute("DELETE FROM kv WHERE key=?", (FLAG,))  # as if no move had happened yet
     reopened = make_app()
     assert reopened.vault.read_text("wiki/plan.md") == "计划"

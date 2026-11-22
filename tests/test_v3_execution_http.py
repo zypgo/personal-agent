@@ -1,4 +1,7 @@
-"""Execution through authenticated HTTP: isolation, revocation and durable node receipts."""
+"""Execution through authenticated HTTP: isolation, revocation and durable node receipts.
+
+通过经过认证的 HTTP 来执行：隔离、撤销和持久的节点回执。
+"""
 
 from __future__ import annotations
 
@@ -265,6 +268,7 @@ def test_node_grant_revocation_never_retransmits_inputs_or_claims_second_job(sit
     approve(owner, second, space=project.id)
     site.app.nodes.set_grants(node_id, "owner", [project.id], DEFAULT_CAPABILITIES)
     site.app.nodes.set_grants(node_id, "owner", [project.id, OWNER_SPACE], DEFAULT_CAPABILITIES)
+    # 不确定的/被取消的工作，依然占着节点的槽位
     assert claim(node) is None  # uncertain/cancelled work still occupies the node slot
     response = report(node, env, "status")
     assert response.json()["authorized"] is False

@@ -5,6 +5,14 @@ against its own documentation; these check what has to hold for *every* body, se
 - any change to what is signed, the key, or the clock is refused;
 - junk can only be `Rejected`: never a crash, and never accepted;
 - the words that survive from the sender (`norm_event`) are short, plain and safe to print.
+
+webhook 发送方如何证明自己身份的性质。基于例子的测试，对照每种方案自己的文档来检查；这些测试检查的，
+是对*每一个*正文、密钥和头部都必须成立的东西：
+
+- `sign` 写下的，`verify` 接受，而发送方选择的其他任何东西，都不会改变这个结果；
+- 对被签名的内容、密钥或时钟的任何改动，都会被拒绝；
+- 垃圾内容只能被 `Rejected`：绝不崩溃，也绝不被接受；
+- 从发送方那里保留下来的词（`norm_event`），简短、朴素，打印出来是安全的。
 """
 
 from __future__ import annotations
@@ -30,6 +38,7 @@ from personal_agent.channels.webhooks.signatures import (
 )
 
 NOW = 1_800_000_000.0
+# gitlab 发的是一个共享的令牌，不是签名
 SIGNED_SCHEMES = ("github", "standard", "generic")  # gitlab sends a shared token, not a signature
 
 TEXT = st.characters(blacklist_categories=("Cs",))
@@ -57,12 +66,17 @@ def senders(draw, schemes=SCHEMES):
 def prove(scheme, secret, body, **kw):
     """The headers a sender writes, as the service sees them: a sender puts UTF-8 bytes on the wire
     and the server reads each byte as one character (latin-1), which matters for a token that is
-    not ASCII."""
+    not ASCII.
+
+    发送方写下的头部，就是服务看到的样子：发送方往线上放的是 UTF-8 字节，而服务器把每个字节读成一个
+    字符（latin-1），这对一个不是 ASCII 的令牌很重要。
+    """
     headers = sign(scheme, secret, body, now=NOW, **kw)
     return {name: value.encode("utf-8").decode("latin-1") for name, value in headers.items()}
 
 
 # ---- a signed delivery is accepted, whatever it holds -------------------------------------
+# ---- 一次已签名的投递会被接受，不管它装着什么 ----
 @given(senders(), BODY, DELIVERY, EVENTS)
 def test_what_sign_writes_verify_accepts(sender, body, delivery, event):
     scheme, secret = sender
@@ -95,6 +109,7 @@ def test_a_delivery_is_the_same_delivery_on_every_retry(sender, body, delivery):
 
 
 # ---- and nothing else is ----------------------------------------------------------------------
+# ---- 而别的都不会 ----
 @given(senders(SIGNED_SCHEMES), BODY, DELIVERY, st.data())
 def test_any_change_to_the_body_is_refused(sender, body, delivery, data):
     scheme, secret = sender
@@ -165,6 +180,7 @@ def test_a_header_the_scheme_does_not_sign_cannot_change_the_answer_into_yes(
 
 
 # ---- junk is only ever refused ---------------------------------------------------------------
+# ---- 垃圾内容只会被拒绝 ----
 KNOWN_HEADERS = [
     "x-hub-signature-256",
     "x-github-event",
@@ -201,6 +217,7 @@ JUNK_HEADERS = st.one_of(
 )
 def test_junk_is_refused_and_never_crashes(scheme, headers, body, now, standard, plain):
     # GitLab sends the secret itself, so "junk" that happens to be the secret is the right answer
+    # GitLab 发来的就是秘密本身，所以碰巧就是那个秘密的“垃圾内容”，才是正确的回答
     assume(plain not in headers.values())
     key = secret_key(scheme, standard if scheme == "standard" else plain)
     with pytest.raises(Rejected):
@@ -235,6 +252,7 @@ def test_a_short_secret_is_never_accepted(scheme, secret):
 
 
 # ---- words from the sender ----------------------------------------------------------------------
+# ---- 来自发送方的词 ----
 @given(st.one_of(st.text(max_size=200), st.none(), st.integers(), st.binary(max_size=20)))
 def test_an_event_name_is_short_plain_and_safe_to_print(value):
     name = norm_event(value)

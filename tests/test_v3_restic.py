@@ -1,4 +1,7 @@
-"""Restic supplies encrypted storage; the application's snapshot boundary stays authoritative."""
+"""Restic supplies encrypted storage; the application's snapshot boundary stays authoritative.
+
+Restic 提供加密的存储；应用自己的快照边界依然是权威。
+"""
 
 from __future__ import annotations
 
@@ -64,6 +67,7 @@ def test_backup_uploads_only_verified_files_without_shell_or_service_secrets(
     monkeypatch.setenv("OPENAI_API_KEY", "model-key-must-stay-local")
     monkeypatch.setenv("RESTIC_PASSWORD_COMMAND", "do-not-execute")
     # Construct after setting ambient values so minimal-env behavior is tested.
+    # 在设置了环境里的值之后再构造，这样最小环境的行为才被测到。
     archive = ResticArchive(
         str(tmp_path / "repository"), namespace="test-agent", executable="/test/restic"
     )

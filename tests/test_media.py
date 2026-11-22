@@ -29,6 +29,7 @@ def store(tmp_path) -> MediaStore:
 
 
 # ---- what counts as a picture ----------------------------------------------------------------
+# ---- 什么算一张图片 ----
 @pytest.mark.parametrize(
     ("data", "mime"),
     [(PNG, "image/png"), (JPEG, "image/jpeg"), (GIF, "image/gif"), (WEBP, "image/webp")],
@@ -89,6 +90,7 @@ def test_a_stored_picture_reads_back_identically(store):
 @pytest.mark.parametrize(
     "bad",
     [
+        # 一张真实的图片，在媒体文件夹的上一层
         "../secret",  # a real picture, one level above the media folder
         "../../etc/passwd",
         "a" * 63,
@@ -100,7 +102,9 @@ def test_a_stored_picture_reads_back_identically(store):
     ],
 )
 def test_an_id_that_is_not_a_hash_never_reaches_the_file_system(bad, store, tmp_path):
+    # “..”只会穿过一个存在的文件夹
     store.directory.mkdir(parents=True)  # ".." only resolves through a folder that exists
+    # 在媒体文件夹旁边：通过“../secret”可以到达
     (tmp_path / "secret.png").write_bytes(PNG)  # next to the media folder: reachable by "../secret"
     assert store.read(bad) is None
     assert store.data_url(bad) is None
@@ -111,6 +115,7 @@ def test_a_missing_picture_reads_as_none(store):
 
 
 # ---- what the model is shown ------------------------------------------------------------------
+# ---- 模型被展示什么 ----
 def item(*media_ids, text="look"):
     return {
         "role": "user",
@@ -167,5 +172,6 @@ def test_items_without_pictures_pass_through_untouched():
 
 def test_a_user_who_types_the_scheme_in_text_gets_no_file_read():
     # Only structured image parts are references; a typed "pa-media:..." is just text.
+    # 只有结构化的图片部分才是引用；键入的“pa-media:...”只是文字。
     items = [{"role": "user", "content": [{"type": "input_text", "text": SCHEME + "a" * 64}]}]
     assert expand_media(items, fake_urls("a" * 64), keep=2) is items

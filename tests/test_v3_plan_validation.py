@@ -3,6 +3,11 @@
 The control plane refuses a bad plan early, and the node does not trust what it is sent: both ends
 check the same rules, so each rule below is pinned on both. A node can be somebody else's computer,
 so these are the limits between a task's files and everything else on it.
+
+一份计划和它的文件，在交给节点之前、以及在节点运行它们之前，必须满足什么。
+
+控制面会及早拒绝一份坏的计划，而节点不信任发给它的东西：两端检查同样的规则，所以下面每条规则，在两端
+都被钉住。一个节点可能是别人的电脑，所以这些就是一个任务的文件和那上面其他一切之间的界限。
 """
 
 from __future__ import annotations
@@ -187,6 +192,7 @@ def test_a_workspace_is_reused_only_for_the_plan_that_made_it(tmp_path):
         materialize(attempt, envelope(plan_hash="b" * 64, input_manifest=[entry("a.txt")]))
 
     # The marker is what proves the publication finished: without it nothing is reused.
+    # 标记，是证明发布已经完成的东西：没有它，什么都不会被复用。
     (attempt / "input.json").unlink()
     with pytest.raises(ValueError, match="could not be verified"):
         materialize(attempt, first)
@@ -246,7 +252,10 @@ def test_an_output_that_changes_while_it_is_read_is_not_collected(tmp_path, monk
     real_fdopen = os.fdopen
 
     class Touched:
-        """Reads the file, then touches it: the same bytes, a new modification time."""
+        """Reads the file, then touches it: the same bytes, a new modification time.
+
+        读文件，然后碰一下它：同样的字节，一个新的修改时间。
+        """
 
         def __init__(self, stream: Any) -> None:
             self.stream = stream

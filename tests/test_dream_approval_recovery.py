@@ -1,4 +1,7 @@
-"""Dream reviews span approval rounds; rollback always invalidates the old execution snapshot."""
+"""Dream reviews span approval rounds; rollback always invalidates the old execution snapshot.
+
+做梦的审阅会跨越多轮审批；回滚总会让旧的执行快照失效。
+"""
 
 from __future__ import annotations
 

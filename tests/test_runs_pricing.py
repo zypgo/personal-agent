@@ -8,21 +8,25 @@ def test_known_and_dated_models():
     assert price_for("gpt-6.1-sol").input == 2.0
     assert price_for("gpt-6.1-sol-2026-10-28").output == 10.0
     assert price_for("gpt-6-luna").cached_input == 0.01
+    # 前缀必须在连字符的边界上结束
     assert price_for("gpt-6.1-solar") is None  # prefix must end at a dash boundary
     assert is_known("gpt-6-astra") and not is_known("mystery-model")
 
 
 def test_cost_basic_and_cached():
     # 200k fresh input ($2/M) + 200k output ($10/M); below the long-context threshold
+    # 20 万新输入（每百万 2 美元）+ 20 万输出（每百万 10 美元）；低于长上下文的阈值
     cost = cost_usd("gpt-6.1-sol", input_tokens=200_000, output_tokens=200_000)
     assert cost == pytest.approx(0.2 * 2.0 + 0.2 * 10.0)
     # 160k of that input was cached ($0.10/M instead of $2/M)
+    # 其中 16 万输入是被缓存的（每百万 0.10 美元，而不是 2 美元）
     cost = cost_usd("gpt-6.1-sol", input_tokens=200_000, cached_tokens=160_000, output_tokens=0)
     assert cost == pytest.approx(0.04 * 2.0 + 0.16 * 0.10)
 
 
 def test_a_million_token_request_is_billed_at_the_long_context_rate():
     # 1M input is above 272k: input and output are surcharged (2x and 1.5x) for the whole request
+    # 100 万输入超过了 27.2 万：整次请求的输入和输出都要加价（分别是 2 倍和 1.5 倍）
     cost = cost_usd("gpt-6.1-sol", input_tokens=1_000_000, output_tokens=1_000_000)
     assert cost == pytest.approx(1.0 * 2.0 * 2 + 1.0 * 10.0 * 1.5)
 
@@ -116,6 +120,7 @@ def test_rejects_unknown_status(runs):
 
 
 # ---- speech-to-text ----------------------------------------------------------------------------
+# ---- 语音转文字 ----
 def test_listening_is_priced_per_minute():
     from personal_agent.harness.pricing import TRANSCRIBE_PER_MINUTE, transcription_cost_usd
 

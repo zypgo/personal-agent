@@ -1,5 +1,9 @@
 """The sandbox, for real: these tests start actual processes under `sandbox-exec` (macOS) and check
-what they can and cannot do. Skipped where seatbelt is not available."""
+what they can and cannot do. Skipped where seatbelt is not available.
+
+真实的沙箱：这些测试在 `sandbox-exec`（macOS）下启动真实的进程，检查它们能做什么、不能做什么。在
+seatbelt 不可用的地方会被跳过。
+"""
 
 from __future__ import annotations
 
@@ -46,6 +50,7 @@ async def sh(box, command: str, timeout_s: float = 20):
 
 
 # ---- what a command can do ---------------------------------------------------------------------
+# ---- 一条命令能做什么 ----
 @needs_seatbelt
 def test_the_probe_confirms_isolation_works(box):
     probe = box.probe()
@@ -123,6 +128,7 @@ async def test_there_is_no_network_not_even_to_this_machine(box):
 @needs_seatbelt
 async def test_it_cannot_signal_other_processes(box):
     result = await sh(box, f"kill -9 {os.getpid()}; echo survived")
+    # 而测试进程依然在这里
     assert "Operation not permitted" in result.stderr  # and the test process is still here
 
 
@@ -186,6 +192,7 @@ async def test_background_processes_do_not_outlive_the_command_or_swallow_its_ou
 
 
 # ---- other backends and selection ---------------------------------------------------------------
+# ---- 其他后端和选择 ----
 def test_docker_runs_with_no_network_a_read_only_root_and_only_the_workspace(paths):
     box = DockerSandbox(paths, SandboxConfig(image="python:3.13-slim", memory_mb=256))
     argv = box.argv("echo hi", "pa-test")
@@ -203,7 +210,7 @@ def test_docker_runs_with_no_network_a_read_only_root_and_only_the_workspace(pat
     assert mounts == [
         f"{paths.workspace_dir.resolve()}:/workspace:rw",
         f"{paths.skills_dir.resolve()}:/skills:ro",
-    ]  # nothing else of ours is visible inside
+    ]  # nothing else of ours is visible inside / 我们的其他任何东西，在里面都看不到
     assert argv[-4] == "python:3.13-slim"
 
 
@@ -215,7 +222,10 @@ def test_child_env_never_carries_our_environment(paths, monkeypatch):
 
 
 def user_temp(monkeypatch, value):
-    """Make the per-user temp directory look like `value` (or like an unanswerable question)."""
+    """Make the per-user temp directory look like `value` (or like an unanswerable question).
+
+    让每个用户的临时目录看起来是 `value`（或者看起来像一个无法回答的问题）。
+    """
 
     def confstr(name):
         if isinstance(value, Exception):

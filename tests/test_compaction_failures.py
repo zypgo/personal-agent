@@ -1,4 +1,7 @@
-"""Per-response billing survives retry failures; both compaction and the whole run have deadlines."""
+"""Per-response billing survives retry failures; both compaction and the whole run have deadlines.
+
+按每次响应计费，在重试失败后依然成立；压缩和整个运行，都有期限。
+"""
 
 from __future__ import annotations
 

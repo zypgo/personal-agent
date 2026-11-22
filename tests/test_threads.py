@@ -1,4 +1,7 @@
-"""Tasks handed to other agents: what the owner is told, when, and how they are put away."""
+"""Tasks handed to other agents: what the owner is told, when, and how they are put away.
+
+交给其他 agent 的任务：主人被告知什么，什么时候，以及它们如何被收起来。
+"""
 
 from __future__ import annotations
 
@@ -19,10 +22,12 @@ from personal_agent.vault.store import Vault
 
 CFG = ThreadsConfig()
 DAY = 86400.0
+# 测试时钟从这一天（UTC）开始
 TODAY = "daily/2023-11-14.md"  # the test clock starts on this day (UTC)
 
 
 # ---- the words ---------------------------------------------------------------------------
+# ---- 措辞 ----
 @pytest.mark.parametrize(
     ("state", "questions", "need", "phase", "label"),
     [
@@ -85,6 +90,7 @@ def test_something_waiting_for_the_owner_is_mentioned_twice_at_most():
     assert [n.key for n in one] == ["thread:task_1:remind:1:100"]
     assert one[0].text == "「整理 Q3 财报」的结果交回来了，还没验收。"
     two = words.plan_patrol([wait], CFG, 100 + 25 * 3600)[0]
+    # 隔了很长一段空档之后，只有这个
     assert [n.key for n in two] == ["thread:task_1:remind:2:100"]  # after a long gap only this
     assert two[0].text.startswith("再提醒一下：")
     late = words.plan_patrol([wait], CFG, 100 + 90 * 3600)[0]
@@ -93,9 +99,11 @@ def test_something_waiting_for_the_owner_is_mentioned_twice_at_most():
 
 def test_time_before_the_service_started_is_not_counted_against_a_task():
     quiet = facts(activity=1000.0)
+    # 安静了好几个小时，但那时服务没有在运行
     boot = 1000 + 5 * 3600  # it has been quiet for hours, but the service was not running
     assert words.plan_patrol([quiet], CFG, boot + 29 * 60, baseline=boot) == ([], [])
     [nudge], _ = words.plan_patrol([quiet], CFG, boot + 31 * 60, baseline=boot)
+    # 和没有基线时是同一个键
     assert nudge.key == "thread:task_1:stall:1000"  # the same key as without a baseline
     assert "31 分钟" in nudge.text
     wait = facts(state="awaiting_acceptance", need="accept", since=100.0)
@@ -185,6 +193,7 @@ def test_a_span_of_time_reads_as_a_person_would_say_it():
 
 
 # ---- the keeper ---------------------------------------------------------------------------
+# ---- 看守 ----
 def step(agent_id: str, **kw: Any) -> dict[str, Any]:
     return {
         "id": "s1",
@@ -197,7 +206,10 @@ def step(agent_id: str, **kw: Any) -> dict[str, Any]:
 
 
 class Desk:
-    """A task handed out and the agent working on it, driven by hand."""
+    """A task handed out and the agent working on it, driven by hand.
+
+    一个被交出去的任务，和在做它的 agent，由人手工驱动。
+    """
 
     def __init__(
         self,
@@ -279,7 +291,7 @@ def said(app) -> list[dict[str, Any]]:
 @pytest.fixture
 def app(make_app):
     built = make_app()
-    built.threads.follow()  # start from now
+    built.threads.follow()  # start from now / 从现在开始
     return built
 
 
@@ -336,6 +348,7 @@ def test_a_result_is_announced_kept_in_the_knowledge_base_and_noted_in_the_day(a
     [thread] = [p for p in vault.entries() if p.startswith("threads/")]
     text = vault.read_text(thread) or ""
     assert "status: needs_you" in text and "[[raw/agents/Grok/" in text
+    # agent 写的任何东西，都不会被复制进任务笔记
     assert "毛利率" not in text  # nothing an agent wrote is copied into the task note
     assert "整理 Q3 财报要点" in text and "给出三条结论" in text
     day = vault.read_text(TODAY) or ""
@@ -362,6 +375,7 @@ def test_a_question_and_its_answer_are_kept_next_to_the_results_and_linked(app):
     desk.ask("报价按含税还是不含税比？", choices=["含税", "不含税"])
     app.threads.follow()
     vault: Vault = app.vault
+    # 不在回答之前
     assert not [p for p in vault.entries() if p.startswith("raw/agents/")]  # not before the answer
     desk.store.answer_question(desk.task["id"], "q1", desk.actor, answer="含税")
     app.threads.follow()
@@ -373,6 +387,7 @@ def test_a_question_and_its_answer_are_kept_next_to_the_results_and_linked(app):
     [thread] = [p for p in vault.entries() if p.startswith("threads/")]
     text = vault.read_text(thread) or ""
     assert f"你回答了。 [[{path.removesuffix('.md')}]]" in text
+    # agent 写的东西，不会进入任务笔记本身
     assert "报价按含税" not in text  # what the agent wrote stays out of the task note itself
 
 
@@ -391,6 +406,7 @@ def test_what_an_agent_asks_does_not_name_its_note_or_reach_the_task_note(app):
     answered(app, text="看 [[wiki/张三]] 和 [x|y#z]\n## 笔记", answer="好", choices=())
     [path] = [p for p in app.vault.entries() if p.startswith("raw/agents/Grok/")]
     kept = app.vault.read(path)
+    # 以任务命名，而不是以问题命名
     assert "张三" not in path and "张三" not in kept.title  # named after the task, not the question
     assert "整理 Q3 财报" in kept.title and kept.outside
     [thread] = [p for p in app.vault.entries() if p.startswith("threads/")]
@@ -447,7 +463,7 @@ def test_losing_contact_is_announced_and_never_retried(app, clock):
     desk = Desk(app)
     desk.approve()
     desk.claim()
-    clock.advance(3600)  # the lease runs out
+    clock.advance(3600)  # the lease runs out / 租约用完了
     desk.store.reconcile()
     assert app.threads.follow() >= 1
     [message] = [m for m in said(app) if "断了联系" in m["text"]]
@@ -456,7 +472,7 @@ def test_losing_contact_is_announced_and_never_retried(app, clock):
 
 def test_a_task_past_its_deadline_is_announced_as_timed_out(app, clock):
     desk = Desk(app)
-    desk.approve()  # nobody picks it up
+    desk.approve()  # nobody picks it up / 没有人接手
     clock.advance(2 * DAY)
     desk.store.reconcile()
     app.threads.follow()
@@ -481,6 +497,7 @@ def test_the_reply_goes_where_the_task_was_handed_out_or_to_the_usual_place(make
     desk.claim()
     desk.ask()
     built.threads.follow()
+    # Telegram 没有打开：平常的地方
     assert said(built)[0]["channel"] == "cli"  # Telegram is not switched on: the usual place
 
 
@@ -492,7 +509,7 @@ def test_a_quiet_task_is_nudged_once_by_the_patrol(app, clock):
     assert app.threads.patrol() == 0
     clock.advance(2 * 60)
     assert app.threads.patrol() == 1
-    assert app.threads.patrol() == 0  # asking again changes nothing
+    assert app.threads.patrol() == 0  # asking again changes nothing / 再问一次，什么也不会变
     assert "没有新动静" in said(app)[-1]["text"]
 
 
@@ -527,7 +544,10 @@ def hand_in_all(app, count: int) -> None:
 
 
 def stay_up(app, clock, minutes: int) -> int:
-    """The service running for this long, looked in on once a minute. Returns what it queued."""
+    """The service running for this long, looked in on once a minute. Returns what it queued.
+
+    服务运行这么久，每分钟看一眼。返回它排了什么队。
+    """
     queued = 0
     for _ in range(minutes):
         clock.advance(60)
@@ -538,9 +558,12 @@ def stay_up(app, clock, minutes: int) -> int:
 def test_what_already_waits_is_not_mentioned_the_moment_the_service_starts(app, clock):
     hand_in_all(app, 2)
     before = len(said(app))
+    # 等了几个小时，而当时什么都没有在运行
     clock.advance(5 * 3600)  # waiting for hours while nothing was running
+    # 启动后的第一次查看，什么都不说
     assert app.threads.tick() == 0  # the first look after starting says nothing
     assert stay_up(app, clock, 30) == 0
+    # 在运行了差不多一个小时之后，一个一个地说
     assert stay_up(app, clock, 20) == 2  # after most of an hour of being up, one by one
     assert len(said(app)) == before + 2
 
@@ -551,9 +574,11 @@ def test_a_task_does_not_go_quiet_because_the_machine_slept(app, clock):
     desk.claim(lease=3600)
     app.threads.follow()
     assert stay_up(app, clock, 10) == 0
-    clock.advance(8 * 3600)  # the lid was closed
+    clock.advance(8 * 3600)  # the lid was closed / 盖子合上了
+    # 醒了：那段安静，不是 agent 造成的
     assert app.threads.tick() == 0  # woke up: that quiet was not the agent's doing
     assert stay_up(app, clock, 25) == 0
+    # 醒着半个小时，却没有任何生命迹象：现在
     assert stay_up(app, clock, 10) == 1  # half an hour awake with no sign of life: now
     assert "没有新动静" in said(app)[-1]["text"]
 
@@ -566,8 +591,10 @@ def test_several_nudges_at_once_are_one_message_and_not_said_again(app, clock):
     [message] = said(app)[before:]
     assert message["text"].startswith("有 4 件事要你看一眼：") and message["text"].count("· ") == 4
     assert "「任务0」的结果等你验收" in message["text"] and message["kind"] == "notice"
+    # 既不是一个一个地，也不是一起
     assert stay_up(app, clock, 120) == 0  # neither one by one nor together
     clock.advance(25 * 3600)
+    # 第二次提醒，是它自己的一条消息
     assert app.threads.patrol() == 1  # the second reminder is a message of its own
     assert app.threads.patrol() == 0
     assert len(said(app)) == before + 2
@@ -589,9 +616,11 @@ def test_a_clock_that_is_set_back_does_not_hold_the_nudges_back(app, clock):
     start = clock.now()
     hand_in_all(app, 1)
     clock.advance(5 * 3600)
-    assert app.threads.tick() == 0  # the service starts
+    assert app.threads.tick() == 0  # the service starts / 服务启动
+    # 机器的时钟被校正了一个小时
     clock.set(start + 4 * 3600)  # the machine's clock is corrected by an hour
     assert app.threads.tick() == 0
+    # 从校正算起，而不是从旧的启动算起
     assert stay_up(app, clock, 50) == 1  # counted from the correction, not from the old start
 
 
@@ -613,7 +642,7 @@ def test_a_nudge_that_went_out_inside_a_bundle_is_never_said_alone_later(app, cl
     before = len(said(app))
     app.db.execute(
         "DELETE FROM outbox WHERE dedupe_key LIKE 'thread:all:%'"
-    )  # the combined one is gone
+    )  # the combined one is gone / 合并的那条没了
     assert stay_up(app, clock, 5) == 0 and len(said(app)) == before - 1
 
 
@@ -715,6 +744,7 @@ def test_a_project_only_writes_what_its_members_can_see(app):
     private.approve()
     private.claim()
     private.hand_in()
+    # 这个任务在一个共享空间里，是它所有者私有的
     app.space_id = "project-1"  # the task was private to its owner, in a shared space
     app.threads.follow()
     assert [p for p in app.vault.entries() if p.startswith(("threads/", "raw/"))] == []
@@ -743,7 +773,7 @@ def test_a_broken_vault_never_stops_the_keeper(app, monkeypatch):
     desk.approve()
     desk.claim()
     desk.hand_in()
-    assert app.threads.follow() == 1  # the owner is still told
+    assert app.threads.follow() == 1  # the owner is still told / 主人依然会被告知
 
 
 def test_tick_never_raises(app, monkeypatch):
@@ -753,6 +783,7 @@ def test_tick_never_raises(app, monkeypatch):
 
 def test_the_receipt_of_a_plan_tells_the_model_how_to_speak_about_it(make_app):
     # What the model reads after handing work out: say it in a sentence or two, do not poll.
+    # 模型把工作交出去之后读到的东西：用一两句话说清楚，不要轮询。
     from personal_agent.tools import agents
 
     receipt = json.loads(
@@ -767,6 +798,7 @@ class _Rc:
 
 
 # ---- what the assistant is told ----------------------------------------------------------
+# ---- 助手被告知什么 ----
 async def run_once(app, event) -> str:
     app.inbox.add(event)
     await Worker(app).run_once()
@@ -829,6 +861,7 @@ async def test_the_owners_conversation_gets_the_voice_and_the_knowledge_base_ins
 
 
 # ---- review fixes: a keeper that does not stop, repeat itself or hold on to old things ---------
+# ---- 审阅后的修复：一个不会停下、不会重复自己、也不会抱着旧东西不放的看守 ----
 def hand_in(app, *, name="Grok", key="r1", title="整理 Q3 财报") -> Desk:
     desk = Desk(app, name=name, key=key, title=title)
     desk.approve()
@@ -844,10 +877,11 @@ def markers(app) -> list[str]:
 def test_a_nudge_said_on_its_own_is_not_counted_into_a_later_bundle(app, clock):
     hand_in_all(app, 2)
     app.threads.tick()
-    assert stay_up(app, clock, 50) == 2  # the two are told one by one
+    assert stay_up(app, clock, 50) == 2  # the two are told one by one / 这两个被一个一个地告知
     hand_in(app, name="Grok2", key="r2", title="任务2")
     app.threads.follow()
     before = len(said(app))
+    # 第三个是唯一还没有被说出的
     assert stay_up(app, clock, 50) == 1  # the third is the only thing not said yet
     [message] = said(app)[before:]
     assert "任务2" in message["text"] and "件事要你看一眼" not in message["text"]
@@ -869,13 +903,16 @@ def test_a_task_that_cannot_be_followed_does_not_hold_the_others_back(app, monke
         return real(task, events)
 
     monkeypatch.setattr(app.threads, "_speak", speak)
-    assert app.threads.follow() == 1  # the other one is announced all the same
+    assert app.threads.follow() == 1  # the other one is announced all the same / 另一个照样被宣布
     assert [m["text"] for m in said(app) if "任务1" in m["text"]] != []
+    # 再看一遍：失败的也许会过去
     assert app.db.kv_get("threads.event") != top  # looked at again: what failed may pass
     app.threads.follow()
     assert app.db.kv_get("threads.event") != top
     app.threads.follow()
+    # 但不是永远：看守没有卡住
     assert app.db.kv_get("threads.event") == top  # but not for ever: the keeper is not stuck
+    # 而且没有任何东西被说两遍
     assert len([m for m in said(app) if "任务1" in m["text"]]) == 1  # and nothing said twice
     fresh = hand_in(app, name="Grok2", key="r2", title="任务2")
     assert fresh.task["id"] and app.threads.follow() == 1
@@ -889,9 +926,10 @@ def test_a_part_that_fails_does_not_stop_the_other_parts_of_the_beat(app, clock,
         raise RuntimeError("boom")
 
     monkeypatch.setattr(app.threads, "follow", broken)
-    assert stay_up(app, clock, 50) == 1  # looking in on the tasks still works
+    assert stay_up(app, clock, 50) == 1  # looking in on the tasks still works / 查看任务依然行得通
     monkeypatch.setattr(app.threads, "patrol", broken)
     clock.advance(60)
+    # 而一次坏掉的巡视，不会被抛给守护进程
     assert app.threads.tick() == 0  # and a patrol that breaks is not raised to the daemon
 
 
@@ -904,7 +942,7 @@ def test_a_result_is_told_even_when_its_note_cannot_be_written(app, monkeypatch)
     desk.approve()
     desk.claim()
     desk.hand_in()
-    assert app.threads.follow() == 1  # the owner hears about it
+    assert app.threads.follow() == 1  # the owner hears about it / 主人会听说这件事
     assert app.threads.record(app.db.one("SELECT * FROM orchestration_tasks")) is None
 
 
@@ -928,7 +966,8 @@ def test_a_line_in_the_day_is_not_taken_for_written_because_a_longer_number_star
         }
 
     app.threads._day(task, [event(200)])
-    app.threads._day(task, [event(20)])  # 20 is not 200
+    app.threads._day(task, [event(20)])  # 20 is not 200 / 20 不是 200
+    # 而且两个都不会被写两遍
     app.threads._day(task, [event(20), event(200)])  # and neither is written twice
     day = app.vault.read_text(TODAY) or ""
     assert day.count("<!-- ev:200 -->") == 1 and day.count("<!-- ev:20 -->") == 1
@@ -947,6 +986,7 @@ def test_what_was_said_about_a_task_is_forgotten_once_it_is_put_away(app, clock)
 
 
 def test_what_was_said_about_a_task_that_ended_is_forgotten_the_next_day(make_app, clock):
+    # 从不收起
     built = make_app(config=Config(threads=ThreadsConfig(archive_after_hours=0)))  # never put away
     built.threads.follow()
     desk = hand_in(built)
@@ -956,7 +996,7 @@ def test_what_was_said_about_a_task_that_ended_is_forgotten_the_next_day(make_ap
     desk.accept()
     built.threads.follow()
     stay_up(built, clock, 2)
-    assert markers(built)  # the same day: kept for now
+    assert markers(built)  # the same day: kept for now / 同一天：暂时保留
     clock.advance(DAY)
     built.threads.tick()
     assert markers(built) == []

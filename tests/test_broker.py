@@ -1,4 +1,7 @@
-"""The credential broker: secrets are filled in only for the hosts they were meant for."""
+"""The credential broker: secrets are filled in only for the hosts they were meant for.
+
+凭据代理：秘密只会填给它们原本要给的那些主机。
+"""
 
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ def broker(**env) -> SecretBroker:
         ("api.github.com", "api.github.com.evil.com", False),
         ("*.example.com", "a.example.com", True),
         ("*.example.com", "a.b.example.com", True),
+        # 通配符是给子域名的，不包括根域名
         ("*.example.com", "example.com", False),  # a wildcard is for subdomains, not the apex
         ("*.example.com", "evilexample.com", False),
         ("*.example.com", "example.com.evil.com", False),

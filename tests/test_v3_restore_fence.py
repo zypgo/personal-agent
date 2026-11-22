@@ -3,6 +3,11 @@
 An older snapshot must never bring back a browser, a phone link, an invitation, a node or a chat
 account that was revoked after the snapshot was taken, so each of them is closed on the way in.
 `test_v3_backup.py` covers the restore as a whole; this file looks at each door on its own.
+
+一个实例的恢复副本，从每一扇旧的门都关着开始。
+
+一份较旧的快照，绝不能把快照之后被撤销的浏览器、手机链接、邀请、节点或者聊天账号带回来，所以它们每一
+个，都在进来的路上被关上。`test_v3_backup.py` 覆盖恢复的整体；这个文件逐扇门单独地看。
 """
 
 from __future__ import annotations

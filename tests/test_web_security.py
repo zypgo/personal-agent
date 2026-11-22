@@ -1,5 +1,9 @@
 """Every request to the web page passes the same checks first. These are the ones that decide
-whether a hostile site the owner happens to have open can drive an agent that runs commands."""
+whether a hostile site the owner happens to have open can drive an agent that runs commands.
+
+对网页的每一个请求，都会先通过同样的检查。这些就是决定的那些：主人碰巧开着的一个恶意网站，能不能驱动
+一个会运行命令的 agent。
+"""
 
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ def headers_of(response) -> dict[str, str]:
 
 
 # ---- the sets of names and origins ------------------------------------------------------------
+# ---- 名字和来源的各个集合 ----
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -71,6 +76,7 @@ def test_the_public_origin_is_added_as_it_is():
 # ---- host -------------------------------------------------------------------------------------
 def test_a_name_that_is_not_ours_is_refused_even_with_a_valid_session(web):
     # DNS rebinding: a hostile site's name starts to point at this machine; it still says its own.
+    # DNS 重绑定：一个敌意站点的名字开始指向这台机器；它说出的，依然是它自己的名字。
     for path in ("/", "/api/session", "/api/history"):
         response = web.client.get(path, headers={"Host": "attacker.example"})
         assert response.status_code == 421, path
@@ -90,6 +96,7 @@ def test_a_name_that_merely_contains_ours_is_refused(web):
 @pytest.mark.parametrize(
     "origin",
     [
+        # 这台机器上的另一个程序：同一个站点，另一个端口
         "http://localhost:3000",  # another program on this machine: same site, other port
         "http://127.0.0.1:8766",
         "http://127.0.0.1",
@@ -117,13 +124,14 @@ def test_origin_is_compared_case_insensitively_but_otherwise_exactly(web):
 
 
 # ---- requests that change something ------------------------------------------------------------
+# ---- 会改变东西的请求 ----
 def post(web, headers):
     return web.client.post("/api/logout", headers=headers)
 
 
 def test_a_change_must_say_where_it_came_from(web):
     assert post(web, {"X-PA": "1"}).status_code == 403
-    assert web.client.get("/api/session").status_code == 200  # still signed in
+    assert web.client.get("/api/session").status_code == 200  # still signed in / 依然是登录的
 
 
 def test_a_change_from_another_origin_is_refused(web):
@@ -133,6 +141,7 @@ def test_a_change_from_another_origin_is_refused(web):
 
 def test_a_change_without_the_page_header_is_refused(web):
     # A form on another site can send a cookie and an Origin but cannot add this header.
+    # 另一个站点上的表单，可以发送 cookie 和 Origin，但是加不上这个头部。
     assert post(web, {"Origin": ORIGIN}).status_code == 403
     assert post(web, {"Origin": ORIGIN, "X-PA": "0"}).status_code == 403
     assert web.client.get("/api/session").status_code == 200
@@ -158,10 +167,13 @@ def test_other_methods_need_the_same_proof_and_are_not_routes_anyway(web, method
 
 
 # ---- fetch metadata ----------------------------------------------------------------------------
+# ---- 获取元数据 ----
 @pytest.mark.parametrize("site", ["cross-site", "same-site"])
 def test_the_api_refuses_reads_the_browser_says_came_from_another_site(web, site):
     # A page on another port of this machine can embed things (an image, a script) that carry our
     # cookie but send no Origin. The browser still says where they came from.
+    # 这台机器另一个端口上的页面，可以嵌入一些东西（一张图片，一个脚本），它们带着我们的 cookie，却
+    # 不发送 Origin。浏览器依然会说出它们来自哪里。
     assert web.client.get("/api/session", headers={"Sec-Fetch-Site": site}).status_code == 403
 
 
@@ -172,10 +184,12 @@ def test_the_api_serves_the_page_and_the_owner_typing_an_address(web, site):
 
 def test_the_page_itself_can_be_opened_from_a_link_on_another_site(web):
     # Following a pairing link out of an email or a chat is a cross-site navigation.
+    # 从邮件或聊天里点开一条配对链接，是一次跨站点的导航。
     assert web.client.get("/", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
 
 
 # ---- never any CORS ----------------------------------------------------------------------------
+# ---- 永远没有 CORS ----
 def test_a_preflight_from_another_origin_is_refused_and_nothing_grants_access(web):
     response = web.client.options(
         "/api/messages",
@@ -208,12 +222,13 @@ def test_a_declared_oversize_body_is_refused_before_anything_reads_it(web):
         headers={**web.write, "Content-Type": "text/plain"},
     )
     assert response.status_code == 413
+    # 正文从没被看过
     assert web.client.get("/api/session").status_code == 200  # the body was never looked at
 
 
 def test_a_streamed_oversize_body_is_refused_too(web):
     def chunks():
-        for _ in range(100):  # no Content-Length: chunked
+        for _ in range(100):  # no Content-Length: chunked / 没有 Content-Length：分块的
             yield b"x" * 1024
 
     response = web.client.post(
@@ -236,6 +251,7 @@ def test_a_message_may_be_big_enough_for_its_pictures_but_not_more(make_app):
 
 
 # ---- headers on everything ---------------------------------------------------------------------
+# ---- 每样东西上的头部 ----
 def expected_headers():
     return {k: v for k, v in SECURITY_HEADERS.items()}
 
@@ -264,6 +280,7 @@ def test_the_policy_allows_nothing_from_elsewhere_and_no_inline_code():
     assert directives["base-uri"] == "'none'" and directives["form-action"] == "'none'"
     assert "unsafe-inline" not in CSP and "unsafe-eval" not in CSP
     # A picture the agent was talked into printing cannot carry the owner's data out in its address.
+    # 一张 agent 被说动去打印的图片，不能把主人的数据，夹带在它的地址里带出去。
     assert "http:" not in directives["img-src"] and "https:" not in directives["img-src"]
     assert directives["img-src"].split() == ["'self'", "blob:", "data:"]
 
@@ -280,6 +297,7 @@ def test_only_the_microphone_is_requested_from_the_browser(web):
 
 
 # ---- the public address ------------------------------------------------------------------------
+# ---- 公开地址 ----
 def test_behind_a_tailnet_name_the_public_origin_and_host_are_ours(make_app):
     site = Web(make_app(), public_url="https://mac.tail1234.ts.net")
     site.pair()

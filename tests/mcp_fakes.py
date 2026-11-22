@@ -1,4 +1,7 @@
-"""In-process stand-ins for MCP servers: fast, scriptable, and able to misbehave on demand."""
+"""In-process stand-ins for MCP servers: fast, scriptable, and able to misbehave on demand.
+
+进程内的 MCP 服务器替身：快，可以编排，并且能按需捣乱。
+"""
 
 from __future__ import annotations
 
@@ -90,7 +93,10 @@ class FakeServer(MCPServer):
 def factory_for(
     *servers: FakeServer,
 ) -> tuple[ServerFactory, list[tuple[McpServerConfig, Settings]]]:
-    """A server factory that hands out the given fakes by name, and records what it was asked."""
+    """A server factory that hands out the given fakes by name, and records what it was asked.
+
+    一个服务器工厂，按名字发出给定的替身，并记录它被要求了什么。
+    """
     by_name = {s.name: s for s in servers}
     asked: list[tuple[McpServerConfig, Settings]] = []
 

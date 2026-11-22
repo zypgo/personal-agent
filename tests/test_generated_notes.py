@@ -3,6 +3,12 @@
 They are rebuilt from the task records, so writing one twice must give the same text, and a task
 title or an agent's prompt, which come from outside the note, must never be able to break the
 note's shape: no new headings, no broken links, no way out of `threads/`.
+
+产品自己写下的笔记（每个任务一条、每天一条，以及它们的内容）。
+
+它们是从任务记录重建出来的，所以同一条写两遍必须得到同样的文字，而一个任务标题或者一个 agent 的提示
+词，它们来自笔记之外，绝不能有办法破坏笔记的形状：没有新的标题，没有坏掉的链接，也没有办法跑出
+`threads/`。
 """
 
 from __future__ import annotations
@@ -61,6 +67,7 @@ def entry(path: str, **more) -> Entry:
 
 
 # ---- links and labels -------------------------------------------------------------------------
+# ---- 链接和标签 ----
 def test_a_label_cannot_break_the_link_it_sits_in():
     assert notes.label("预算 [[草稿]] | #一\n二") == "预算 草稿 一 二"
     assert notes.label("[[]]") == "无题" and notes.label("x" * 200) == "x" * 80
@@ -72,6 +79,7 @@ def test_a_link_points_at_the_note_without_its_extension():
 
 
 # ---- one note for each task -------------------------------------------------------------------
+# ---- 每个任务一条笔记 ----
 def test_a_task_note_has_a_stable_place_named_by_day_title_and_task():
     path = notes.thread_path(thread(), UTC)
     assert path == "threads/2026-11-20-整理上季度预算-8f3a91bc.md"
@@ -130,6 +138,7 @@ def test_the_timeline_shows_the_date_only_when_it_is_not_the_day_the_task_began(
 
 
 # ---- a day ------------------------------------------------------------------------------------
+# ---- 一天 ----
 def test_a_day_note_names_the_weekday_and_has_two_parts():
     text = notes.daily_text(date(2026, 11, 20), UTC, NOW)
     parsed = md.parse(text)
@@ -147,6 +156,7 @@ def test_a_day_line_carries_a_mark_so_it_is_never_written_twice():
 
 
 # ---- the contents -----------------------------------------------------------------------------
+# ---- 内容 ----
 def test_the_contents_lists_tasks_by_stage_and_leaves_out_private_and_generated_notes():
     items = [
         entry("threads/a.md", type="thread", status="needs_you", title="等你的"),

@@ -1,4 +1,7 @@
-"""`[retention]` in config.toml: how long the record of what happened is kept."""
+"""`[retention]` in config.toml: how long the record of what happened is kept.
+
+config.toml 里的 `[retention]`：发生过什么的记录要保留多久。
+"""
 
 from __future__ import annotations
 

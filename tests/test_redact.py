@@ -60,17 +60,24 @@ def test_known_secret_values_by_env_name():
     assert set(values) == {"sk-live-value-123", "p@ssw0rd-long"}
     assert values == sorted(
         values, key=len, reverse=True
-    )  # longest first, so overlaps redact fully
+    )  # longest first, so overlaps redact fully / 最长的在前，这样重叠的部分被完整地擦掉
 
 
 def test_a_variable_the_owner_declared_secret_is_cut_out_however_short(monkeypatch):
     """A PIN is four digits. Only a guess from a name needs a longer value: `KEYBOARD=us` is not a
-    secret, and `us` would be cut out of every sentence."""
+    secret, and `us` would be cut out of every sentence.
+
+    一个主人声明为秘密的变量，不管多短都会被剪掉。一个 PIN 是四位数字。只有从名字猜出来的才需要更长
+    的值：`KEYBOARD=us` 不是秘密，而 `us` 会从每一句话里被剪掉。
+    """
+    # 它是整个进程范围的
     monkeypatch.setattr(redact_module, "_EXTRA_SECRET_ENV", {"DOOR_PIN"})  # it is process-wide
     env = {"DOOR_PIN": "4821", "KEYBOARD_LAYOUT": "us", "WIFI_PIN": "9913", "TOO_SHORT": "ab"}
+    # WIFI_PIN 没有被声明，看起来也不像秘密
     assert known_secret_values(env) == ["4821"]  # WIFI_PIN is not declared, nor does it look secret
     assert redact("the code is 4821.", known_secret_values(env)) == "the code is [REDACTED]."
     monkeypatch.setattr(redact_module, "_EXTRA_SECRET_ENV", {"DOOR_PIN", "TOO_SHORT"})
+    # 但也没有短到会毁掉每一段文字
     assert known_secret_values(env) == ["4821"]  # but not so short that it would wreck every text
 
 
@@ -93,6 +100,7 @@ def test_benign_notes_have_no_hints():
 
 
 # ---- the Telegram bot token, which lives in every Bot API address ----------------------------------
+# ---- Telegram 机器人令牌，它存在于每一个 Bot API 地址里 ----
 TELEGRAM_TOKEN = "123456789" + ":" + "A" * 35  # built in pieces: not a real token
 
 
@@ -104,6 +112,7 @@ def test_a_telegram_token_alone_or_in_prose_is_hidden():
 
 def test_a_bot_api_address_with_the_token_is_hidden():
     # The token follows "bot" in the path, so there is no word boundary in front of it.
+    # 令牌跟在路径里的“bot”后面，所以它前面没有单词边界。
     for url in (
         f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getMe",
         f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/files/photo.jpg",
@@ -119,7 +128,10 @@ def test_a_longer_number_followed_by_a_colon_is_not_taken_for_a_token():
 
 
 def test_text_made_of_blank_lines_is_checked_at_once():
-    """`system:` at the start of a line must not be looked for from each blank line to the end."""
+    """`system:` at the start of a line must not be looked for from each blank line to the end.
+
+    由空行组成的文字，会被立刻检查完：一行开头的 `system:`，不能从每一个空行一直找到结尾。
+    """
     import time
 
     started = time.perf_counter()

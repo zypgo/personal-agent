@@ -24,6 +24,7 @@ def test_codes_are_eight_unambiguous_characters_in_two_groups():
         head, _, tail = code.partition("-")
         assert len(head) == len(tail) == CODE_LENGTH // 2
         assert set(head + tail) <= set(ALPHABET)
+    # 从手机屏幕上读下来，在电脑上敲进去
     assert not set("0O1IL") & set(ALPHABET)  # read off a phone screen, typed on a computer
 
 
@@ -34,10 +35,12 @@ def test_codes_are_not_predictable():
 def test_any_way_of_typing_a_code_is_the_same_code():
     assert normalize_code("abcd-efgh") == normalize_code("ABCD EFGH") == "ABCD-EFGH"
     assert normalize_code("abcdefgh") == "ABCD-EFGH"
+    # 太短的，依然明显是错的
     assert normalize_code("abc") == "ABC"  # too short stays recognisably wrong
 
 
 # ---- a stranger asks -------------------------------------------------------------------------
+# ---- 一个陌生人请求 ----
 def test_a_stranger_gets_a_code_and_the_same_one_every_time(db, clock):
     pairing = store(db, clock)
     first = pairing.request("telegram", "42", "Eve")
@@ -60,9 +63,10 @@ def test_only_a_few_requests_wait_per_channel_and_more_are_ignored(db, clock):
     pairing = store(db, clock)
     issued = [pairing.request("telegram", str(n)) for n in range(MAX_PENDING)]
     assert all(issued)
-    assert pairing.request("telegram", "999") is None  # ignored, not given a code
+    assert pairing.request("telegram", "999") is None  # ignored, not given a code / 被忽略，不给码
+    # 已有的依然会回答
     assert pairing.request("telegram", "0").code == issued[0].code  # existing ones still answer
-    assert pairing.request("other", "999") is not None  # the cap is per channel
+    assert pairing.request("other", "999") is not None  # the cap is per channel / 上限是按渠道的
     assert len(pairing.pending("telegram")) == MAX_PENDING
 
 
@@ -93,15 +97,16 @@ def test_a_stranger_cannot_choose_what_the_owner_reads_in_the_terminal(db, clock
 
 
 # ---- the owner decides -----------------------------------------------------------------------
+# ---- 主人来决定 ----
 def test_approving_a_code_lets_that_sender_in_and_uses_the_code_up(db, clock):
     pairing = store(db, clock)
     request = pairing.request("telegram", "42", "Eve")
-    sender = pairing.approve(request.code.lower())  # typed in lower case
+    sender = pairing.approve(request.code.lower())  # typed in lower case / 用小写敲入
     assert (sender.channel, sender.sender, sender.label) == ("telegram", "42", "Eve")
     assert pairing.is_approved("telegram", "42")
     assert not pairing.is_approved("telegram", "43")
-    assert not pairing.is_approved("web", "42")  # per channel
-    assert pairing.approve(request.code) is None  # one use
+    assert not pairing.is_approved("web", "42")  # per channel / 按渠道
+    assert pairing.approve(request.code) is None  # one use / 一次性使用
     assert pairing.pending() == []
 
 

@@ -1,6 +1,10 @@
 """A document nested a few thousand levels deep makes every recursive reader raise `RecursionError`,
 which is not a `ValueError`, so each place that reads text somebody else wrote has to say "that is
 not valid" for it too. A web server, a webhook sender or a downloaded skill can send one for free.
+
+一份嵌套了几千层的文档，会让每一个递归的读取器都抛出 `RecursionError`，它不是 `ValueError`，所以每一
+个读取别人写的文字的地方，也都得为它说一声“这不是有效的”。一个 Web 服务器、一个 webhook 发送方或者一
+个下载的技能，都可以免费地发来一份。
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ DEEP_TOML = "x = " + "[" * DEEP + "]" * DEEP
 
 
 # ---- the readers --------------------------------------------------------------------------------
+# ---- 各个读取器 ----
 @pytest.mark.parametrize("text", [DEEP_JSON, DEEP_JSON_OBJECT, "[" * DEEP])
 def test_json_that_is_too_deep_is_a_value_error_like_json_that_is_not_json(text):
     with pytest.raises(ValueError, match="too deeply"):
@@ -57,6 +62,7 @@ def test_toml_that_is_too_deep_is_a_toml_error():
 
 
 # ---- every place that reads somebody else's text -------------------------------------------------
+# ---- 每一个读取别人写的文字的地方 ----
 def test_the_arguments_a_model_wrote_that_are_too_deep_are_no_arguments():
     assert parse_args(DEEP_JSON) == {}
     assert parse_args(DEEP_JSON_OBJECT) == {}
@@ -100,9 +106,14 @@ def test_a_config_file_that_is_too_deep_is_refused_in_words(tmp_path):
 
 
 # ---- aliases: a few hundred bytes that expand to more than the machine has --------------------------
+# ---- 别名：几百个字节，展开后比机器拥有的还多 ----
 def alias_bomb(key: str, levels: int = 14, width: int = 9) -> str:
     """Each list is `width` references to the one before: loading shares them and is instant, but
-    printing, walking or validating the result never finishes."""
+    printing, walking or validating the result never finishes.
+
+    每个列表，都是对前一个的 `width` 个引用：加载时共享它们，瞬间完成，但是打印、遍历或者校验这个结
+    果，永远不会结束。
+    """
     lines = ["a0: &a0 [" + ",".join(["x"] * width) + "]"]
     for i in range(1, levels):
         lines.append(f"a{i}: &a{i} [" + ",".join([f"*a{i - 1}"] * width) + "]")

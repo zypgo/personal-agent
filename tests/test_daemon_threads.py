@@ -1,6 +1,10 @@
 """The running service looks after the tasks handed to other agents without being asked: a result
 nobody has looked at is mentioned, a finished task is put away, and a keeper that fails does not
-stop the heartbeat."""
+stop the heartbeat.
+
+运行中的服务，会在没有人要求的情况下，照看交给其他 agent 的任务：一个没有人看过的结果会被提起，一个
+完成的任务会被收起来，而一个失败的看守，不会让心跳停下来。
+"""
 
 from __future__ import annotations
 
@@ -20,9 +24,10 @@ async def test_the_service_reminds_about_a_result_nobody_has_looked_at(
     make_app, clock, monkeypatch
 ):
     monkeypatch.setattr(daemon_module, "HOUSEKEEPING_S", 0.05)
+    # 下面的那一跳不是睡眠
     monkeypatch.setattr(threads_module, "SLEEP_S", 24 * 3600)  # the jump below is not a sleep
     app = make_app(ScriptedModel([[assistant_message("ok")]]), config=cfg())
-    app.threads.follow()  # start from now
+    app.threads.follow()  # start from now / 从现在开始
     desk = Desk(app)
     desk.approve()
     desk.claim()
@@ -31,6 +36,7 @@ async def test_the_service_reminds_about_a_result_nobody_has_looked_at(
     heard = len(said(app))
 
     async with running(app, {}):
+        # 服务起来了，看过一次：还什么都没说
         await asyncio.sleep(0.3)  # the service is up and has looked once: nothing is said yet
         assert len(said(app)) == heard
         clock.advance(46 * 60)
@@ -75,6 +81,7 @@ async def test_a_keeper_that_fails_is_noticed_and_the_service_carries_on(
             await eventually(lambda: len(calls) >= 3, what="the loop to keep going")
     assert daemon.stats.errors >= 3
     assert "housekeeping failed" in caplog.text
+    # 它启动的时候还活着
     assert app.db.kv_get(HEARTBEAT_KEY) is not None  # it was still alive when it started
 
 

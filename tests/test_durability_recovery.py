@@ -1,4 +1,7 @@
-"""Recovery across state transitions, not just the happy path of each primitive."""
+"""Recovery across state transitions, not just the happy path of each primitive.
+
+跨越状态转换的恢复，而不只是每个基础部件的顺利路径。
+"""
 
 from __future__ import annotations
 
@@ -16,7 +19,10 @@ from tooling import Spy, install
 
 
 class ProcessStopped(BaseException):
-    """Application Exception handlers must not mistake a process death for a tool failure."""
+    """Application Exception handlers must not mistake a process death for a tool failure.
+
+    应用的异常处理器，不能把一个进程的死亡，当成一次工具失败。
+    """
 
 
 def shell(command, call_id):
@@ -43,7 +49,9 @@ async def test_old_resume_event_cannot_consume_the_next_approval_round(make_app,
     assert spy.ran() == ["first"]
 
     # The second suspension committed; the first resume event has not been acknowledged.
+    # 第二次暂停已经提交；第一个恢复事件还没有被确认。
     if exhausted:
+        # 即使是终结性的结算，也必须遵守世代
         app.inbox.max_attempts = 1  # even terminal settlement must respect the generation
     app.recover()
     await Worker(app).run_once()
@@ -73,7 +81,7 @@ async def test_supersede_commits_every_transition_or_none(make_app, monkeypatch,
     app.inbox.add(owner_message("Do something else instead"))
     with pytest.raises(ProcessStopped):
         await Worker(app).run_once()
-    assert len(app.approvals.pending()) == 1  # the entire supersede rolled back
+    assert len(app.approvals.pending()) == 1  # the entire supersede rolled back / 整个取代都回滚了
     monkeypatch.setattr(app.approvals, operation, original)
     app.recover()
     await Worker(app).run_once()
@@ -111,6 +119,7 @@ async def test_new_message_repairs_a_supersede_half_committed_by_an_old_version(
     install(app, Spy())
     app.inbox.add(owner_message("Do action"))
     first = await Worker(app).run_once()
+    # 修复之前的崩溃，留下的恰好就是这个状态
     app.approvals.supersede_session("main")  # the pre-fix crash left exactly this state
     app.inbox.add(owner_message("Continue with my new task"))
     await Worker(app).run_once()
@@ -123,6 +132,7 @@ async def test_new_message_repairs_a_supersede_half_committed_by_an_old_version(
 
 
 def test_usage_after_midnight_is_charged_to_its_actual_day(db, clock):
+    # 22:13 UTC，在默认的 12 小时审批有效期之内。
     clock.set(1_700_000_000)  # 22:13 UTC, within the default 12-hour approval lifetime.
     runs = RunStore(db, clock)
     budget = BudgetGuard(

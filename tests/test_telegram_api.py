@@ -37,6 +37,7 @@ async def test_polling_asks_for_messages_and_button_presses_only(api, fake):
 async def test_a_trailing_slash_on_the_base_address_is_harmless(fake):
     api = TelegramApi(TOKEN, api_base="http://127.0.0.1:8081/", client=fake.client())
     # The fake asserts the path starts with /bot<token>/, so a double slash would fail here.
+    # 这个替身断言路径以 /bot<token>/ 开头，所以双斜杠会在这里失败。
     await api.get_me()
 
 
@@ -140,6 +141,7 @@ async def test_failing_to_get_a_connection_in_time_also_means_nothing_was_sent(a
 async def test_a_failure_after_the_request_went_out_is_not_hidden_as_not_sent(api, fake, error):
     fake.script("sendMessage", error)
     with pytest.raises(type(error)):
+        # 结果是未知的，而调用者必须知道这一点
         await api.send_message(7, "hi")  # the outcome is unknown, and the caller must know that
 
 
@@ -184,5 +186,6 @@ async def test_an_unknown_file_id_is_an_error(api):
 async def test_a_failed_file_fetch_is_an_error(api, fake):
     fake.script("getFile", {"file_id": "gone", "file_path": "files/gone"})
     with pytest.raises(TelegramApiError) as caught:
+        # getFile 成功了，文件本身是 404
         await api.download("gone")  # getFile worked, the file itself is a 404
     assert caught.value.status == 404

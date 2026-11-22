@@ -47,7 +47,10 @@ class Rig:
     transcriber: FakeTranscriber
 
     async def poll(self, *batches: list[dict[str, Any]], more: Any = None) -> FakeDaemon:
-        """Run the channel against `batches` of updates until they have all been fetched."""
+        """Run the channel against `batches` of updates until they have all been fetched.
+
+        对着 `batches` 批更新来运行渠道，直到它们全部被取回。
+        """
         for batch in batches:
             self.fake.deliver(*batch)
         daemon = FakeDaemon(stop_when=more or (lambda: not self.fake.batches))
@@ -125,6 +128,7 @@ async def test_a_name_with_control_characters_cannot_scramble_the_terminal(rig):
 
 
 # ---- the owner --------------------------------------------------------------------------------
+# ---- 主人 ----
 async def test_the_owners_text_becomes_an_event_and_wakes_the_worker(paired):
     daemon = await paired.poll([tg.text(5, "what's next?")])
     [event] = events(paired.app)
@@ -138,6 +142,7 @@ async def test_the_owners_text_becomes_an_event_and_wakes_the_worker(paired):
     }
     assert daemon.woken == 1
     assert [t.text for t in paired.app.transcript.latest()] == ["what's next?"]
+    # 回答稍后到来，通过发件箱
     assert paired.replies() == []  # the answer comes later, through the outbox
     assert paired.offset() == "6"
 
@@ -176,6 +181,7 @@ async def test_conversations_that_are_not_private_chats_with_a_person_are_ignore
 
 
 # ---- pictures, voice, other files -----------------------------------------------------------
+# ---- 图片、语音、其他文件 ----
 async def test_a_photo_is_downloaded_in_a_sensible_size_and_given_to_the_agent(paired):
     for name in ("s", "m", "x", "huge"):
         paired.fake.file(name, PNG + name.encode())
@@ -244,6 +250,7 @@ async def test_what_cannot_be_read_is_said_so_and_never_half_answered(paired, co
     assert paired.replies() == [UNSUPPORTED]
     assert (
         events(paired.app) == []
+        # 连标题也没有：那会回答一个关于没人读过的文件的问题
     )  # not even the caption: that would answer a question about a file nobody read
 
 
@@ -316,6 +323,7 @@ async def test_the_part_of_a_message_that_was_quoted_is_what_the_reply_is_about(
 
 
 # ---- commands and buttons ---------------------------------------------------------------------
+# ---- 命令和按钮 ----
 async def test_a_command_is_answered_through_the_outbox_without_involving_the_model(paired):
     daemon = await paired.poll([tg.text(1, "/status")])
     assert events(paired.app) == [] and daemon.woken == 1
@@ -361,6 +369,7 @@ async def test_a_stranger_cannot_press_the_owners_buttons(paired):
     [approval] = open_approval(paired.app, "git push")
     await paired.poll([tg.callback(1, f"ap:{approval.id}:y", sender=99)])
     assert len(paired.app.approvals.pending()) == 1
+    # 转圈停了，别的什么也没发生
     assert paired.fake.count("answerCallbackQuery") == 1  # the spinner stops, nothing else happens
     assert paired.fake.count("editMessageReplyMarkup") == 0
 
@@ -383,6 +392,7 @@ async def test_pressing_a_button_for_an_action_already_decided_says_so(paired):
 
 
 # ---- where it left off ------------------------------------------------------------------------
+# ---- 上次停在哪里 ----
 async def test_polling_resumes_after_the_last_update_that_was_handled(paired):
     await paired.poll([tg.text(10, "a"), tg.text(11, "b")])
     assert paired.offset() == "12"
@@ -438,14 +448,17 @@ async def test_an_update_being_handled_when_the_process_stops_is_seen_again_next
     with monkeypatch.context() as patch, pytest.raises(asyncio.CancelledError):
         patch.setattr(Ingress, "owner_message", stopped_midway)
         await paired.poll([tg.text(1, "important")])
+    # 没有被标记为已处理
     assert paired.offset() is None and events(paired.app) == []  # not marked as handled
 
+    # Telegram 把从未被确认的东西交了过来
     await paired.poll([tg.text(1, "important")])  # Telegram hands over what was never confirmed
     assert [e["payload"]["text"] for e in events(paired.app)] == ["important"]
     assert paired.offset() == "2"
 
 
 # ---- when Telegram is not cooperating ---------------------------------------------------------------
+# ---- 当 Telegram 不合作的时候 ----
 async def test_a_network_outage_is_waited_out_with_growing_pauses_and_then_forgotten(paired):
     paired.fake.script("getUpdates", *[httpx.ConnectError("down")] * 3)
     paired.fake.deliver(tg.text(1, "after the outage"))
@@ -486,6 +499,7 @@ async def test_a_rejected_token_switches_the_channel_off_instead_of_hammering_te
     paired, method
 ):
     paired.fake.script(method, Fail(401, "Unauthorized"))
+    # 如果渠道一直运行，就会永远运行
     await paired.poll(more=lambda: False)  # would run forever if the channel kept going
     assert paired.fake.count("getUpdates") == (0 if method == "getMe" else 1)
 
@@ -495,6 +509,7 @@ async def test_the_channel_is_off_without_a_token(make_app, monkeypatch):
     app = make_app(config=Config(telegram=TelegramConfig(enabled=True)))
     channel = TelegramChannel(app)
     assert not channel.configured
+    # 立刻返回
     await asyncio.wait_for(channel.run(FakeDaemon(stop_when=lambda: False)), 2)  # returns at once
     with pytest.raises(ChannelError) as caught:
         channel.api  # noqa: B018
@@ -502,6 +517,7 @@ async def test_the_channel_is_off_without_a_token(make_app, monkeypatch):
 
 
 # ---- "typing..." -------------------------------------------------------------------------------
+# ---- “正在输入……” ----
 async def eventually(check, within=3.0):
     deadline = asyncio.get_running_loop().time() + within
     while asyncio.get_running_loop().time() < deadline:
@@ -514,7 +530,7 @@ async def eventually(check, within=3.0):
 @contextlib.asynccontextmanager
 async def typing_loop(rig):
     task = asyncio.create_task(rig.channel._typing_loop(FakeDaemon()))
-    await asyncio.sleep(0.02)  # let it subscribe
+    await asyncio.sleep(0.02)  # let it subscribe / 让它订阅
     try:
         yield
     finally:
@@ -543,4 +559,4 @@ async def test_typing_can_be_switched_off(make_app):
     fake = FakeTelegram()
     app = make_app(config=Config(telegram=TelegramConfig(enabled=True, typing=False)))
     channel = TelegramChannel(app, api=TelegramApi(TOKEN, client=fake.client()))
-    await asyncio.wait_for(channel._typing_loop(FakeDaemon()), 2)  # returns at once
+    await asyncio.wait_for(channel._typing_loop(FakeDaemon()), 2)  # returns at once / 立刻返回

@@ -1,4 +1,4 @@
-"""What `pa doctor` says about chat channels."""
+"""What `pa doctor` says about chat channels.  `pa doctor` 对聊天渠道说了什么。"""
 
 from __future__ import annotations
 
@@ -132,6 +132,7 @@ def test_a_notify_channel_that_may_come_from_a_plugin_is_flagged_differently(tmp
 
 
 # ---- the chat page ----------------------------------------------------------------------------
+# ---- 聊天页面 ----
 WEB = "[web]\nenabled = true\n"
 
 
@@ -142,7 +143,10 @@ def free_port() -> int:
 
 
 def web(extra: str = "") -> str:
-    """A web section on a port nothing else is using, so the port check has nothing to say."""
+    """A web section on a port nothing else is using, so the port check has nothing to say.
+
+    一个在没有别的东西占用的端口上的 web 部分，这样端口检查就没什么可说的了。
+    """
     return f"[web]\nenabled = true\nport = {free_port()}\n{extra}"
 
 
@@ -173,7 +177,7 @@ def test_a_page_for_this_computer_only_is_fine_but_nobody_has_paired_yet(tmp_pat
 
 def test_paired_browsers_are_counted(tmp_path):
     toml = web()
-    checks(tmp_path, toml)  # create the home
+    checks(tmp_path, toml)  # create the home / 创建家目录
     pair_a_browser(tmp_path)
     browsers = checks(tmp_path, toml)["chat page browsers"]
     assert browsers.status == "ok" and "1 paired" in browsers.detail
@@ -240,6 +244,7 @@ def test_an_ipv6_listen_address_is_checked_as_ipv6(tmp_path):
     except OSError:
         pytest.skip("this machine has no IPv6 loopback")
     found = checks(tmp_path, f'[web]\nenabled = true\nhost = "::1"\nport = {port}\n')
+    # 它是空闲的，而把它当作 IPv4 来问，本来会失败
     assert "web port" not in found  # it is free, and asking about it as IPv4 would have failed
 
 
@@ -278,7 +283,7 @@ def test_a_secret_that_would_not_protect_anything_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "short")
     check = checks(tmp_path, hooks())["webhook github"]
     assert check.status == "fail" and "shorter than 16 characters" in check.detail
-    assert "short" not in check.fix  # the value itself is never repeated
+    assert "short" not in check.fix  # the value itself is never repeated / 这个值本身，绝不会被复述
 
 
 def test_a_standard_webhooks_secret_must_be_in_its_own_shape(tmp_path, monkeypatch):

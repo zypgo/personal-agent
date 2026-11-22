@@ -1,5 +1,8 @@
 """`pa vault`: the knowledge base from the terminal. It looks, opens and takes back; it never writes
-a note."""
+a note.
+
+`pa vault`：在终端里看知识库。它查看、打开、收回；绝不写一条笔记。
+"""
 
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ def vault(wired):
 
 
 # ---- the overview -----------------------------------------------------------------------------
+# ---- 总览 ----
 def test_the_overview_says_where_the_folder_is_and_what_is_in_it(vault):
     out = flat(invoke("vault").output)
     assert str(vault.vault.root) in out
@@ -108,6 +112,7 @@ def test_open_refuses_a_path_outside_the_folder(vault):
 
 
 # ---- the contents note ------------------------------------------------------------------------
+# ---- 目录笔记 ----
 def test_index_writes_the_contents_note_now(vault):
     assert "Wrote wiki/index.md" in invoke("vault", "index").output
     text = vault.vault.read("wiki/index.md", actor=Actor.USER).text
@@ -120,6 +125,7 @@ def test_index_has_nothing_to_write_into_before_there_is_a_folder(wired):
 
 
 # ---- taking back ------------------------------------------------------------------------------
+# ---- 收回 ----
 def test_log_lists_changes_with_the_version_and_run_to_undo_them_by(vault):
     run = vault.runs.start(session_key="s", trigger="t", profile="full", model="m", event_ids=[])
     vault.vault.write("wiki/新的.md", "# 新的", actor=Actor.AGENT, run_id=run)

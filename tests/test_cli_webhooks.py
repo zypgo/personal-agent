@@ -1,4 +1,7 @@
-"""`pa webhooks`: what may call the agent, whether each route is ready, and a way to try one."""
+"""`pa webhooks`: what may call the agent, whether each route is ready, and a way to try one.
+
+`pa webhooks`：什么可以调用 agent，每条路由是否就绪，以及试一条的办法。
+"""
 
 from __future__ import annotations
 
@@ -32,7 +35,10 @@ def flat(output: str) -> str:
 
 
 def queued(app) -> list[dict]:
-    """Events waiting in the inbox, as plain dictionaries."""
+    """Events waiting in the inbox, as plain dictionaries.
+
+    在收件箱里等待的事件，用普通的字典表示。
+    """
     rows = app.db.query("SELECT source, kind, trust, payload FROM events WHERE status = 'pending'")
     return [{**dict(row), "payload": json.loads(row["payload"])} for row in rows]
 
@@ -53,6 +59,7 @@ def ready(wired, monkeypatch):
 
 
 # ---- the overview -----------------------------------------------------------------------------
+# ---- 总览 ----
 def test_the_overview_says_webhooks_are_off(wired):
     wired()
     out = flat(invoke("webhooks").output)
@@ -70,7 +77,8 @@ def test_the_overview_lists_every_route_with_its_address_and_scheme(ready):
     for name, route in ROUTES.items():
         assert name in out and route["scheme"] in out
         assert f"http://127.0.0.1:8766/hook/{name}" in out
-    assert "build.failed" in out  # the route that only wants some events
+    assert "build.failed" in out  # the route that only wants some events / 只想要某些事件的路由
+    # 还没有投递过任何东西
     assert out.count("last delivery never") == len(ROUTES)  # nothing has been delivered yet
     assert "ready" in out and "not ready" not in out
 
@@ -98,10 +106,11 @@ def test_a_secret_that_would_not_protect_anything_is_reported(ready, monkeypatch
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "weakpw")
     out = flat(invoke("webhooks").output)
     assert "GITHUB_WEBHOOK_SECRET" in out and "shorter than 16 characters" in out
-    assert "weakpw" not in out  # not even the bad one is printed
+    assert "weakpw" not in out  # not even the bad one is printed / 连坏的那个也不会被打印
 
 
 def test_a_working_secret_is_never_printed(ready, listener):
+    # 投递走到路由自己的代码，而不是这台机器上的一个端口
     listener(ready())  # the delivery goes to the route's own code, not to a port on this machine
     out = invoke("webhooks").output + invoke("webhooks", "send", "github").output
     assert not any(value in out for value in ENV.values())
@@ -123,6 +132,7 @@ def test_the_overview_shows_the_last_delivery_and_the_last_refusal(ready):
 def test_only_the_last_day_is_counted_as_recent(ready):
     app = ready()
     app.inbox.add(webhook("github", {"n": 1}))
+    # 第一次投递现在已经是两天前了
     app.clock.advance(2 * 86400)  # the first delivery is now two days old
     app.inbox.add(webhook("github", {"n": 2}))
     out = flat(invoke("webhooks").output)
@@ -130,6 +140,7 @@ def test_only_the_last_day_is_counted_as_recent(ready):
 
 
 # ---- making a secret --------------------------------------------------------------------------
+# ---- 做一个秘密 ----
 @pytest.mark.parametrize("name", ["github", "ci", "cron", "gl"])
 def test_a_new_secret_fits_the_scheme_and_says_where_it_goes(ready, name):
     app = ready(secrets=False)
@@ -137,7 +148,7 @@ def test_a_new_secret_fits_the_scheme_and_says_where_it_goes(ready, name):
     env_name = ROUTES[name]["secret_env"]
     line = next(line.strip() for line in out.splitlines() if line.strip().startswith(env_name))
     value = line.split("=", 1)[1]
-    secret_key(ROUTES[name]["scheme"], value)  # the route would accept it
+    secret_key(ROUTES[name]["scheme"], value)  # the route would accept it / 路由会接受它
     assert str(app.paths.env_file) in out
     assert "Give the same secret to the sender" in flat(out)
 
@@ -172,19 +183,24 @@ def test_an_unknown_route_or_scheme_is_refused(ready):
     ready()
     unknown = invoke("webhooks", "secret", "nope")
     assert unknown.exit_code == 1 and "No route called nope" in flat(unknown.output)
-    assert "github" in unknown.output  # it lists the routes there are
+    assert "github" in unknown.output  # it lists the routes there are / 它列出现有的路由
     assert invoke("webhooks", "secret").exit_code == 2
     assert invoke("webhooks", "secret", "--scheme", "bogus").exit_code == 2
 
 
 # ---- trying a route ---------------------------------------------------------------------------
+# ---- 试一条路由 ----
 @pytest.fixture
 def listener(monkeypatch):
-    """Stand in for the network: the delivery goes to the route's own checking code."""
+    """Stand in for the network: the delivery goes to the route's own checking code.
+
+    代替网络：投递会走到路由自己的检查代码。
+    """
     sent: list[dict] = []
 
     def attach(app, *, status_override: int | None = None):
         service = WebhookService(app, environ=ENV)
+        # 用应用自己的时间来签名
         monkeypatch.setattr(commands.time, "time", app.clock.now)  # sign with the app's own time
 
         def post(url, *, content, headers, timeout):
@@ -226,6 +242,7 @@ def test_a_confirmed_real_event_is_queued_as_outside_data(ready, listener):
     assert result.exit_code == 0 and "202" in result.output and "queued" in result.output
     [event] = queued(app)
     assert event["source"] == "webhook:github" and event["trust"] == "untrusted"
+    # 事件，和样例的动作
     assert event["payload"]["event"] == "push.test"  # the event and the sample's action
 
 

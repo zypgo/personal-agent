@@ -1,5 +1,8 @@
 """Policy decisions inside real runs: what the model is offered, what runs, what is refused,
-what is audited."""
+what is audited.
+
+真实运行里的策略决定：模型被提供了什么，什么会运行，什么会被拒绝，什么会被审计。
+"""
 
 from __future__ import annotations
 
@@ -38,6 +41,7 @@ async def ask(app, text="go", **kw):
 
 
 # ---- allow / deny rules ------------------------------------------------------------------
+# ---- 允许 / 拒绝规则 ----
 async def test_an_allow_rule_lets_a_matching_call_run_without_asking(make_app):
     model = ScriptedModel([GIT_STATUS, [assistant_message("Clean.")]])
     app = make_app(model, config=config(allow=["shell:git status*"]))
@@ -69,6 +73,7 @@ async def test_a_deny_rule_refuses_the_call_and_the_model_is_told_why(make_app):
     assert outputs(app)["c1"].startswith("Denied: blocked by your rule 'shell:rm *'")
     [row] = app.audit.recent()
     assert (row.verdict, row.layer, row.outcome) == ("deny", "deny_rule", "denied")
+    # 拒绝是最终的；主人不会被询问
     assert app.approvals.pending() == []  # a denial is final; the owner is not asked
 
 
@@ -115,6 +120,9 @@ async def test_read_only_mode_hides_everything_that_changes_the_world(make_app):
     # `schedule` and the web tools stay: a one-off reminder and a plain GET are harmless, the
     # variants that change something are refused per call. Workspace reads and a private
     # action proposal also stay; preparing a card never executes its user-only action.
+    # `schedule` 和网络工具保留：一次性的提醒和一次普通的 GET 是无害的，那些会改变东西的变体，则按每
+    # 次调用拒绝。工作区的读取和一份私有动作的提议也保留；准备一张卡片，永远不会执行它那个只有用户能
+    # 做的动作。
     assert tool_names(model) == {
         "memory", "send_message", "schedule", "search_history", "search_tool_history", "fetch", "leaky", "list_files",
         "read_file", "web_fetch", "http_request", "web_search", "submit_job", "job_status", "cancel_job", "ask_task_input",
@@ -174,6 +182,7 @@ async def test_reading_outside_content_makes_later_actions_ask_even_if_pre_appro
         "taint",
         True,
     )
+    # 在读取被决定的时候，它是干净的
     assert rows["fetch"].tainted is False  # it was clean when the read was decided
     assert app.approvals.load_run(result.outcome.run_id).meta["tainted"] is True
 
@@ -200,6 +209,7 @@ async def test_an_untrusted_event_starts_tainted_so_even_allowed_tools_ask(make_
 
 
 # ---- the reviewer (auto mode) ---------------------------------------------------------------
+# ---- 审阅者（自动模式） ----
 def verdict(kind: str, reason: str = "because") -> list:
     return [assistant_message(json.dumps({"verdict": kind, "reason": reason}))]
 
@@ -225,7 +235,8 @@ async def test_auto_mode_lets_the_reviewer_approve(make_app):
         model.calls[1].system_instructions
     )
     run = app.runs.get(result.outcome.run_id)
-    assert run.requests == 3  # two main-model calls plus the reviewer
+    assert run.requests == 3  # two main-model calls plus the reviewer / 两次主模型调用，加上审阅者
+    # 审阅者的花费也算在内
     assert abs(run.cost_usd - (0.003 + 0.00006)) < 1e-9  # the reviewer's cost is counted too
 
 
@@ -263,9 +274,14 @@ async def test_a_broken_reviewer_never_lets_an_action_through(make_app):
 
 async def test_the_reviewer_is_not_asked_once_the_run_has_spent_its_budget(make_app):
     """It is a model call like any other. With nothing left to spend the owner decides, which is
-    where the reviewer sends everything it is unsure about anyway."""
+    where the reviewer sends everything it is unsure about anyway.
+
+    它和任何别的模型调用一样。当没有什么可花时，由主人来决定，而这正是审阅者本来就会把它拿不准的一切
+    都送去的地方。
+    """
     model = ScriptedModel(
         [
+            # 花 0.003：整个额度
             ModelStep(output=GIT_PUSH, usage=usage(1000, 100)),  # costs 0.003: the whole allowance
             verdict("approve", "must never be asked"),
         ]
@@ -278,7 +294,7 @@ async def test_the_reviewer_is_not_asked_once_the_run_has_spent_its_budget(make_
     [result] = await ask(app, "please push")
 
     assert result.outcome.status == "awaiting_approval" and spy.ran() == []
-    assert len(model.calls) == 1  # the reviewer was not called
+    assert len(model.calls) == 1  # the reviewer was not called / 没有调用审阅者
     [row] = app.audit.recent()
     assert (row.verdict, row.layer) == ("ask", "guardian") and "budget" in row.reason
 
@@ -292,6 +308,7 @@ async def test_auto_mode_does_not_consult_the_reviewer_for_harmless_calls(make_a
 
 
 # ---- tool hygiene ---------------------------------------------------------------------------
+# ---- 工具的卫生 ----
 async def test_tool_output_is_scrubbed_of_secrets_and_cut_to_size(make_app):
     model = ScriptedModel([[function_call("leaky", {}, call_id="l1")], [assistant_message("ok")]])
     app = make_app(model)

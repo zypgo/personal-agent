@@ -1,4 +1,7 @@
-"""Real daemon/worker lifecycles across isolated spaces, using only scripted providers."""
+"""Real daemon/worker lifecycles across isolated spaces, using only scripted providers.
+
+真实的守护进程和工作者生命周期，跨越相互隔离的空间，只用照剧本回答的提供方。
+"""
 
 from __future__ import annotations
 
@@ -121,6 +124,7 @@ async def test_cancelled_child_releases_slot_and_supervisor_restarts_without_dup
         second.model_factory = ClosableModels(ScriptedModel([[assistant_message("Other space.")]]))
         submit(second)
         await eventually(lambda: second.inbox.counts()["leased"] == 1)
+        # 共享的运行槽位被占着
         assert second.inbox.counts()["done"] == 0  # the shared run slot is occupied
 
         old = root.collaboration.running[first.space_id]
@@ -181,6 +185,7 @@ async def test_two_spaces_share_one_model_slot(make_app, monkeypatch):
     submit(second)
     daemon, task = await start(root)
     try:
+        # 一台负载重的机器，启动很慢
         await asyncio.wait_for(model.entered.wait(), 15)  # a loaded machine is slow to start
         await eventually(
             lambda: first.inbox.counts()["leased"] + second.inbox.counts()["leased"] == 2

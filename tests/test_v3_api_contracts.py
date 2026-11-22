@@ -1,4 +1,7 @@
-"""Strict public contracts preserve authentication order, privacy and existing protocol fences."""
+"""Strict public contracts preserve authentication order, privacy and existing protocol fences.
+
+严格的公开约定，保留认证的先后顺序、隐私和现有的协议围栏。
+"""
 
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ from test_v3_execution_http import site as site
 )
 def test_task_contract_refuses_coercion_before_creating_any_record(site, client_for, field, value):
     # stdlib JSON can encode Infinity; it still must not enter a durable execution plan.
+    # 标准库的 JSON 可以编码 Infinity；它依然不能进入持久的执行计划。
     payload = {"title": "Task", "command": "true", "client_request_id": "strict", field: value}
     refused = client_for().post(
         "/api/v3/tasks", content=json.dumps(payload), headers={"Content-Type": "application/json"}

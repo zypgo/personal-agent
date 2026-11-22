@@ -134,6 +134,7 @@ async def test_cursor_asks_in_plain_words_and_offers_three_answers(tmp_path):
         ("拒绝并停止", {"outcome": "cancelled"}),
         (None, {"outcome": "cancelled"}),
         # Only the words that were offered count; Cursor's own option names do not.
+        # 只有被提供过的词才算数；Cursor 自己的选项名不算。
         ("allow-once", {"outcome": "cancelled"}),
         ("allow-always", {"outcome": "cancelled"}),
         ("", {"outcome": "cancelled"}),
@@ -150,7 +151,10 @@ async def test_cursor_is_told_exactly_what_the_person_chose(tmp_path, answer, ou
 
 
 def tool_call(**fields):
-    """A tool call as Cursor sends it inside session/request_permission."""
+    """A tool call as Cursor sends it inside session/request_permission.
+
+    Cursor 在 session/request_permission 里发来的一次工具调用。
+    """
     return ToolCallUpdate.model_validate({"toolCallId": "tool_x", "status": "pending", **fields})
 
 
@@ -184,6 +188,8 @@ def test_cursor_file_requests_say_which_files_or_else_what_it_called_them():
 # What the real Cursor CLI (2026.11.19) sent when it asked to run `cat hello-cursor.txt` and to
 # fetch a page. Not a guess from its documentation: there is no rawInput, the command is only
 # the title wrapped in backticks, and the reason is a sentence in `content`.
+# 真正的 Cursor CLI（2026.11.19）在要求运行 `cat hello-cursor.txt` 和抓取一个页面时发来的东西。这不
+# 是从它的文档猜出来的：没有 rawInput，命令只是用反引号包起来的标题，而原因是 `content` 里的一句话。
 REAL_SHELL_REQUEST = {
     "toolCallId": "call-40773ee3-7da1-45d3-92af-d62f6bc2ef3f-1\nfc_3ac33670-e615-43af-bd91-38c041f0c723_1",
     "kind": "execute",
@@ -203,6 +209,9 @@ REAL_FETCH_REQUEST = {
 # 2026.11.19, which the fixture agent in tests/fixtures does not): refusing a step, or answering
 # "cancelled", only skips that one tool call. It asks again another way, up to three times, and
 # stops only when it is sent session/cancel.
+# 一个 `agent acp` 的替身，它像真的那个一样继续下去（见于 Cursor CLI 2026.11.19，tests/fixtures 里的
+# 那个 fixture agent 不是这样）：拒绝一步，或者回答“cancelled”，只会跳过那一次工具调用。它会换个方式
+# 再问，最多三次，只有在被发送 session/cancel 时才停下。
 STUBBORN_CURSOR = """
 import json, sys
 
@@ -287,6 +296,7 @@ async def test_stopping_ends_the_whole_turn_because_cursor_would_find_another_wa
     assert result.status == "cancelled"
     assert result.text == "Cursor 已经停下，这次任务没有继续。"
     # Cursor is told to stop, and is not asked again after that.
+    # Cursor 被告知停下，在那之后不会再被询问。
     assert cancel_sent
     assert len(questions) == 1
     assert all(reply == {"outcome": "cancelled"} for reply in replies)
@@ -296,9 +306,11 @@ async def test_refusing_skips_the_one_step_and_the_turn_goes_on(tmp_path):
     result, questions, replies, cancel_sent = await stubborn_run(tmp_path, "拒绝")
     assert result.status == "succeeded"
     # Cursor wrote nothing at the end, and the page is told so in words.
+    # Cursor 在最后什么也没写，而页面用话说明了这一点。
     assert result.text == "Cursor 做完了，但没有留下文字说明。"
     assert not cancel_sent
     # It asked three times, another way each time, and every answer was the same refusal.
+    # 它问了三次，每次换一种方式，而每个回答都是同一个拒绝。
     assert len(questions) == 3
     assert replies == [{"outcome": "selected", "optionId": "reject-once"}] * 3
 
@@ -351,10 +363,12 @@ def test_a_command_the_real_cursor_sends_only_as_its_title_is_shown_as_a_command
 
 def test_a_title_comes_off_with_exactly_one_backtick_a_side():
     # A command that itself starts and ends with a backtick must not lose them.
+    # 一条本身以反引号开头和结尾的命令，不能丢掉它们。
     assert cursor.approval_text(tool_call(kind="execute", title="``date``")) == (
         "Cursor 想运行这条命令：\n`date`"
     )
     # Several commands, with backticks of their own inside, come out exactly as written.
+    # 几条命令，各自里面带着反引号，原样不动地出来。
     script = "echo one\necho \\`date\\` | cat\necho done"
     assert cursor.approval_text(tool_call(kind="execute", title=f"`{script}`")) == (
         f"Cursor 想运行这条命令：\n{script}"
@@ -402,6 +416,7 @@ def test_a_page_cursor_wants_to_fetch_is_named():
     text = cursor.approval_text(ToolCallUpdate.model_validate(REAL_FETCH_REQUEST))
     assert text == "Cursor 想访问这个网址：\nhttps://example.com"
     # The address Cursor sends as its input is the one that counts, not what it titled the call.
+    # Cursor 作为输入发来的那个地址才算数，而不是它给这次调用起的标题。
     both = tool_call(
         kind="fetch", title="Fetch https://title.test", rawInput={"url": " https://input.test/a "}
     )
@@ -414,11 +429,13 @@ def test_a_page_cursor_wants_to_fetch_is_named():
         {"kind": "fetch", "title": "Search the web for cats"},
         {"kind": "fetch", "title": "Fetch ftp://example.test/a"},
         # Words after the address are not part of an address; they are shown as they came.
+        # 地址后面的词，不是地址的一部分；它们照它们到来的样子显示。
         {"kind": "fetch", "title": "Fetch https://example.test/a and then more"},
         {"kind": "fetch", "rawInput": {"url": ["https://example.test/a"]}},
         {"kind": "execute", "rawInput": {"command": ["git", "status"]}},
         {"kind": "execute", "rawInput": {"command": "   "}},
         # A title is a command only when backticks wrap all of it and there is something inside.
+        # 一个标题，只有在反引号包住它的全部、而且里面有东西时，才是一条命令。
         {"kind": "execute", "title": "`unfinished"},
         {"kind": "execute", "title": "unstarted`"},
         {"kind": "execute", "title": "Run it"},
@@ -433,6 +450,7 @@ def test_what_cursor_asks_that_is_not_recognised_is_shown_as_it_arrived(fields):
     lines = cursor.approval_text(tool_call(**fields)).split("\n")
     assert lines[0] == "Cursor 请求批准："
     # Cursor's own one-line title leads when there is one; then everything it sent, unchanged.
+    # Cursor 自己的一行标题，有就排在前面；然后是它发来的所有内容，原样不动。
     if fields.get("title"):
         assert lines[1] == fields["title"]
         assert lines[2] == ""
@@ -465,6 +483,7 @@ async def test_codex_asks_in_plain_words_and_offers_three_answers(tmp_path):
         ("拒绝并停止", "cancel"),
         (None, "cancel"),
         # Only the words that were offered count; anything else stops the attempt.
+        # 只有被提供过的词才算数；别的任何东西，都会停下这次尝试。
         ("accept", "cancel"),
         ("acceptForSession", "cancel"),
         ("", "cancel"),
@@ -522,6 +541,7 @@ def test_the_host_command_takes_the_flags_for_codex_alone(tmp_path):
     assert result.exit_code == 1
     assert "--effort takes a plain name" in result.output
     # Both stopped before touching the connection, so no task could have been claimed.
+    # 两者都在碰连接之前就停了，所以不可能有任务被认领。
     assert not (tmp_path / "home").exists()
 
 
@@ -537,6 +557,7 @@ def test_the_host_says_at_once_when_the_program_cannot_be_found(
     assert f"Cannot find '{program}' on this computer." in result.output
     assert "--executable" in result.output
     # It stopped before touching the connection, so no task could have been claimed.
+    # 它在碰连接之前就停了，所以不可能有任务被认领。
     assert not (tmp_path / "home").exists()
 
 
@@ -740,6 +761,7 @@ def test_only_codex_gets_a_model_and_an_effort_and_only_when_dispatching():
     ours = provider_for("codex")
     assert (ours.model, ours.effort) == (DISPATCH_MODEL, DISPATCH_EFFORT)
     # "default" hands the choice back to Codex; anything else is passed on as written.
+    # “default” 把选择交还给 Codex；别的任何值，都按写的原样传过去。
     own = provider_for("codex", model="Default", effort="default")
     assert (own.model, own.effort) == (None, None)
     other = provider_for("codex", model="gpt-6.2-sol", effort="xhigh")
@@ -758,6 +780,8 @@ def test_only_codex_gets_a_model_and_an_effort_and_only_when_dispatching():
 
 # A stand-in for `codex app-server` whose turn ends as "failed", with whatever `error` it is given:
 # what Codex says about why (a model at capacity, a refused request) is the first thing to look at.
+# 一个 `codex app-server` 的替身，它的一轮以“failed”结束，带着给它的任何 `error`：Codex 说明原因的那
+# 句话（一个满载的模型，一个被拒绝的请求），是第一个该看的东西。
 FAILING_CODEX = """
 import json, sys
 
@@ -821,6 +845,8 @@ async def test_eof_after_native_start_stays_unknown(tmp_path, mode):
 # A stand-in for `agent acp` that answers the way the real one does when nobody is signed in
 # (seen on Cursor CLI 2026.11.19): it starts, then refuses `session/new` with ACP's
 # "authentication required" error.
+# 一个 `agent acp` 的替身，它在没有人登录时，像真的那个一样回答（见于 Cursor CLI 2026.11.19）：它启
+# 动，然后用 ACP 的“authentication required”错误拒绝 `session/new`。
 SIGNED_OUT_CURSOR = """
 import json, sys
 
@@ -862,6 +888,8 @@ async def test_cursor_that_is_not_signed_in_has_not_started_the_task(tmp_path):
     assert questions == []
     # Signing in is the owner's step. The Host never calls `authenticate` (it can open a
     # browser, or replace the saved login), and it never sends the task.
+    # 登录是主人的一步。Host 从不调用 `authenticate`（它可能打开浏览器，或者替换已保存的登录），也从
+    # 不发送任务。
     wire = (tmp_path / "wire.jsonl").read_text().splitlines()
     assert [json.loads(line)["method"] for line in wire] == ["initialize", "session/new"]
 
@@ -872,6 +900,7 @@ async def test_cursor_that_is_not_signed_in_has_not_started_the_task(tmp_path):
         (-32603, "Internal error"),
         (-32602, "Invalid params"),
         # Sharing a code, or a word, with the sign-in refusal is not the sign-in refusal.
+        # 和登录拒绝共用一个代码，或者一个词，并不等于就是登录拒绝。
         (-32000, "No room"),
         (-32603, "Authentication service down"),
     ],
@@ -887,6 +916,7 @@ async def test_any_other_refusal_before_the_task_is_sent_says_what_cursor_said(
     assert message in result.text
     assert result.text.endswith("任务还没开始。")
     # Only the sign-in refusal earns the sign-in advice, not every error that shares its code.
+    # 只有登录拒绝，才得到登录的建议，而不是每一个和它共用代码的错误。
     assert "agent login" not in result.text
 
 
@@ -902,6 +932,7 @@ async def test_cursor_that_exits_at_once_has_not_started_the_task(tmp_path):
 
 # Written out here on purpose: a test that read the list from the code could not notice a
 # phrase going missing from it.
+# 有意在这里写出来：一个从代码里读取清单的测试，注意不到一个短语从里面消失了。
 @pytest.mark.parametrize(
     "phrase",
     [
@@ -931,6 +962,7 @@ def test_a_refusal_that_says_in_its_data_that_sign_in_is_needed_is_taken_at_its_
     "error",
     [
         # Sharing the words, or the code, is not enough.
+        # 共用这些词，或者这个代码，还不够。
         RequestError(-32603, "Login required"),
         RequestError(-32000, "No room"),
         RequestError(
@@ -972,6 +1004,8 @@ async def test_signed_out_cursor_is_reported_as_failed_and_the_host_can_take_the
         assert "agent login" in server["result"]["text"]
         # Nothing ran, so signing in and trying again is safe. An "unknown" outcome would have
         # left this Host refusing the next task as unresolved.
+        # 什么都没有运行，所以登录后再试一次是安全的。一个“unknown”的结果，会让这个 Host 把下一个任
+        # 务，当成未解决的而拒绝。
         assert host.journal["phase"] == "reported"
 
 
@@ -1025,6 +1059,7 @@ async def test_a_host_in_a_plain_directory_takes_task_after_task_and_leaves_the_
             assert server["result"]["status"] == "succeeded"
         assert len(server["claims"]) == 3
         # Not even the folder every task's input files go in is left in the person's directory.
+        # 连每个任务的输入文件所放的那个文件夹，都不会留在这个人的目录里。
         assert list(directory.iterdir()) == []
 
 
@@ -1088,7 +1123,11 @@ def test_macos_identity_branch_uses_creation_and_boot_times(tmp_path, monkeypatc
 
 def macos_getpgid(monkeypatch):
     """macOS answers getpgid() for a process that has exited but is not yet collected with
-    "no such process"; Linux still names its group. Make this machine answer like a Mac."""
+    "no such process"; Linux still names its group. Make this machine answer like a Mac.
+
+    macOS 对一个已经退出、但还没被回收的进程，用“no such process”回答 getpgid()；Linux 依然会说出它
+    的进程组。让这台机器像 Mac 那样回答。
+    """
     real = os.getpgid
 
     def getpgid(pid):
@@ -1122,6 +1161,7 @@ def test_a_process_that_finished_but_was_not_collected_is_still_known_and_has_st
         child.wait()
 
     # A running process whose group cannot be read is a different thing: it gets no identity.
+    # 一个正在运行、但它的进程组读不出来的进程，是另一回事：它得不到身份。
     def vanished(pid):
         raise ProcessLookupError(3, "No such process")
 
@@ -1147,6 +1187,7 @@ async def test_a_descendant_that_finished_but_was_not_collected_does_not_make_th
     )
     child_pid = int(await native.process.stdout.readline())
     # The child is seen while it runs. It then finishes, and its parent never collects it.
+    # 子进程在运行时被看到。然后它结束了，而它的父进程从不回收它。
     await asyncio.to_thread(wait_until_zombie, child_pid)
     assert any(record["pid"] == child_pid for record in native.descendants.values())
     assert await native.close(grace_s=0.5)
@@ -1296,6 +1337,7 @@ async def test_a_git_task_that_changed_nothing_returns_text_and_keeps_its_manife
         assert (await host.run_once())["state"] == "result_reported"
         assert not server["result"].get("artifacts")
         # The record stays on this computer for review even though nothing was sent.
+        # 即使什么都没有发出去，这条记录也留在这台电脑上供审阅。
         assert (host.profile_dir / "results" / "attempt_a" / "changes.json").is_file()
 
 

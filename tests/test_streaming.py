@@ -1,4 +1,7 @@
-"""Real SDK streaming, including interrupted work and an approval resumed after restart."""
+"""Real SDK streaming, including interrupted work and an approval resumed after restart.
+
+真实的 SDK 流式输出，包括被打断的工作，和在重启之后恢复的审批。
+"""
 
 from __future__ import annotations
 
@@ -175,6 +178,7 @@ async def test_phone_reconnect_gets_preview_snapshot_then_one_durable_answer(mak
                 )
                 assert draft_event.id is None
                 assert draft_event.data["drafts"][0]["text"] == "First words"
+            # 断开一部手机，不会取消工作者
             assert not model.closed.is_set()  # disconnecting a phone does not cancel the worker
             async with browser.stream(after=0) as stream:
                 hello = await stream.until("hello")

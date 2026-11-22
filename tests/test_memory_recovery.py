@@ -1,4 +1,7 @@
-"""Failed dream candidates must never become durable memory by escaping final review."""
+"""Failed dream candidates must never become durable memory by escaping final review.
+
+失败的做梦候选，绝不能逃过最终审阅而变成持久的记忆。
+"""
 
 from __future__ import annotations
 
@@ -47,6 +50,7 @@ async def test_provider_failure_after_destructive_edits_rolls_back_before_retry(
     assert {p: app.memory.read_text(p) for p in paths} == before
     assert not pending(app)
     assert Dreamer(app).cursor() == 0
+    # 重试一次尝试，不算又一个失败的夜晚
     assert app.db.kv_get(FAILURES) is None  # retrying an attempt is not another failed night
 
 

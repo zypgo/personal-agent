@@ -8,7 +8,7 @@ from personal_agent.config import Config, TelegramConfig
 
 
 class Passive:
-    """A channel that can send but does not listen."""
+    """A channel that can send but does not listen.  一个能发送但不监听的渠道。"""
 
     def __init__(self, name):
         self.name = name

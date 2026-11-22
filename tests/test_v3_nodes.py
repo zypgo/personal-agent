@@ -309,6 +309,7 @@ async def test_lost_start_reply_can_be_reconciled_but_never_replayed(tmp_path):
         assert backend.starts == 1 and not transport.completed
         assert store.get("attempt_123").state == "uncertain"
         # The delayed original start is discovered; it is not submitted a second time.
+        # 被延迟的最初那次启动被发现了；它不会被第二次提交。
         backend.state = "running"
         await worker.tick()
         assert backend.starts == 1 and store.get("attempt_123").state == "running"
@@ -400,6 +401,7 @@ def test_docker_argv_is_bounded_no_network_and_deadline_survives_runner(tmp_path
         assert args[args.index("--log-driver") + 1] == "local"
         assert "max-size=5m" in args and "max-file=2" in args
         assert any("/usr/bin/timeout" in arg and "--kill-after=5s" in arg for arg in args)
+        # 固定的绝对期限；恢复不会重置它
         assert args[-2] == "1060"  # fixed absolute deadline; recovery does not reset it
         assert any("date +%s" in arg for arg in args)
         assert "--user" in args and args[args.index("--user") + 1] != "0:0"

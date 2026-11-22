@@ -1,4 +1,7 @@
-"""The model may propose remote work, but never gains worker credentials or plan approval."""
+"""The model may propose remote work, but never gains worker credentials or plan approval.
+
+模型可以提议远程工作，但绝不会拿到工作者的凭据或计划的批准权。
+"""
 
 from __future__ import annotations
 
@@ -324,8 +327,10 @@ def test_only_the_live_assistant_can_pass_an_answer_on(make_app):
         assert found is expected
     tool = app.tools.get("answer_agent_question")
     rc = context(app)
+    # 主人自己的话，就在刚才
     assert tool.category_of(rc, {}) is Category.MEMORY  # the owner's own words, just now
     rc.tainted = True
+    # 读了外部文字之后：先问
     assert tool.category_of(rc, {}) is Category.WRITE  # after reading outside text: ask first
     background = RunContext(
         app, rc.run_id, "main", FULL, Origin("cli", interactive=False), principal_id="owner"
@@ -345,6 +350,7 @@ async def test_the_owners_answer_reaches_the_agent_that_asked(make_app):
     [question] = app.orchestration.get_task(task["id"], "owner")["questions"]
     assert question["state"] == "answered" and question["answer"] == "Q2"
     bad = await invoke(answer_agent_question_tool, rc, task_id=task["id"], answer="Q3")
+    # 已经给出的回答，保持原样
     assert isinstance(bad, ToolResult) and bad.error  # an answer already given stays as it was
 
 
@@ -380,6 +386,7 @@ async def test_nobody_else_can_answer_for_the_one_who_asked(make_app):
     )
     attempt = shared.orchestration.claim(agent["agent"]["id"], "turn-1")["attempt"]
     ask(shared, agent, attempt)
+    # 项目所有者，可能看不到一个私有的任务
     outsider = context(shared, "owner")  # the project owner may not see a private task
     denied = await invoke(answer_agent_question_tool, outsider, task_id=task["id"], answer="Q1")
     assert isinstance(denied, ToolResult) and denied.error

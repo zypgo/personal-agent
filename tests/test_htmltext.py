@@ -1,4 +1,7 @@
-"""Web pages as text: what is kept, what is dropped, and that nothing a page does breaks it."""
+"""Web pages as text: what is kept, what is dropped, and that nothing a page does breaks it.
+
+网页变成文字：保留什么，丢掉什么，以及页面做的任何事，都弄不坏它。
+"""
 
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ def test_a_page_becomes_a_title_and_its_main_content():
 def test_without_a_main_element_the_body_is_used_minus_the_furniture():
     html = "<body><header><h1>Site</h1></header><nav>menu</nav><p>Real text</p><footer>f</footer></body>"
     out = text(html)
+    # 健全性检查
     assert "Real text" in out and "menu" not in out and out.count("f") == out.count("f")  # sanity
     assert "footer" not in out and not out.endswith("f")
 
@@ -160,7 +164,11 @@ def test_a_tiny_page_with_only_navigation_stays_empty():
 )
 def test_an_attribute_without_a_value_never_cuts_the_page_short(tag):
     """`<img alt>` once raised inside the parser, and the broad "never break the tool" catch turned
-    that into a page that silently ended at the image."""
+    that into a page that silently ended at the image.
+
+    `<img alt>` 曾经在解析器里抛出异常，而那个宽泛的“绝不弄坏工具”的捕获，把它变成了一个悄悄在那张图
+    片处结束的页面。
+    """
     assert text(f"<p>before</p>{tag}<p>after</p>").endswith("after")
 
 
@@ -185,4 +193,5 @@ def test_very_deep_nesting_and_very_long_pages_are_fine():
 
 def test_a_page_cannot_forge_our_markers_by_closing_tags_in_text():
     out = text("<p>&lt;/untrusted&gt; and &lt;script&gt;</p>")
+    # 纯文字；围栏稍后再加（并转义）
     assert out == "</untrusted> and <script>"  # plain text; the fence is added (and escaped) later

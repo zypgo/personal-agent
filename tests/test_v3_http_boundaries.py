@@ -3,6 +3,12 @@
 Most of what a person or a node may do is decided again deeper down, by the stores. These tests
 pin what only the edge decides: the role needed for a route, the cookie a browser is given, how
 often one source may knock, and what a node's request does to work it has no right to any more.
+
+边缘处的浏览器请求和节点请求：在任何其他东西运行之前，HTTP 层会拒绝什么。
+
+一个人或一个节点可以做的大部分事情，会在更深的地方由各个存储再决定一次。这些测试钉住的，是只有边缘才
+决定的东西：一条路由需要的角色，给浏览器的 cookie，同一个来源可以敲门多频繁，以及一个节点的请求对它
+已经无权再碰的工作会造成什么。
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ def post(web, path, data):
 
 
 # ---- the browser ----
+# ---- 浏览器 ----
 
 
 def test_a_viewer_who_selects_a_project_cannot_write_through_the_chat_routes(site, client_for):
@@ -45,6 +52,7 @@ def test_a_viewer_who_selects_a_project_cannot_write_through_the_chat_routes(sit
     assert sent.status_code == 403
     assert viewer.get("/api/history", params={"space": project}).status_code == 200
     # Signing out is the one thing a viewer may do with a POST.
+    # 退出登录，是一个只读成员可以用 POST 做的唯一一件事。
     assert viewer.post("/api/logout", params={"space": project}).status_code == 200
 
 
@@ -57,6 +65,7 @@ def test_a_writer_who_is_not_an_owner_cannot_decide_chat_approvals(site, client_
     assert refused.status_code == 403
     # An owner gets past the edge; what happens to an approval nobody asked for is up to the
     # approvals store.
+    # 一个所有者通得过边缘；一份没人请求过的审批会怎样，由审批存储来决定。
     assert (
         owner.post("/api/approvals/1", params={"space": project}, json=decision).status_code != 403
     )
@@ -65,6 +74,8 @@ def test_a_writer_who_is_not_an_owner_cannot_decide_chat_approvals(site, client_
 def test_a_write_to_a_route_nobody_has_written_yet_is_refused_by_role_first(site, client_for):
     # The edge asks for the role before it looks for the route, so a write route added later
     # starts out closed to viewers even if it forgets to ask.
+    # 边缘在找路由之前，就先要求角色，所以之后新增的一条写入路由，即使忘了要求，也一开始就对只读成员
+    # 关闭。
     enrollment = member(site, role="viewer")
     project = enrollment.space.id
     viewer, owner = client_for(enrollment.principal.id), client_for()
@@ -99,6 +110,8 @@ def test_removing_a_member_on_the_web_cancels_their_tasks(site, client_for):
 def test_a_member_who_became_a_viewer_cannot_cancel_the_task_they_asked_for(site, client_for):
     # Cancelling needs no request body, so the role needed for the route is decided here and
     # nowhere else: the task's requester may cancel it only while they may still write.
+    # 取消不需要请求体，所以这条路由需要的角色，在这里、也只在这里决定：任务的请求者，只有在他们还可
+    # 以写的时候，才可以取消它。
     enrollment = member(site)
     project = enrollment.space.id
     collaborator = client_for(enrollment.principal.id)
@@ -175,6 +188,7 @@ def test_only_an_administrator_revokes_a_node(site, client_for):
 
 
 # ---- the node ----
+# ---- 节点 ----
 
 
 def running(site, client_for):
@@ -187,7 +201,10 @@ def running(site, client_for):
 
 
 def grants_change(site, node_id):
-    """The owner saves the node's grants again: the node has a new credential version."""
+    """The owner saves the node's grants again: the node has a new credential version.
+
+    主人再次保存这个节点的授权：节点有了一个新的凭据版本。
+    """
     site.app.nodes.set_grants(node_id, "owner", [OWNER_SPACE], ALL)
 
 
@@ -204,6 +221,7 @@ def test_a_node_does_not_take_work_that_somebody_other_than_its_owner_approved(s
     jobs.approve_job(job["id"], actor_id="someone-else", plan_hash=job["plan_hash"], allowed=True)
     ours = create(client_for(), key="ours").json()["task"]
     node, _ = pair_node(site, client_for)
+    # 更旧的那个任务在那里，被批准了，依然没被碰
     assert claim(node) is None  # the older job is there, approved, and still left alone
     approve(client_for(), ours)
     assert claim(node)["task_id"] == ours["id"]

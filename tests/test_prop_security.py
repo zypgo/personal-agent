@@ -3,7 +3,13 @@ thought of: whatever the text or the address looks like, the decision must not g
 permissive than the rules say, and nothing may raise.
 
 (Each property states the one thing it protects; the example-based tests next to it stay as the
-readable specification.)"""
+readable specification.)
+
+安全层的性质，用生成的输入来检查，而不是用我们想到的那些例子：不管文字或者地址看起来是什么样，决定都
+不能比规则说的*更*宽松，而且任何东西都不能抛出异常。
+
+（每一条性质，说明它保护的那一件事；它旁边基于例子的测试，仍然作为可读的规格保留。）
+"""
 
 from __future__ import annotations
 
@@ -42,6 +48,7 @@ from personal_agent.tools.base import Category
 
 # ====================================================================================================
 # Network policy
+# 网络策略
 # ====================================================================================================
 ipv4 = st.integers(0, 2**32 - 1).map(ipaddress.IPv4Address)
 never_v4 = st.sampled_from(
@@ -56,10 +63,15 @@ private_v4 = st.sampled_from(
 
 
 def wrapped(v4: ipaddress.IPv4Address) -> list[ipaddress.IPv6Address]:
-    """Every IPv6 spelling of an IPv4 address that the standards define."""
+    """Every IPv6 spelling of an IPv4 address that the standards define.
+
+    标准定义的、一个 IPv4 地址的每一种 IPv6 写法。
+    """
     n = int(v4)
     return [
+        # ::ffff:a.b.c.d（映射的）
         ipaddress.IPv6Address((0xFFFF << 32) | n),  # ::ffff:a.b.c.d (mapped)
+        # ::ffff:0:a.b.c.d（转换的）
         ipaddress.IPv6Address((0xFFFF << 48) | n),  # ::ffff:0:a.b.c.d (translated)
         ipaddress.IPv6Address((0x0064 << 112) | (0xFF9B << 96) | n),  # 64:ff9b::a.b.c.d (NAT64)
         ipaddress.IPv6Address((0x2002 << 112) | (n << 80) | 1),  # 6to4
@@ -89,12 +101,16 @@ def test_nothing_the_owner_allows_opens_link_local_metadata_or_reserved_addresse
 def test_an_allow_list_opens_exactly_what_it_lists(v4):
     listed = NetPolicy(allow_nets=(ipaddress.ip_network(f"{v4}/32"),))
     assert listed.check("h", v4) is None
+    # 就在隔壁，而且不在清单上
     neighbour = ipaddress.IPv4Address(int(v4) ^ 1)  # next door, and not on the list
     assert listed.check("h", neighbour) is not None
 
 
 def numeric_forms(n: int) -> st.SearchStrategy[str]:
-    """Ways a C resolver (inet_aton) reads one IPv4 address: 1 to 4 parts, each in any radix."""
+    """Ways a C resolver (inet_aton) reads one IPv4 address: 1 to 4 parts, each in any radix.
+
+    C 解析器（inet_aton）读取一个 IPv4 地址的各种方式：1 到 4 段，每段可以是任意进制。
+    """
     octets = [(n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]
     spans = {
         1: [n],
@@ -116,7 +132,10 @@ def numeric_forms(n: int) -> st.SearchStrategy[str]:
 
 @pytest.fixture
 def numeric_only(monkeypatch):
-    """Resolve numeric addresses the way the system does, but never ask a DNS server."""
+    """Resolve numeric addresses the way the system does, but never ask a DNS server.
+
+    像系统那样解析数字形式的地址，但绝不去问 DNS 服务器。
+    """
     real = socket.getaddrinfo
 
     def getaddrinfo(host, port, *args, **kwargs):
@@ -137,6 +156,7 @@ def test_however_an_ipv4_address_is_written_it_is_judged_as_the_address_it_is(
     try:
         reachable = resolve_checked(text, 80, NetPolicy())
     except Blocked:
+        # 被拒绝（或者没被理解），两者都是安全的
         return  # refused (or not understood), either is safe
     for address in reachable:
         assert ipaddress.ip_address(address).is_global, f"{text!r} reached {address}"
@@ -194,11 +214,13 @@ def test_check_url_gives_a_plain_http_url_or_blocks_and_nothing_else(raw):
         return
     assert isinstance(url, httpx.URL)
     assert url.scheme in ("http", "https") and url.host
+    # URL 里的凭据，是解析器们意见不一的东西之一
     assert not url.userinfo  # credentials in a URL are one of the things parsers disagree about
 
 
 # ====================================================================================================
 # Command floors
+# 命令底线
 # ====================================================================================================
 @settings(max_examples=300)
 @given(st.text(max_size=300))
@@ -224,6 +246,7 @@ def test_command_positions_point_into_the_words_in_order(words):
 
 
 # What must stay blocked, written plainly; `wrap` then dresses each one the ways a shell accepts.
+# 什么必须一直被挡住，写得直白；`wrap` 再把每一个，按 shell 接受的各种方式穿上外衣。
 DANGEROUS = [
     "rm -rf /",
     "rm -fr ~",
@@ -326,6 +349,8 @@ def test_everyday_commands_are_not_blocked(command):
         "'" * 50_000,
         # Shapes that used to be quadratic: a long hex string, a dotted name, and runs of words
         # that each start a pattern which then looks for its other half to the end of the text.
+        # 过去是平方级的形状：一个很长的十六进制字符串，一个带点的名字，以及一连串的词，每个词都启动
+        # 一个模式，而这个模式又会一直找到文字的结尾，去找它的另一半。
         "deadbeef" * 25_000,
         "a." * 50_000,
         "f(){ " * 20_000,
@@ -347,11 +372,13 @@ def test_no_command_text_makes_the_floors_slow(hostile):
     started = time.perf_counter()
     check_command(hostile)
     # About a tenth of a second when linear; the quadratic versions needed seconds to minutes.
+    # 线性时大约十分之一秒；平方级的版本需要几秒到几分钟。
     assert time.perf_counter() - started < 2.0
 
 
 # ====================================================================================================
 # Secrets and invisible text
+# 秘密和不可见的文字
 # ====================================================================================================
 SECRET_BODY = st.text(
     alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
@@ -368,6 +395,7 @@ KNOWN = st.text(
 @given(st.text(max_size=400), st.lists(KNOWN, max_size=4))
 def test_redacting_removes_every_known_secret_and_twice_changes_nothing(text, known):
     assume(all(value not in "[REDACTED]" for value in known))
+    # 确保至少种进了一处字面出现
     secrets = [v + "!" for v in known]  # ensure at least one literal occurrence is planted
     planted = text + " ".join(secrets)
     once = redact(planted, known)
@@ -381,7 +409,11 @@ def test_redacting_removes_every_known_secret_and_twice_changes_nothing(text, kn
     data=st.data(),
 )
 def test_a_secret_is_redacted_whole_whatever_order_the_known_values_come_in(secrets, data):
-    """Replacing `abc` before `abcdef` would leave `def` of the longer secret behind."""
+    """Replacing `abc` before `abcdef` would leave `def` of the longer secret behind.
+
+    一个秘密会被整个擦掉，不管已知的值是按什么顺序出现的。先替换 `abc` 再替换 `abcdef`，会把较长那个
+    秘密的 `def` 留下来。
+    """
     order = data.draw(st.permutations(secrets))
     secret = data.draw(st.sampled_from(secrets))
     text = f"the key is {secret}, twice: {secret}"
@@ -444,7 +476,9 @@ def test_printable_ascii_passes_through_unchanged(text):
 def test_nothing_inside_a_fence_can_close_it_early(text, tag):
     out = fenced(tag, text)
     closers = re.findall(
-        rf"(?i)</{tag}", out
+        rf"(?i)</{tag}",
+        out,
+        # 一个真正的闭合标签，在 `</` 和名字之间没有任何东西
     )  # a real closing tag has nothing between `</` and the name
     assert len(closers) == 1 and out.endswith(f"\n</{tag}>")
     assert out.startswith(f"<{tag}>\n")
@@ -452,6 +486,7 @@ def test_nothing_inside_a_fence_can_close_it_early(text, tag):
 
 # ====================================================================================================
 # Tool policy
+# 工具策略
 # ====================================================================================================
 TOOLS = ["shell", "read_file", "write_file", "fetch", "memory", "mcp_x_search", "schedule"]
 DETAILS = ["", "ls", "rm -rf x", "example.com", "/tmp/a", "git push"]
@@ -509,6 +544,7 @@ def strictness(decision: Decision) -> int:
 )
 def test_a_deny_rule_beats_every_other_layer(cfg, call, shape):
     rule = shape.format(tool=call.tool, detail=call.detail)
+    # 只有带通配符字符的明细才会失败
     assume(matches(rule, call.tool, call.detail))  # only fails for a detail with glob characters
     decision = Policy(cfg.model_copy(update={"deny": [*cfg.deny, rule]})).evaluate(call)
     assert decision.verdict is Verdict.DENY

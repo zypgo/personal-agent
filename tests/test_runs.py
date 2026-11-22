@@ -1,4 +1,7 @@
-"""The run records: which events a run has already dealt with."""
+"""The run records: which events a run has already dealt with.
+
+运行记录：一次运行已经处理过哪些事件。
+"""
 
 from __future__ import annotations
 
@@ -15,7 +18,11 @@ def start(app, *, events: list[int], session: str = "main") -> str:
 
 @pytest.mark.parametrize("status", STATUSES)
 def test_only_a_run_that_is_done_or_waiting_for_the_owner_has_handled_its_events(make_app, status):
-    """A failed, cancelled or budget-paused run is retried on purpose; a running one is not done."""
+    """A failed, cancelled or budget-paused run is retried on purpose; a running one is not done.
+
+    只有一次已经完成、或者正在等主人的运行，才算处理过它的事件。一次失败的、被取消的或者预算暂停的运
+    行，是有意被重试的；一次正在运行的，还没完成。
+    """
     app = make_app()
     run = start(app, events=[1, 2])
     if status != "running":

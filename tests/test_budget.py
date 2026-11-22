@@ -12,6 +12,8 @@ from personal_agent.core.runs import RunStore
 from tooling import drain
 
 # gpt-6.1-sol: $2 / 1M input, $10 / 1M output -> 1000 in + 100 out = $0.003 per model call
+# gpt-6.1-sol：输入每百万 2 美元，输出每百万 10 美元 -> 1000 输入 + 100 输出 = 每次模型调用 0.003 美
+# 元
 CALL_COST = 0.003
 
 
@@ -36,17 +38,20 @@ def call(i: int):
 
 
 def costly(*output) -> ModelStep:
-    """A model step that costs $0.003."""
+    """A model step that costs $0.003.  一个花 0.003 美元的模型步骤。"""
     return ModelStep(output=list(output), usage=usage(1000, 100))
 
 
 def big(*output) -> ModelStep:
-    """$0.005: over a $0.004 daily cap by itself."""
+    """$0.005: over a $0.004 daily cap by itself.
+
+    0.005 美元：它自己就超过了每天 0.004 美元的上限。
+    """
     return ModelStep(output=list(output), usage=usage(2000, 100))
 
 
 def tiny(text: str) -> ModelStep:
-    """$0.0003."""
+    """$0.0003.  0.0003 美元。"""
     return ModelStep(output=[assistant_message(text)], usage=usage(100, 10))
 
 
@@ -69,6 +74,7 @@ def test_finite_budget_limits_keep_their_configured_amount(value):
 
 
 # ---- the guard on its own -----------------------------------------------------------------
+# ---- 守卫本身 ----
 def test_spending_below_both_limits_is_fine(guard):
     runs, budget = guard
     run_id = spend(runs, "main", 0.5)
@@ -89,7 +95,7 @@ def test_a_run_over_its_cap_raises_with_the_run_scope(guard):
 def test_a_tighter_cap_for_one_run_applies_before_the_general_one(guard):
     runs, budget = guard
     run_id = spend(runs, "main", 0.4)
-    budget.check_run(run_id)  # under the general $1.00
+    budget.check_run(run_id)  # under the general $1.00 / 低于一般的 1.00 美元
     budget.check_run(run_id, 0.5)
     with pytest.raises(BudgetExceeded) as caught:
         budget.check_run(run_id, 0.3)
@@ -111,6 +117,7 @@ def test_the_day_cap_counts_every_session_and_says_when_it_resets(guard):
     with pytest.raises(BudgetExceeded) as caught:
         budget.check_day()
     assert caught.value.scope == "daily"
+    # 直到下一个本地午夜
     assert 0 < caught.value.resets_in_s <= 86400  # until the next local midnight
 
 
@@ -130,6 +137,7 @@ def test_extending_today_raises_only_todays_limit(guard, clock):
     assert budget.extend_today(2.0) == 7.0
     budget.check_day()
     clock.advance(86400)
+    # 明天就回到配置的上限
     assert budget.daily_limit() == 5.0  # tomorrow is back to the configured cap
     with pytest.raises(ValueError):
         budget.extend_today(0)
@@ -165,6 +173,7 @@ def test_an_invalid_saved_extension_does_not_disable_the_daily_cap(guard, saved)
 
 
 # ---- inside runs ------------------------------------------------------------------------------
+# ---- 在运行里面 ----
 async def test_the_per_run_cap_stops_a_runaway_run_and_tells_the_owner(make_app):
     model = ScriptedModel([costly(call(i)) for i in range(10)])
     app = make_app(model, config=Config(budget=BudgetConfig(per_run_usd=0.005, daily_usd=5.0)))
@@ -173,11 +182,13 @@ async def test_the_per_run_cap_stops_a_runaway_run_and_tells_the_owner(make_app)
 
     assert result.outcome.status == "failed"
     # Checked before every call: the third call is refused once two calls cost $0.006.
+    # 每次调用之前都会检查：在两次调用花了 0.006 美元之后，第三次调用被拒绝。
     assert len(model.calls) == 2
     run = app.runs.get(result.outcome.run_id)
     assert run.status == "failed" and "run budget reached" in run.error
     [notice] = app.outbox.recent()
     assert "费用上限" in notice.text and "$0.01" in notice.text
+    # 不会重试：重试会再花同样多的钱
     assert app.inbox.counts()["done"] == 1  # not retried: a retry would spend the same again
 
 
@@ -201,15 +212,18 @@ async def test_the_daily_cap_pauses_work_until_midnight_and_nothing_is_lost(make
     [notice] = app.outbox.recent()
     assert "今天的预算" in notice.text and "pa budget extend" in notice.text
     event = app.inbox.get(1)
+    # 在等待，而不是失败
     assert event["status"] == "pending" and event["attempts"] == 0  # waiting, not failing
 
     # More work arrives while paused: no model call, no new run record, no second notice.
+    # 暂停期间又来了更多工作：没有模型调用，没有新的运行记录，没有第二次通知。
     app.inbox.add(owner_message("two", session="b"))
     await drain(app)
     assert len(model.calls) == 1 and len(app.runs.recent()) == 1
     assert len(app.outbox.recent()) == 1
 
     # After local midnight everything proceeds.
+    # 本地午夜之后，一切照常进行。
     clock.advance(86_400)
     results = await drain(app)
     assert {r.outcome.status for r in results} == {"completed"}
@@ -222,7 +236,7 @@ async def test_raising_todays_cap_releases_the_waiting_events_immediately(make_a
     app = make_app(model, config=Config(budget=DAILY))
     app.inbox.add(owner_message("one"))
     await drain(app)
-    assert await drain(app) == []  # still paused
+    assert await drain(app) == []  # still paused / 仍然暂停着
 
     limit, released = app.extend_budget(1.0)
     assert (limit, released) == (1.004, 1)
@@ -241,6 +255,7 @@ async def test_a_paused_run_keeps_its_cost_on_the_record(make_app):
 
 
 # ---- money that is not a model run (speech-to-text) ---------------------------------------------
+# ---- 不是模型运行的钱（语音转文字） ----
 def test_spend_outside_runs_counts_toward_today(guard, clock):
     runs, budget = guard
     spend(runs, "main", 1.0)
@@ -255,7 +270,7 @@ def test_spend_from_yesterday_is_not_counted_today(guard, clock):
     budget.record_spend("transcription", 2.0)
     clock.advance(86_400 * 2)
     assert budget.spent_today() == 0.0
-    assert budget.spend_since(0) == pytest.approx(2.0)  # still on the record
+    assert budget.spend_since(0) == pytest.approx(2.0)  # still on the record / 仍然在记录里
 
 
 def test_enough_spend_outside_runs_pauses_the_agent_like_any_other(guard):

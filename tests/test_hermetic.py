@@ -1,4 +1,7 @@
-"""The offline tests stay on this machine, and away from an agent that is running on it."""
+"""The offline tests stay on this machine, and away from an agent that is running on it.
+
+离线测试留在这台机器上，并且远离正在这台机器上运行的 agent。
+"""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ RUNNING_AGENT = "that port is where a running agent listens"
 
 
 def test_the_ports_an_agent_listens_on_by_default_are_the_ones_kept_away_from():
+    # 聊天页面和 webhook 监听器
     assert {8765, 8766} == AGENT_PORTS  # the chat page and the webhook listener
 
 

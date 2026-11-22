@@ -49,6 +49,7 @@ async def running(app, channels=None, **kw):
 
 
 # ---- the engine lock ----------------------------------------------------------------------
+# ---- 引擎锁 ----
 def test_the_lock_is_exclusive_and_released_explicitly(tmp_path):
     path = tmp_path / LOCK_NAME
     first, second = EngineLock(path), EngineLock(path)
@@ -63,6 +64,7 @@ def test_the_lock_is_exclusive_and_released_explicitly(tmp_path):
 
 
 # ---- the loops ----------------------------------------------------------------------------
+# ---- 各个循环 ----
 async def test_the_daemon_answers_owner_messages_and_delivers_the_reply(make_app):
     model = ScriptedModel([[assistant_message("Hello from the daemon.")]])
     app = make_app(model, config=cfg())
@@ -87,7 +89,7 @@ async def test_timers_fire_inside_the_daemon(make_app, clock):
     async with running(app, {"cli": channel}) as daemon:
         app.timers.add_followup(name="stretch", prompt="Remind the owner.", due_at=clock.now() + 60)
         await asyncio.sleep(0.15)
-        assert channel.sent == []  # not due yet
+        assert channel.sent == []  # not due yet / 还没到期
 
         clock.advance(61)
         daemon.wake()
@@ -140,6 +142,7 @@ async def test_a_graceful_stop_lets_the_running_run_finish(make_app):
     async with running(app, {"cli": channel}, grace_s=5) as daemon:
         daemon.submit(owner_message("run the slow job"))
         await eventually(lambda: spy.calls, what="the tool to start")
+    # 在守护进程退出之前完成
     assert app.inbox.counts()["done"] == 1  # finished before the daemon exited
     assert app.runs.recent()[0].status == "completed"
 
@@ -158,6 +161,7 @@ async def test_a_run_that_outlasts_the_grace_period_is_released_for_the_next_pro
         daemon.submit(owner_message("start something long"))
         await eventually(lambda: spy.calls, what="the tool to start")
     event = app.inbox.get(1)
+    # 什么都没有被用掉
     assert event["status"] == "pending" and event["attempts"] == 0  # nothing was used up
     assert app.runs.recent()[0].status == "cancelled"
 
@@ -226,6 +230,7 @@ async def test_the_heartbeat_tells_other_processes_the_daemon_is_alive(make_app)
 
 
 # ---- the daily upkeep -----------------------------------------------------------------------------
+# ---- 每天的维护 ----
 async def test_the_daemon_removes_old_records_once_a_day(make_app, clock, monkeypatch):
     monkeypatch.setattr(daemon_module, "UPKEEP_CHECK_S", 0.05)
     monkeypatch.setattr(maintenance, "PAUSE_S", 0.0)
@@ -234,11 +239,13 @@ async def test_the_daemon_removes_old_records_once_a_day(make_app, clock, monkey
     async with running(app) as daemon:
         # The background thread commits before the daemon receives its report and updates
         # the counters. Wait for that completion, not an intermediate database observation.
+        # 后台线程在守护进程收到它的报告并更新计数之前就提交了。要等那次完成，而不是等数据库的某个中
+        # 间观察。
         await eventually(lambda: daemon.stats.rows_pruned == 1, what="the first upkeep")
         assert rowids(app.db, "events") == set() and daemon.stats.rows_pruned == 1
         first = app.janitor.last()
         insert(app.db, "events", "done", clock.now() - 400 * DAY, 2)
-        await asyncio.sleep(0.3)  # the same day: left for tomorrow
+        await asyncio.sleep(0.3)  # the same day: left for tomorrow / 同一天：留到明天
         assert len(rowids(app.db, "events")) == 1 and app.janitor.last() == first
         clock.advance(EVERY_S + 1)
         await eventually(lambda: daemon.stats.rows_pruned == 2, what="the next day's upkeep")
@@ -255,7 +262,7 @@ async def test_the_daemon_cuts_back_the_logs_nothing_else_rotates(make_app, cloc
     app = make_app(ScriptedModel([]), config=cfg())
     async with running(app):
         await eventually(lambda: len(calls) == 1, what="the first look at the logs")
-        await asyncio.sleep(0.3)  # the same hour: not again
+        await asyncio.sleep(0.3)  # the same hour: not again / 同一个小时：不再来一次
         assert len(calls) == 1
         clock.advance(3601)
         await eventually(lambda: len(calls) == 2, what="the next hour's look")
@@ -329,6 +336,8 @@ async def test_stopping_the_daemon_stops_the_upkeep_between_batches_and_waits_fo
     monkeypatch.setattr(maintenance, "BATCH", 2)
     # A hundred batches, half a second apart, would take most of a minute if left alone; and a
     # daemon that did not wait for the thread would be gone while it still slept between batches.
+    # 一百批，每批隔半秒，放着不管，会花上差不多一分钟；而一个不等线程的守护进程，会在线程还在批次之
+    # 间睡觉时就消失了。
     monkeypatch.setattr(maintenance, "PAUSE_S", 0.5)
     finished = threading.Event()
     real = Janitor.maintain
@@ -348,17 +357,20 @@ async def test_stopping_the_daemon_stops_the_upkeep_between_batches_and_waits_fo
         await eventually(lambda: len(rowids(app.db, "events")) < 200, what="the upkeep to begin")
         began = time.monotonic()
         daemon.stop()
+    # 它没有先把另外一百批做完
     assert time.monotonic() - began < 2.0  # it did not finish the other hundred batches first
     assert (
         finished.is_set()
+        # 而且守护进程，没有在线程还在用数据库的时候离开
     )  # and the daemon did not leave while the thread still used the database
     assert 0 < len(rowids(app.db, "events")) < 200
     assert (
         app.janitor.last() is None and app.janitor.due()
-    )  # not written down as done: next start finishes
+    )  # not written down as done: next start finishes / 没有被记为完成：下次启动会把它做完
 
 
 # ---- the CLI engine -----------------------------------------------------------------------------
+# ---- 命令行的引擎 ----
 async def test_a_lone_cli_runs_the_agent_inline(make_app):
     app = make_app(ScriptedModel([[assistant_message("inline answer")]]), config=cfg())
     engine = Engine.acquire(app)
@@ -376,6 +388,7 @@ async def test_with_a_daemon_running_the_cli_only_submits_and_waits(make_app):
     model = ScriptedModel([[assistant_message("daemon answer")]])
     app = make_app(model, config=cfg())
     channel = FakeChannel()
+    # 没有命令行渠道：回复等着终端
     async with running(app, {}) as daemon:  # no cli channel: replies wait for the terminal
         client = Engine.acquire(app)
         assert not client.inline and client.holder_pid is not None
@@ -393,18 +406,19 @@ async def test_with_a_daemon_running_the_cli_only_submits_and_waits(make_app):
         [reply] = app.outbox.recent()
         assert (
             reply.text == "daemon answer" and reply.status == "pending"
-        )  # for the terminal to show
+        )  # for the terminal to show / 留给终端去显示
     assert channel.sent == []
 
 
 async def test_the_cli_does_not_wait_for_events_that_are_only_waiting_to_retry(make_app, clock):
     app = make_app(ScriptedModel([]), config=cfg())
     lock = EngineLock(app.paths.run_dir / LOCK_NAME)
-    assert lock.acquire()  # pretend a daemon is running
+    assert lock.acquire()  # pretend a daemon is running / 假装有一个守护进程在运行
     try:
         client = Engine.acquire(app)
         assert not client.inline
         app.inbox.add(owner_message("hi"))
+        # 守护进程接了它，它失败了，10 分钟后重试
         batch = app.inbox.claim("daemon")  # the daemon picked it up, it failed, retry in 10 minutes
         app.inbox.fail(batch, "no network", environmental=True, retry_in=600)
         assert app.inbox.active_for("main") == 0

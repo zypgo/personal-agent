@@ -1,4 +1,7 @@
-"""Channels that plugins provide: what the plugin API accepts, and that a faulty one costs only itself."""
+"""Channels that plugins provide: what the plugin API accepts, and that a faulty one costs only itself.
+
+插件提供的渠道：插件 API 接受什么，以及一个有问题的插件，只让它自己付出代价。
+"""
 
 from __future__ import annotations
 
@@ -22,7 +25,10 @@ from tooling import drain
 
 
 class Sink:
-    """What a plugin's channel object looks like: a name and `send`."""
+    """What a plugin's channel object looks like: a name and `send`.
+
+    一个插件的渠道对象长什么样：一个名字，和 `send`。
+    """
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -51,6 +57,7 @@ def api(paths, channels: dict | None = None, name: str = "demo") -> PluginApi:
 
 
 # ---- what the plugin API accepts --------------------------------------------------------------
+# ---- 插件 API 接受什么 ----
 def test_a_channel_is_recorded_with_its_factory_its_push_flag_and_its_plugin(paths):
     channels: dict[str, ChannelSpec] = {}
     plugin = api(paths, channels, "signal-bridge")
@@ -104,7 +111,7 @@ def test_two_plugins_cannot_provide_the_same_channel(paths):
     second = api(paths, channels, "second")
     with pytest.raises(PluginError, match="another plugin already provides"):
         second.add_channel("signal", lambda app: Sink("signal"))
-    assert channels["signal"].plugin == "first"  # the first one keeps it
+    assert channels["signal"].plugin == "first"  # the first one keeps it / 第一个保留它
     assert second.added_channels == []
 
 
@@ -131,6 +138,7 @@ def test_the_factory_is_not_called_when_the_channel_is_registered(paths):
         return Sink("signal")
 
     api(paths).add_channel("signal", factory)
+    # 它在守护进程启动时，随 app 一起建立
     assert calls == []  # it is built when the daemon starts, with the app
 
 
@@ -141,6 +149,7 @@ def test_the_push_flag_is_taken_as_a_plain_yes_or_no(paths):
 
 
 # ---- loading plugins that offer channels -------------------------------------------------------
+# ---- 加载提供渠道的插件 ----
 def test_a_loaded_plugin_reports_the_channels_it_added(paths):
     channels: dict[str, ChannelSpec] = {}
 
@@ -181,7 +190,7 @@ def test_a_plugin_that_fails_after_adding_a_channel_leaves_none_behind(paths):
     assert by_name["bad"].status == "failed" and "could not finish" in by_name["bad"].detail
     assert by_name["bad"].channels == ()
     assert by_name["good"].status == "loaded"
-    assert set(channels) == {"good-one"}  # only the plugin that worked
+    assert set(channels) == {"good-one"}  # only the plugin that worked / 只有成功了的那个插件
 
 
 def test_a_plugin_that_is_not_switched_on_offers_no_channel(paths):
@@ -232,6 +241,7 @@ def test_loading_through_the_app_fills_app_plugin_channels(make_app):
 
 
 # ---- building the channels the daemon runs -----------------------------------------------------
+# ---- 建立守护进程要运行的那些渠道 ----
 def with_channels(make_app, **specs: tuple) -> tuple:
     app = make_app()
     for name, (factory, push) in specs.items():
@@ -249,6 +259,7 @@ def test_a_plugin_channel_is_built_with_the_app_and_joins_the_others(make_app):
     app, chosen = with_channels(make_app, signal=(factory, True))
     assert seen == [app]
     assert set(chosen.channels) == {"signal"} and chosen.problems == []
+    # 它只发送：没有什么需要监督的
     assert chosen.services == []  # it only sends: nothing to supervise
 
 
@@ -265,6 +276,7 @@ def test_a_factory_that_raises_costs_only_its_own_channel(make_app):
     app.plugin_channels["signal"] = ChannelSpec("signal", broken, True, "demo")
     app.plugin_channels["board"] = ChannelSpec("board", lambda a: Sink("board"), False, "demo")
     chosen = build_channels(app)
+    # 页面和另一个插件继续
     assert set(chosen.channels) == {"web", "board"}  # the page and the other plugin carry on
     [problem] = chosen.problems
     assert problem.startswith("signal: RuntimeError: no network driver")
@@ -285,6 +297,7 @@ def test_an_object_without_a_name_is_refused(make_app):
 
 def test_a_plugin_channel_cannot_replace_a_built_in_one_that_is_running(make_app):
     # The API refuses reserved names, but the registry must hold even if one got through.
+    # API 会拒绝保留的名字，但即使有一个漏了过去，注册表也必须守住。
     app = make_app(config=Config(web=WebConfig(enabled=True)))
     impostor = Sink("web")
     app.plugin_channels["web"] = ChannelSpec("web", lambda a: impostor, True, "demo")
@@ -302,6 +315,7 @@ def test_a_long_error_is_cut_short_in_the_report(make_app):
 
 
 # ---- a plugin channel in use -------------------------------------------------------------------
+# ---- 使用中的一个插件渠道 ----
 async def test_the_owner_writes_through_a_plugin_channel_and_the_answer_comes_back_there(make_app):
     app = make_app(ScriptedModel([[assistant_message("hello from the agent")]]))
     sink = Sink("signal")
@@ -322,6 +336,6 @@ async def test_unprompted_news_goes_to_a_plugin_channel_that_can_ping_after_the_
 ):
     app = make_app()
     app.plugin_channels["signal"] = ChannelSpec("signal", lambda a: Sink("signal"), True, "demo")
-    assert app.notify_channel() == "cli"  # they never wrote from it
+    assert app.notify_channel() == "cli"  # they never wrote from it / 他们从来没有从那里写过
     app.transcript.add_in("signal", "hello")
     assert app.notify_channel() == "signal"

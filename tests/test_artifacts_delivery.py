@@ -1,4 +1,7 @@
-"""The same published bytes reach authenticated Web downloads and Telegram documents."""
+"""The same published bytes reach authenticated Web downloads and Telegram documents.
+
+同样已发布的字节，既送到经过认证的 Web 下载，也送到 Telegram 文档。
+"""
 
 from __future__ import annotations
 
@@ -83,7 +86,10 @@ async def test_web_delivery_enters_history_with_stable_metadata(make_app):
 
 
 class DocumentApi:
-    """An actual TelegramApi over a mock HTTP transport, including multipart encoding."""
+    """An actual TelegramApi over a mock HTTP transport, including multipart encoding.
+
+    一个真实的 TelegramApi，架在一个模拟的 HTTP 传输上，包括 multipart 编码。
+    """
 
     def __init__(self, response=200):
         self.response = response
@@ -164,6 +170,7 @@ async def test_only_known_not_sent_failures_are_retried(make_app, response):
     report, calls = await deliver(app, response)
     assert report.retrying == [artifact.outbox_id]
     assert app.outbox.get(artifact.outbox_id).status == "pending"
+    # 调度器负责安排，上传器不会在循环里重试
     assert len(calls) == 1  # the dispatcher schedules, the uploader does not retry in a loop
     if response == 429:
         assert app.outbox.get(artifact.outbox_id).not_before == app.clock.now() + 17

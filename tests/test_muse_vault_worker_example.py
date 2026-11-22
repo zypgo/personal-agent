@@ -1,4 +1,7 @@
-"""Muse's adapter reuses the real bridge with offline Vault/worker boundaries."""
+"""Muse's adapter reuses the real bridge with offline Vault/worker boundaries.
+
+Muse 的适配器复用真实的 bridge，边界是离线的 Vault 和工作者。
+"""
 
 from __future__ import annotations
 
@@ -169,7 +172,10 @@ def test_pending_after_rotation_requires_explicit_owner_stop_and_preserves_outbo
 
 
 class StoreClient:
-    """Real controller transitions with only the HTTP connection replaced."""
+    """Real controller transitions with only the HTTP connection replaced.
+
+    真实的控制器转换，只有 HTTP 连接被替换。
+    """
 
     origin = "https://control.example.test"
     space_id = "space_fixture"
@@ -191,6 +197,7 @@ class StoreClient:
                 elif operation == "stop-receipt":
                     result = self.store.stop_receipt(attempt_id, self.agent_id)
                 elif operation == "result":
+                    # 这个恢复测试用的是纯文字的结果。
                     assert not payload["artifacts"]  # This recovery test uses a text-only result.
                     result = self.store.report_result(
                         attempt_id,
@@ -278,7 +285,7 @@ def test_accepted_lost_receipt_after_agent_update_needs_owner_stop_proof(db, clo
     }
     assert (
         dispatcher.claim()["next"] == "status_then_retry"
-    )  # Attestation alone does not erase pending.
+    )  # Attestation alone does not erase pending. / 单靠证明，抹不掉待处理状态。
     restored = muse.Dispatcher(bridge.WorkerBridge(worker.home, client=client))
     assert restored.reconcile() == {
         "released": True,
