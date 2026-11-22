@@ -1,9 +1,12 @@
 // The knowledge base page: the notes you and every agent keep in one folder (an Obsidian vault).
 // Look through them, read one, write one, and see what changed. The folder is the truth: this
 // page only reads it and writes to it through the server, the same way Obsidian does on disk.
+// 知识库页面：你和每个智能体放在同一个文件夹里的笔记（一个 Obsidian 知识库）。浏览它们、读一条、写
+// 一条，并看看有什么变了。文件夹才是真相：这个页面只通过服务器读它、写它，就像 Obsidian 在磁盘上做
+// 的那样。
 import { renderMarkdown } from "./md.js";
 
-/** The four places notes live, and what each is for. */
+/** The four places notes live, and what each is for.  笔记所在的四个地方，以及各自的用途。 */
 export const AREAS = Object.freeze({ wiki: "笔记", raw: "外部资料", threads: "任务线索", daily: "日记" });
 const PINNED = Object.freeze([["wiki/index.md", "目录"], ["wiki/log.md", "记录"]]);
 const TYPES = Object.freeze({ thread: "任务线索", daily: "日记", index: "目录", log: "记录", result: "成果" });
@@ -20,7 +23,7 @@ const CARE = Object.freeze({
 });
 const MAX_TEXT = 400000;
 
-/** A note's text without the properties block at the top. */
+/** A note's text without the properties block at the top.  一条笔记的文本，去掉了顶部的属性块。 */
 export function bodyOf(text) {
   const value = String(text || "");
   const match = /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(value);
@@ -30,10 +33,16 @@ export function bodyOf(text) {
 /** `[[张三|老张]]` reads as 「老张」: a link by name, which the list below the note makes usable. */
 export function withLinksShown(text) {
   // No class below takes a `[`: text with many unclosed `[[` would otherwise be rescanned to its end from each one.
+  // 下面的任何字符类都不接受 `[`：一段有很多没闭合的 `[[` 的文本，否则会从每一个 `[[` 处，各自重新
+  // 扫描到末尾。
   return String(text || "").replace(/!?\[\[([^[\]\n|#]+)(?:#[^[\]\n|]*)?(?:\|([^[\]\n]+))?\]\]/g, (_all, target, alias) => `「${(alias || target).trim()}」`);
 }
 
-/** Where a new note goes: a bare name lands in `wiki/`, a path is taken as written. */
+/**
+ * Where a new note goes: a bare name lands in `wiki/`, a path is taken as written.
+ *
+ * 一条新笔记放在哪里：只有名字，就放进 `wiki/`；是路径，就按写的样子用。
+ */
 export function notePath(input) {
   let value = String(input || "").trim().replaceAll("\\", "/").replace(/^\/+/, "");
   if (!value) throw new Error("给这篇笔记起个名字。");
@@ -41,7 +50,11 @@ export function notePath(input) {
   return /\.md$/i.test(value) ? value : `${value}.md`;
 }
 
-/** The folders on the way to `folder`, for the line above the list. */
+/**
+ * The folders on the way to `folder`, for the line above the list.
+ *
+ * 通往 `folder` 路上的各级文件夹，用于列表上面的那一行。
+ */
 export function trailOf(folder) {
   const parts = String(folder || "").split("/").filter(Boolean);
   return parts.map((name, index) => ({ name: index === 0 ? AREAS[name] || name : name, folder: parts.slice(0, index + 1).join("/") }));
@@ -51,7 +64,7 @@ export function areaLabel(name) {
   return AREAS[name] || name;
 }
 
-/** One calm sentence about what is in the folder. */
+/** One calm sentence about what is in the folder.  一句平静的话，说明文件夹里有什么。 */
 export function statusLine(status) {
   if (!status?.enabled) return "知识库没有打开。";
   if (!status.notes) return "还是空的。让栖序记点什么，或者自己写一篇。";
@@ -105,6 +118,7 @@ export function createVaultUI({ api, getContext, notice, describe = (error) => e
   const params = (values) => Object.entries(values).filter(([, value]) => value).map(([name, value]) => `${name}=${encodeURIComponent(value)}`).join("&");
 
   // ---- the page around the note ---------------------------------------------------------
+  // ---- 笔记周围的页面 ----
   function showOff() {
     get("vault-status").textContent = statusLine({ enabled: false });
     get("knowledge-list").replaceChildren(node("p", "在设置里把 [vault] 的 enabled 打开，就能用。", "empty"));
@@ -225,7 +239,11 @@ export function createVaultUI({ api, getContext, notice, describe = (error) => e
     await refreshNote();
   }
 
-  /** What an agent wrote into the open note a moment ago shows without reopening it. */
+  /**
+   * What an agent wrote into the open note a moment ago shows without reopening it.
+   *
+   * 一个智能体刚才写进当前打开的笔记里的内容，不用重新打开就能显示出来。
+   */
   async function refreshNote() {
     const note = state.note;
     if (!note || state.mode !== "view") return;
@@ -271,9 +289,14 @@ export function createVaultUI({ api, getContext, notice, describe = (error) => e
   }
 
   // ---- one note ---------------------------------------------------------------------------
+  // ---- 一条笔记 ----
   const editor = () => get("vault-note").querySelector?.("form") || null;
 
-  /** True when it is fine to put something else where the note is being written. */
+  /**
+   * True when it is fine to put something else where the note is being written.
+   *
+   * 当可以在正在写的笔记所在的位置放别的东西时，返回 true。
+   */
   function mayLeave() {
     const form = editor();
     if (!form) return true;
@@ -471,6 +494,7 @@ export function createVaultUI({ api, getContext, notice, describe = (error) => e
   }
 
   // ---- looking back -----------------------------------------------------------------------
+  // ---- 回顾 ----
   function closeHistory() {
     const dialog = get("knowledge-history-dialog");
     if (dialog.open) dialog.close();
@@ -531,12 +555,16 @@ export function createVaultUI({ api, getContext, notice, describe = (error) => e
     startNew,
     state,
     closeHistory,
-    /** Something is being written that has not been saved. */
+    /** Something is being written that has not been saved.  有东西正在写，还没有保存。 */
     hasDraft() {
       const form = editor();
       return Boolean(form && (form.dataset.dirty || form.dataset.busy));
     },
-    /** A different space or account: nothing of the old one stays on the page. */
+    /**
+     * A different space or account: nothing of the old one stays on the page.
+     *
+     * 换了空间或账号：旧的什么都不会留在页面上。
+     */
     clear() {
       state.reads++;
       state.noteReads++;

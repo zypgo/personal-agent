@@ -3,17 +3,24 @@
 // The server's database is the source of truth; this is a cache of it that the page can draw from.
 // Turns never change once written, so a turn that is already here is simply skipped. What does
 // change is the state of an approval, and that is kept apart from the turns that mention it.
+// 页面知道什么：对话、正在发送什么、什么在等待回答。
+//
+// 服务器的数据库是事实的来源；这是它的一份缓存，页面可以从中绘制。轮次一旦写下就不会变，所以已经在
+// 这里的轮次直接跳过。会变的是审批的状态，它和提到它的那些轮次分开存放。
 
 export class Store {
   constructor() {
     this.principalId = null;
-    this.turns = new Map(); // id -> turn
-    this.order = []; // ids, oldest first
+    this.turns = new Map(); // id -> turn / id -> 轮次
+    this.order = []; // ids, oldest first / id 列表，最旧的在前
+    // 在这里输入、但服务器还没确认的消息
     this.pending = []; // messages typed here that the server has not confirmed yet
-    this.approvals = new Map(); // id -> approval
+    this.approvals = new Map(); // id -> approval / id -> 审批
+    // run_id -> 有界的、临时的回答预览
     this.drafts = new Map(); // run_id -> bounded, temporary answer preview
+    // 最终回复会压制来自旧流的延迟快照
     this.completedRuns = new Set(); // final replies suppress a delayed snapshot from an old stream
-    this.more = false; // are there older turns on the server?
+    this.more = false; // are there older turns on the server? / 服务器上还有更早的轮次吗？
     this.working = false;
     this.tool = null;
   }
@@ -26,7 +33,11 @@ export class Store {
     return this.order.length ? this.order[this.order.length - 1] : 0;
   }
 
-  /** Take in turns, in any order. Returns the ones that were new, oldest first. */
+  /**
+   * Take in turns, in any order. Returns the ones that were new, oldest first.
+   *
+   * 接收一批轮次，顺序不限。返回其中新的那些，最旧的在前。
+   */
   addTurns(list) {
     const fresh = [];
     for (const turn of list) {
@@ -39,6 +50,7 @@ export class Store {
       fresh.push(turn);
       for (const approval of turn.approvals ?? []) {
         // what a turn carried is a snapshot: it may fill a gap, never overwrite something newer
+        // 一个轮次带来的内容是一份快照：它可以填补空缺，绝不覆盖更新的东西
         if (!this.approvals.has(approval.id)) this.approvals.set(approval.id, approval);
       }
     }
@@ -49,7 +61,11 @@ export class Store {
     return fresh;
   }
 
-  /** Newer word on approvals (from the stream, or from answering one). */
+  /**
+   * Newer word on approvals (from the stream, or from answering one).
+   *
+   * 审批的较新消息（来自流，或者来自回答某一个审批）。
+   */
   setApprovals(list) {
     for (const approval of list) this.approvals.set(approval.id, approval);
   }
@@ -69,7 +85,11 @@ export class Store {
     this.tool = this.working ? tool : null;
   }
 
-  /** Replace all previews, including on reconnect. They never enter history or local storage. */
+  /**
+   * Replace all previews, including on reconnect. They never enter history or local storage.
+   *
+   * 替换所有预览，包括重连的时候。它们绝不进入历史记录或本地存储。
+   */
   replaceDrafts(list) {
     this.drafts.clear();
     for (const draft of (Array.isArray(list) ? list : []).slice(0, 16)) {
@@ -82,6 +102,7 @@ export class Store {
   }
 
   // ---- messages on their way ---------------------------------------------------------------
+  // ---- 正在路上的消息 ----
   addPending({ clientId, text, files = [], voice = null, at }) {
     const entry = { clientId, text, files, voice, at, state: "sending", error: null };
     this.pending.push(entry);
@@ -98,7 +119,11 @@ export class Store {
     return this.pending.length !== before;
   }
 
-  /** The server answered: the message is a turn now. Returns it if it was not here already. */
+  /**
+   * The server answered: the message is a turn now. Returns it if it was not here already.
+   *
+   * 服务器回答了：这条消息现在是一个轮次了。如果它之前不在这里，就返回它。
+   */
   settle(clientId, turn) {
     this.dropPending(clientId);
     return turn ? this.addTurns([turn]) : [];
@@ -107,6 +132,9 @@ export class Store {
   /**
    * A turn arrived on the stream. If it is the message this page is still waiting to hear
    * about, the stream got there before the reply to the request did: drop the waiting copy.
+   *
+   * 流上到了一个轮次。如果它就是这个页面还在等着听到的那条消息，说明流比请求的回复先到：丢掉等待中的那份
+   * 副本。
    */
   matchIncoming(turn) {
     if (turn.direction !== "in" || turn.channel !== "web") return null;
@@ -118,6 +146,7 @@ export class Store {
       return match;
     }
     // A legacy server lacks request IDs; retain its single-user compatibility path.
+    // 旧版服务器没有请求 ID；保留它的单用户兼容路径。
     const count = turn.meta?.attachments?.length ?? 0;
     const spoken = Boolean(turn.meta?.voice);
     const match = this.pending.find(
@@ -132,7 +161,11 @@ export class Store {
     return match;
   }
 
-  /** The turns in order, then the messages still on their way. */
+  /**
+   * The turns in order, then the messages still on their way.
+   *
+   * 按顺序排好的轮次，然后是还在路上的消息。
+   */
   get timeline() {
     return [
       ...this.order.map((id) => ({ key: `t${id}`, turn: this.turns.get(id) })),

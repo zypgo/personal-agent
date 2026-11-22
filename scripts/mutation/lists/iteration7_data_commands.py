@@ -3,6 +3,12 @@ upkeep and how a command opens a damaged or newer database.
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_data_commands.py
 Format and meaning: scripts/mutation/run.py.
+
+主人看到的、以及对数据库做的事的变异：`pa db ...`、守护进程每天的维护，以及命令如何打开一个损坏的或
+更新版本的数据库。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_data_commands.py 格式
+和含义：scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -18,6 +24,7 @@ AT = ["tests/test_daemon.py", "tests/test_cli_db.py"]
 
 M = [
     # ---- opening the database for a command --------------------------------------------------------
+    # ---- 为一个命令打开数据库 ----
     (
         "open: a damaged file is a traceback",
         CO,
@@ -221,6 +228,7 @@ M = [
         CT,
     ),
     # ---- the daemon ----------------------------------------------------------------------------------------
+    # ---- 守护进程 ----
     (
         "daemon: upkeep at every look",
         DA,
@@ -271,6 +279,7 @@ M = [
         DT,
     ),
     # ---- the wiring ----------------------------------------------------------------------------------------
+    # ---- 接线 ----
     (
         "app: the janitor has other settings",
         AP,

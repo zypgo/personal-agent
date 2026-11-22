@@ -10,7 +10,11 @@ class Element extends FakeElement {
   focus() { this.ownerDocument.activeElement = this; }
 }
 
-/** A page with the pieces the layout is given, a storage that can be looked into, and a resize observer to drive. */
+/**
+ * A page with the pieces the layout is given, a storage that can be looked into, and a resize observer to drive.
+ *
+ * 一个页面，带着交给布局的那些部分、一个可以查看的存储，和一个可以驱动的尺寸观察器。
+ */
 function page({ stored, observer = true, storage = true } = {}) {
   const memory = new Map(stored ? [["pa-tasks-panel", stored]] : []);
   const watchers = [], view = {}, refreshed = [];
@@ -58,6 +62,7 @@ test("the browser's resize observer drives it, and destroying the layout lets go
   assert.equal(p.layout.mode, "docked");
   p.watchers[0].callback([{ contentRect: { width: 500 } }]);
   assert.equal(p.layout.mode, "tabs");
+  // 隐藏的页面报告不出宽度
   p.watchers[0].callback([{ contentRect: { width: 0 } }]); // a hidden page reports no width
   assert.equal(p.layout.mode, "tabs");
   p.layout.destroy();
@@ -90,7 +95,7 @@ test("a board the person folded stays folded next time, but can be looked at for
   const p = page({ stored: "closed" });
   p.layout.resize(1200); p.layout.update(busy);
   assert.equal(p.layout.open, false);
-  p.layout.show("tasks"); // "go and handle it", a link, a notice
+  p.layout.show("tasks"); // "go and handle it", a link, a notice / “去处理它”、一个链接、一条通知
   assert.equal(p.layout.open, true, "it opens for now");
   assert.equal(p.memory.get("pa-tasks-panel"), "closed", "without deciding for the person");
   p.layout.resize(700);

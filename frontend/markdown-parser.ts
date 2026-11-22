@@ -1,6 +1,9 @@
 /** markdown-it parses syntax; the application's DOM renderer remains the security boundary.
  * No HTML renderer is called, no token-supplied tag or attribute is passed to the DOM, and image
  * tokens become text/link references. Limits apply both before parsing and while converting ASTs.
+ *
+ * markdown-it 解析语法；应用自己的 DOM 渲染器仍然是安全边界。不调用任何 HTML 渲染器，token 提供的标签
+ * 或属性不会传给 DOM，图片 token 变成文本或链接引用。限制在解析之前和转换 AST 的过程中都生效。
  */
 import MarkdownIt, { type Token } from "markdown-it";
 
@@ -35,11 +38,14 @@ const markdown = new MarkdownIt({
   linkify: true,
   typographer: false,
   // List and item tokens each add a parser level; DOM recursion is limited separately below.
+  // 列表和列表项的 token，各自增加一层解析层级；DOM 递归的深度，下面另外限制。
   maxNesting: MAX_DEPTH * 3,
 });
 markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false });
 // Recognize even a disallowed destination so its label can still be displayed as ordinary text.
 // The URL never goes to HTML: safeUrl() is checked again by the DOM renderer for links/images.
+// 即使目标地址不被允许，也要识别出来，这样它的标签仍然可以作为普通文本显示。URL 绝不进入 HTML：
+// safeUrl() 会在 DOM 渲染器对链接和图片处再检查一遍。
 markdown.validateLink = () => true;
 
 export function safeUrl(raw: unknown): string | null {
@@ -51,7 +57,11 @@ export function safeUrl(raw: unknown): string | null {
   } catch { return null; }
 }
 
-/** End of a balanced token group; never recurse to find the matching close. */
+/**
+ * End of a balanced token group; never recurse to find the matching close.
+ *
+ * 一个平衡的 token 组的结尾；绝不用递归去找匹配的关闭。
+ */
 function closeAt(tokens: Token[], start: number, end = tokens.length): number {
   let level = 0;
   for (let index = start; index < end; index++) {
@@ -210,6 +220,7 @@ export function parseMarkdown(source: unknown): Block[] {
     blocks = blocksOf(tokens, 0, tokens.length, 0);
   } catch {
     // A parser failure must not prevent access to the conversation; plain text is always safe.
+    // 解析失败，不能妨碍访问对话；纯文本永远是安全的。
     blocks = [{ type: "p", source: text, inline: [{ t: "text", v: text }] }];
   }
   if (normalized.length > MAX_CHARS) blocks.push({ type: "cut", hidden: normalized.length - MAX_CHARS });

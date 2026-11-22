@@ -59,7 +59,7 @@ test("the drawer opens with the product's name beside its mark, and the owner's 
   assert.equal(brand.textContent, "栖序Qixu");
   assert.equal(brand.children[0].className, "product-mark");
   const identity = elements(s.shell.element).find(item => item.className === "product-identity");
-  assert.equal(find(identity, "strong")[0].textContent, "栖序"); // no name known yet
+  assert.equal(find(identity, "strong")[0].textContent, "栖序"); // no name known yet / 还不知道名字
   s.shell.setContext({ name: "Alex", space: "家", role: "主人" });
   assert.equal(find(identity, "strong")[0].textContent, "Alex");
   assert.equal(identity.children[0].textContent, "A");
@@ -139,6 +139,7 @@ test("on a wide screen the drawer takes focus when it opens and the bar's button
 
 const touch = extra => ({ pointerType: "touch", isPrimary: true, pointerId: 1, clientX: 0, clientY: 0, timeStamp: 0, target: null, ...extra });
 // A finger: down at the first point, moving through the rest, up at the last. Points are [x, y, ms].
+// 一根手指：在第一个点按下，经过其余的点移动，在最后一个点抬起。点的形式是 [x, y, ms]。
 function swipe(s, points, extra = {}) {
   const at = ([clientX, clientY, timeStamp]) => touch({ clientX, clientY, timeStamp, ...extra });
   s.listeners.get("pointerdown")(at(points[0]));

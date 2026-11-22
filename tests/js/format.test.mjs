@@ -35,11 +35,13 @@ test("today, yesterday, then a date; the year only when it is not this one", () 
   assert.equal(dayLabel(at("2026-11-15T00:01:00Z"), now, "en-GB"), "今天");
   assert.equal(dayLabel(at("2026-11-14T23:59:00Z"), now, "en-GB"), "昨天");
   assert.equal(dayLabel(at("2026-11-10T12:00:00Z"), now, "en-GB"), "Tue 10 Nov");
+  // 逗号由 ICU 决定
   assert.match(dayLabel(at("2025-12-24T12:00:00Z"), now, "en-GB"), /^Wed,? 24 Dec 2025$/); // ICU decides the comma
 });
 
 test("yesterday is the day before even when the clocks changed", () => {
   // (the machine running the test is in UTC, so this checks the arithmetic, not a zone)
+  // （运行测试的机器在 UTC 时区，所以这里检查的是算术，不是某个时区）
   const now = at("2026-03-29T00:30:00Z");
   assert.equal(dayLabel(at("2026-03-28T23:00:00Z"), now, "en-GB"), "昨天");
 });
@@ -74,6 +76,7 @@ test("a pairing code is found in a link, in a fragment, or on its own", () => {
   assert.equal(parsePairing(`https://mac.tail1234.ts.net/#pair=${code}&x=1`), code);
   assert.equal(parsePairing(`#pair=${code}`), code);
   assert.equal(parsePairing(`Here you go: https://m.ts.net/#pair=${code} (valid 10 minutes)`), code);
+  // 不在片段里，也不是单独的代码
   assert.equal(parsePairing(`pair=${code}`), null); // not in a fragment, not a bare code
 });
 
@@ -99,7 +102,8 @@ test("command hints appear while a command word is being typed, and only then", 
   assert.deepEqual(names("/"), ["/new", "/status", "/approvals", "/approve", "/deny", "/help"]);
   assert.deepEqual(names("/ap"), ["/approvals", "/approve"]);
   assert.deepEqual(names("/APP"), ["/approvals", "/approve"]);
-  assert.deepEqual(names("/status"), []); // already typed in full
+  assert.deepEqual(names("/status"), []); // already typed in full / 已经完整输入
+  // 有参数了：不再是一个单词
   assert.deepEqual(names("/approve 3"), []); // arguments: no longer a word
   assert.deepEqual(names("hello /ap"), []);
   assert.deepEqual(names(""), []);
@@ -115,6 +119,7 @@ test("the tab is titled with the product; the agent's own name goes first and un
   assert.equal(pageTitle(""), "栖序");
   assert.equal(pageTitle(undefined), "栖序");
   assert.equal(pageTitle("Sam"), "Sam · 栖序");
+  // 以产品命名的智能体，不会说两遍
   assert.equal(pageTitle("栖序"), "栖序"); // an agent named after the product is not said twice
   assert.equal(pageTitle("Sam", 3), "(3) Sam · 栖序");
   assert.equal(pageTitle("", 2), "(2) 栖序");
@@ -131,8 +136,10 @@ test("how long ago is said in a person's words and only for what is recent", () 
   assert.equal(agoLabel(now - 86400 * 3, now), "3 天前");
   assert.equal(agoLabel(now - 86400 * 30, now), "30 天前");
   // Too old to matter, from the future, or not a time at all: nothing is better than a wrong word.
+  // 太旧而不重要、来自未来、或者根本不是时间：什么都不说，比说错好。
   assert.equal(agoLabel(now - 86400 * 31, now), "");
   assert.equal(agoLabel(now + 3600, now), "");
+  // 快了几秒的时钟，不算错
   assert.equal(agoLabel(now + 30, now), "刚刚"); // a clock a few seconds ahead is not a mistake
   for (const odd of [undefined, null, NaN, Infinity, "soon"]) assert.equal(agoLabel(odd, now), "");
   assert.equal(agoLabel(now, NaN), "");

@@ -34,11 +34,13 @@ const documentFixture = () => {
   doc.createElement = tag => {
     const element = new Element(tag); element.ownerDocument = doc;
     // As in a browser, a textarea's type cannot be assigned; in a module that throws.
+    // 和浏览器里一样，textarea 的 type 不能赋值；在模块里这会抛出异常。
     if (tag === "textarea") Object.defineProperty(element, "type", { get: () => "textarea" });
     return element;
   };
   doc.createElementNS = (_namespace, tag) => doc.createElement(tag);
   // Results are set as Markdown, which builds text nodes and fragments.
+  // 结果用 Markdown 排版，它构建文本节点和片段。
   doc.createTextNode = text => new FakeText(text);
   doc.createDocumentFragment = () => new FakeElement("#fragment", 11);
   doc.body = doc.createElement("body"); return doc;
@@ -398,13 +400,18 @@ test("failed refresh disables the previous view until server state is verified a
 });
 
 // ---- the task board: where the page keeps tasks, so the chat keeps only what waits for a decision ----
+// ---- 任务看板：页面把任务放在哪里，这样聊天里只剩等待决定的东西 ----
 
 const agentTask = (id, over = {}) => ({ id, title: `任务 ${id}`, revision: 2, plan_hash: "a".repeat(64), state: "running", visibility: "private", updated_at: 999_700, steps: [{ id: `${id}-s1`, agent_id: "agent-a", agent_name: "家里的 Codex", agent_kind: "codex", prompt: "查一下", acceptance: "写明出处", depends_on: [], state: "running" }], ...over });
 const taskCard = (id, over = {}) => { const value = agentTask(id, over); return { id: `agent-task:${id}`, kind: "task_status", title: value.title, status: value.state, data: { execution_kind: "agent", task: value }, actions: [] }; };
 const section = (s, key) => elements(s.ui.tasks.element).find(item => item.dataset?.section === key);
 const titles = root => find(root, "strong").filter(item => item.className === "task-title").map(item => item.textContent);
 const taskRows = s => elements(s.ui.tasks.element).filter(item => item.tagName === "LI" && item.dataset.kind === "task_status");
-/** Hold back what the page schedules for later (a flash that fades, a label that resets), and run it on demand. */
+/**
+ * Hold back what the page schedules for later (a flash that fades, a label that resets), and run it on demand.
+ *
+ * 把页面安排在以后执行的事（一个会淡出的闪现、一个会复位的标签）拦住，需要时再手动运行。
+ */
 function heldTimers(t) {
   const real = globalThis.setTimeout, queue = [];
   globalThis.setTimeout = callback => queue.push(callback);

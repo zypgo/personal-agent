@@ -1,7 +1,11 @@
 /* Assistant collaboration: the agents you can hand work to, the plan you approve, the steps they report.
-   Built on the workspace tokens, so it follows the theme and the rest of the workspace. */
+   Built on the workspace tokens, so it follows the theme and the rest of the workspace.
+
+   助手协作：你可以交活的智能体、你批准的计划、它们汇报的步骤。建在工作台的 token 之上，所以它跟随主题，
+   也跟随工作台的其余部分。 */
 
 /* ---- tasks: collaboration or computer? A two-way segmented control ------------------------------------ */
+/* ---- 任务：协作还是电脑？一个二选一的分段控件 ---- */
 .task-switch {
   position: relative;
   display: grid;
@@ -170,6 +174,7 @@
 }
 
 /* ---- forms that gather several things --------------------------------------------------------------- */
+/* ---- 收集好几样东西的表单 ---- */
 .or-fieldset {
   min-width: 0;
   margin: 0;
@@ -302,6 +307,7 @@
 }
 
 /* ---- a task you have handed out ---------------------------------------------------------------------- */
+/* ---- 一个你已经交出去的任务 ---- */
 .or-plan-review {
   padding: 1.35rem;
   border-radius: var(--r-l);
@@ -398,7 +404,7 @@
   flex: 0 0 auto;
 }
 
-/* a command to paste into a terminal: what it is for, the text, a button that copies it */
+/* a command to paste into a terminal: what it is for, the text, a button that copies it / 要粘贴进终端的命令：它是做什么用的、文本，以及一个复制它的按钮 */
 .or-command {
   display: grid;
   gap: 0.45rem;
@@ -413,7 +419,7 @@
   margin: 0;
 }
 
-/* one tap selects the whole command, so it can be copied by hand where there is no clipboard */
+/* one tap selects the whole command, so it can be copied by hand where there is no clipboard / 点一下就选中整条命令，这样在没有剪贴板的地方，也可以手动复制 */
 .or-command-text {
   max-height: none;
   margin: 0;

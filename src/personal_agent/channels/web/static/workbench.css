@@ -1,6 +1,10 @@
 /* The workspace: tasks, knowledge, assistants, projects and devices. It speaks the chat's visual
    language (tokens.css): a plain title, cards resting on tone, quiet forms, one accent for the next
-   step. The class names are the ones workbench.js and orchestration.js build; none are invented here. */
+   step. The class names are the ones workbench.js and orchestration.js build; none are invented here.
+
+   工作台：任务、知识、助手、项目和设备。它说的是聊天的视觉语言（tokens.css）：朴素的标题、靠色调托住的
+   卡片、安静的表单、给下一步的唯一一种强调色。类名就是 workbench.js 和 orchestration.js 构建出来的那些；
+   这里没有发明任何新的。 */
 
 body {
   min-height: 100dvh;
@@ -18,6 +22,7 @@ a {
 }
 
 /* ---- the bar on top: where you are, and the way back to the conversation ------------------------ */
+/* ---- 顶上的栏：你在哪里，以及回到对话的路 ---- */
 .masthead {
   position: sticky;
   top: 0;
@@ -71,7 +76,7 @@ html[data-scrolled="true"] .masthead {
   display: none;
 }
 
-/* The page's own title steps into the bar as the large one scrolls away, the way iOS does it. */
+/* The page's own title steps into the bar as the large one scrolls away, the way iOS does it.  大标题滚出视野时，页面自己的标题走进栏里，就像 iOS 那样。 */
 .masthead-title {
   position: absolute;
   left: 0;
@@ -191,7 +196,7 @@ h3 {
   line-height: 1.65;
 }
 
-/* the small line above a card's title: what kind of thing it is, or when it happened */
+/* the small line above a card's title: what kind of thing it is, or when it happened / 卡片标题上面的那一小行：它是什么种类的东西，或者它是什么时候发生的 */
 .eyebrow {
   margin-bottom: 0.2rem;
   color: var(--ink-3);
@@ -211,7 +216,7 @@ h3 {
   white-space: nowrap;
 }
 
-/* Only what is waiting for the person is tinted; everything else stays quiet. */
+/* Only what is waiting for the person is tinted; everything else stays quiet.  只有在等这个人处理的，才有色调；其余的一律保持安静。 */
 .badge.wait {
   background: var(--accent-soft);
   color: var(--accent);
@@ -352,6 +357,7 @@ select:focus {
 }
 
 /* ---- a page's title: the name, one plain line under it, and the page's own actions -------------- */
+/* ---- 一个页面的标题：名字、下面一行朴素的说明，以及页面自己的操作 ---- */
 .section-title {
   display: flex;
   flex-wrap: wrap;
@@ -397,7 +403,9 @@ select:focus {
 }
 
 /* A card that is not offered to this person (say, inviting members in a private space) leaves its
-   neighbour the whole row instead of a half-empty one. */
+   neighbour the whole row instead of a half-empty one.
+
+   没有提供给这个人的卡片（比如在私有空间里邀请成员），会把整一行留给它的邻居，而不是留下半个空行。 */
 .two-columns:not(.knowledge-layout):has(> [hidden]) {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -475,6 +483,7 @@ select:focus {
 }
 
 /* ---- the "new ..." cards: closed they invite, open they are the form ----------------------------- */
+/* ---- “新建……”卡片：关着的时候是邀请，打开之后就是表单 ---- */
 .card.compose {
   padding: 0;
   overflow: hidden;
@@ -557,7 +566,7 @@ select:focus {
   padding: 1.35rem;
 }
 
-/* Under the invitation form: how long a link lasts, and the way to take back the unused ones. */
+/* Under the invitation form: how long a link lasts, and the way to take back the unused ones.  邀请表单下面：一个链接有效多久，以及把没用掉的收回来的办法。 */
 .compose > .compose-foot {
   display: grid;
   justify-items: start;
@@ -571,7 +580,10 @@ select:focus {
 }
 
 /* Someone who has not signed in is here to get in, for instance with an invitation. The pages they
-   cannot open yet, and the way back to a chat they do not have, stay out of the way. */
+   cannot open yet, and the way back to a chat they do not have, stay out of the way.
+
+   还没登录的人，是来进入的，比如带着邀请。他们暂时打不开的页面，以及回到一个他们还没有的聊天的路，都先
+   让到一边。 */
 .product-layout:has(#login:not([hidden])) :is(.product-nav, .product-menu-toggle, .chat-return) {
   display: none;
 }
@@ -755,6 +767,7 @@ pre {
 }
 
 /* ---- the tasks list: which of them need you ---------------------------------------------------------- */
+/* ---- 任务列表：其中哪些需要你 ---- */
 .thread-filter {
   display: flex;
   flex-wrap: wrap;
@@ -1141,6 +1154,7 @@ pre {
 }
 
 /* ---- empty, notices, sign-in ---------------------------------------------------------------------------- */
+/* ---- 空状态、通知、登录 ---- */
 .empty {
   margin: 0;
   padding: 2.25rem 1.5rem;
@@ -1157,7 +1171,7 @@ pre {
   box-shadow: var(--shadow-1);
 }
 
-/* A leaf (two round corners, two sharp ones), with a smaller one behind it. */
+/* A leaf (two round corners, two sharp ones), with a smaller one behind it.  一片叶子（两个圆角、两个尖角），后面还有一片更小的。 */
 .task-layout > .stack > .empty::before {
   content: "";
   display: block;
@@ -1167,7 +1181,7 @@ pre {
   border-radius: 0 100% 0 100%;
   background: color-mix(in srgb, var(--leaf) 30%, var(--surface));
   box-shadow: -0.95rem 0.75rem 0 -0.7rem color-mix(in srgb, var(--leaf) 16%, var(--surface));
-  rotate: -12deg; /* the sway below turns it a little further each way */
+  rotate: -12deg; /* the sway below turns it a little further each way / 下面的摇摆，让它每个方向再多转一点 */
   transform-origin: 0 100%;
   animation: leaf-sway 7s var(--ease-sway) infinite;
 }
@@ -1257,6 +1271,7 @@ pre {
 }
 
 /* ---- dialogs: the page's secrets and history, as sheets on a phone ---------------------------------- */
+/* ---- 对话框：页面的秘密和历史，在手机上是面板 ---- */
 dialog {
   width: calc(100% - 2.25rem);
   max-width: 35rem;

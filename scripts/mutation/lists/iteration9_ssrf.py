@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration9_ssrf.py
 Format and meaning: scripts/mutation/run.py.
+
+迭代 9 的变异：`_follow` 拆分之后的重定向决定和有上限的读取。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration9_ssrf.py 格式和含义：
+scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -12,6 +17,7 @@ TW = ["tests/test_ssrf.py", "tests/test_web_tools.py"]
 
 M = [
     # ---- what a redirect carries ---------------------------------------------------------
+    # ---- 重定向带着什么 ----
     (
         "ss redirect: every header crosses sites",
         SS,
@@ -55,6 +61,7 @@ M = [
         TS,
     ),
     # ---- what a redirect turns the request into -------------------------------------------
+    # ---- 重定向把请求变成什么 ----
     (
         "ss redirect: a post stays a post",
         SS,
@@ -98,6 +105,7 @@ M = [
         TS,
     ),
     # ---- the address it asks for ---------------------------------------------------------
+    # ---- 它要求的地址 ----
     (
         "ss redirect: the target is not vetted",
         SS,
@@ -134,6 +142,7 @@ M = [
         TS,
     ),
     # ---- the download ---------------------------------------------------------------------
+    # ---- 下载 ----
     (
         "ss read: no cap",
         SS,
@@ -163,6 +172,7 @@ M = [
         TS,
     ),
     # ---- what a request says about itself ---------------------------------------------------
+    # ---- 一个请求对自己说了什么 ----
     (
         "ss header: a caller's header of another capitalization is sent beside ours",
         SS,

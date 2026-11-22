@@ -4,6 +4,11 @@
 // server, fresh, or not at all. A page that opened offline says it cannot reach the agent; it does
 // not show an old copy of anything private. The cache holds only what is public anyway: the page,
 // its script and style, and its icons.
+// 保存页面自己的文件，这样连接不上时，页面也能打开。
+//
+// 它从不碰 /api/：对话、图片和实时事件，永远来自服务器，要么是新鲜的，要么就没有。离线打开的页面会
+// 说连不上智能体；它不会显示任何私有内容的旧副本。缓存里只有本来就公开的东西：页面、它的脚本和样式，
+// 以及它的图标。
 
 const VERSION = "{{version}}";
 const CACHE = `pa-shell-${VERSION}`;
@@ -40,6 +45,8 @@ const SHELL = [
 ];
 // Only explicitly public shell paths may enter storage. A blacklist of /api/ misses encoded
 // forms such as /%61pi/history, which the server decodes into an authenticated API route.
+// 只有明确公开的外壳路径，才可以进入存储。对 /api/ 的黑名单，会漏掉像 /%61pi/history 这样的编码形式，
+// 服务器会把它解码成一个需要认证的 API 路由。
 const SHELL_PATHS = new Set(SHELL.map((path) => new URL(path, self.location.origin).pathname));
 
 self.addEventListener("install", (event) => {
@@ -67,6 +74,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // 私有的、未知的和编码过的路径：只走网络
   if (!SHELL_PATHS.has(url.pathname)) return; // private, unknown and encoded paths: network only
   event.respondWith(networkFirst(request));
 });

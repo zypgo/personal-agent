@@ -1,6 +1,8 @@
 // Just enough of a DOM for the page's renderers to build nodes into, and to look at afterwards.
 // Anything that would turn text into markup (innerHTML and friends) throws: a renderer that used
 // it would fail every test, which is the point.
+// 刚好够页面的渲染器往里构建节点、之后再查看的 DOM。任何会把文字变成标记的东西（innerHTML 之类）都
+// 会抛出异常：用了它的渲染器会让每个测试失败，这正是目的。
 
 const FORBIDDEN = ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"];
 
@@ -85,7 +87,11 @@ const VOID = new Set(["BR", "HR", "IMG", "INPUT"]);
 const escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escapeAttr = (s) => escapeText(s).replace(/"/g, "&quot;");
 
-/** What the nodes would look like as markup, with every piece of text escaped. */
+/**
+ * What the nodes would look like as markup, with every piece of text escaped.
+ *
+ * 这些节点以标记的形式会是什么样，每一段文字都做了转义。
+ */
 export function toHtml(node) {
   if (node.nodeType === 3) return escapeText(node.data);
   const inner = node.children.map(toHtml).join("");
@@ -95,7 +101,7 @@ export function toHtml(node) {
   return VOID.has(node.tagName) ? `<${tag}${attrs}>` : `<${tag}${attrs}>${inner}</${tag}>`;
 }
 
-/** Every element below `node`, depth first. */
+/** Every element below `node`, depth first.  `node` 下面的每个元素，深度优先。 */
 export function elements(node) {
   const out = [];
   for (const child of node.children ?? []) {

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The quality gate: what has to pass before something is committed and pushed.
+# 质量关口：提交和推送之前必须通过的检查。
 #
 #   scripts/check.sh              format, lint, types, offline tests, frontend contract/build/tests
 #   scripts/check.sh --fast       the same without the tests (a few seconds)
@@ -7,10 +8,14 @@
 #                                 oldest one `requires-python` allows), in a private environment
 #   PA_TEST_WORKERS=2 scripts/check.sh  reduce parallel workers on memory-limited machines
 #
+# 上面各条依次是：完整检查（格式、lint、类型、离线测试、前端契约/构建/测试）、不跑测试的快速检查（几秒钟）、
+# 在另一个解释器上跑离线测试（默认 3.11，`requires-python` 允许的最旧版本，用私有环境），以及在内存有限的机器上减少并行进程数。
+#
 # Not part of it, because they cost money or time:
 #   PA_LIVE=1 uv run pytest tests/live                                  the real model (about $0.35)
 #   uv run python scripts/mutation/run.py scripts/mutation/lists/X.py   break the code on purpose
 #   HYPOTHESIS_PROFILE=thorough uv run pytest tests -q -n 4             many more random cases
+# 不在关口里的，是花钱或花时间的几项：用真实模型的测试（约 0.35 美元）、故意破坏代码的变异测试、跑多得多的随机用例。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,10 +27,13 @@ case "${1:-}" in
   --python)
     # What is declared has to be what is tested: some behaviour of asyncio and the standard
     # library differs between 3.11 and 3.13, and the default environment only has one of them.
+    # 声明了什么，就必须测试什么：asyncio 和标准库的一些行为，在 3.11 和 3.13 之间不同，而默认环境只有其中一个。
     version="${2:-3.11}"
     # That environment sits in the system temp folder. Once, after some days, it was damaged (the
     # import of `agents` failed with "'NoneType' object has no attribute 'partition'"; the cause
     # was not confirmed): delete the folder named below and run this again.
+    # 那个环境放在系统临时文件夹里。有一次过了几天，它坏了（导入 `agents` 失败，报
+    # "'NoneType' object has no attribute 'partition'"，原因没有确认）：删掉下面说的那个文件夹，再运行一次。
     printf '\n== tests on python %s\n' "$version"
     UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/personal-agent-venv-py$version" \
       HYPOTHESIS_PROFILE=ci \
@@ -44,6 +52,7 @@ step "types"; uv run mypy
 
 if [ "$fast" -eq 0 ]; then
   # `ci` makes the random cases the same on every run, so a red run can be repeated.
+  # `ci` 让每次运行的随机用例都一样，所以一次红灯可以重现。
   step "tests"; HYPOTHESIS_PROFILE=ci uv run pytest tests -q -p no:cacheprovider -n "$workers"
   step "web page"
   if command -v node >/dev/null 2>&1; then

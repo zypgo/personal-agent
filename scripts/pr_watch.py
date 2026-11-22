@@ -26,6 +26,32 @@ Why it is built this way (docs/PR_PLAYBOOK.md says what the listener then does):
 - The line carries only what is validated here: a number, a commit id, a login, a few flags. A pull
   request's title, text and branch names are written by whoever opened it, so they never travel
   through a channel that wakes an agent; the agent reads them afterwards, as data.
+
+监视一个 GitHub 仓库的新 pull request，并唤醒在这个终端旁边监听的人。
+
+    .venv/bin/python scripts/pr_watch.py watch # 在输出被监控的终端里
+    .venv/bin/python scripts/pr_watch.py status # 它对每个 pull request 都知道什么
+    .venv/bin/python scripts/pr_watch.py claim 7 # “我来处理”：这期间不再提醒
+    .venv/bin/python scripts/pr_watch.py ack 7 --result integrated --note "landed as abc1234"
+    .venv/bin/python scripts/pr_watch.py selftest # 一个虚构的事件，用来测试唤醒
+
+一条通知，就是标准输出上的一行，`PR_WATCH_EVENT {json}`。这个脚本打印的其他一切，都走标准错误，并且
+以 `pr-watch:` 开头，所以等待第一个词的监视器，绝不会被一行日志触发。通知是一个门铃，不是真相：
+`status`（磁盘上的状态）会说明哪些 pull request 在等着，所以一个错过了的、或者和另一个合并了的门铃，
+不会造成任何损失。
+
+为什么这样构建（docs/PR_PLAYBOOK.md 说明监听的人接下来做什么）：
+
+- 它用 `gh api` 轮询一个 REST 端点：不需要公网 URL，不需要隧道，不需要额外的 token 权限范围。参考项
+  目 zeroclaw 的 git 渠道做了同样的选择
+（references/zeroclaw）。每次轮询一个请求，默认 30 秒一次，一小时 120 个，是 GitHub 允许的四十分之一。
+没有用事件流：它会滞后几分钟。
+- 它知道的东西都在磁盘上，并且是原子写入的。重启既不会重放历史（第一次运行只记下已经在那里的东西），
+也不会漏掉它停掉期间新开的 pull request。通知在记录之前先打印，所以中间崩溃，只会多出一行，绝不会丢
+一行；监听者的 `claim` 会拒绝第二次。
+- 这一行只带在这里验证过的东西：一个编号、一个 commit id、一个登录名、几个标志。一个 pull request 的
+  标题、正文和分支名，是开它的人写的，
+所以它们从不通过会唤醒 agent 的渠道传递；agent 事后把它们当数据来读。
 """
 
 from __future__ import annotations
@@ -51,7 +77,9 @@ ROOT = Path(__file__).resolve().parents[1]
 SENTINEL = "PR_WATCH_EVENT"
 PLAYBOOK = "docs/PR_PLAYBOOK.md"
 RESULTS = ("integrated", "declined", "needs_user", "needs_changes")
+# 在这些之后，什么都不会重新触发这个 pull request
 FINAL_RESULTS = ("integrated", "declined")  # after these nothing re-arms the pull request
+# 告诉监听者之前，连续失败的轮询次数
 UNHEALTHY_AFTER = 5  # failed polls in a row before the listener is told
 MAX_BACKOFF_S = 900.0
 RATE_LIMIT_WAIT_S = 300.0
@@ -61,6 +89,7 @@ SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 # What is asked of GitHub, and the only fields of the answer that are used.
+# 向 GitHub 要什么，以及答案里唯一用到的字段。
 JQ = (
     "[.[] | {number, state, draft: (.draft // false),"
     ' author: (.user.login // ""), head_sha: .head.sha,'
@@ -73,7 +102,10 @@ Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
 class StateError(Exception):
-    """The state file cannot be used; starting over silently would hide pull requests."""
+    """The state file cannot be used; starting over silently would hide pull requests.
+
+    状态文件用不了；悄悄地重新开始，会把 pull request 藏起来。
+    """
 
 
 class FetchError(Exception):
@@ -83,6 +115,7 @@ class FetchError(Exception):
 
 
 # ---- what GitHub says -----------------------------------------------------------------------
+# ---- GitHub 说了什么 ----
 @dataclasses.dataclass(frozen=True)
 class Pull:
     number: int
@@ -96,7 +129,10 @@ class Pull:
 
 
 def parse_pull(raw: object) -> Pull | None:
-    """One entry of the answer, or None when it does not look like one."""
+    """One entry of the answer, or None when it does not look like one.
+
+    答案里的一项，如果看起来不像，就是 None。
+    """
     if not isinstance(raw, dict):
         return None
     number, head = raw.get("number"), raw.get("head_sha")
@@ -123,7 +159,10 @@ def parse_pull(raw: object) -> Pull | None:
 
 
 def classify(stderr: str) -> str:
-    """A short, fixed word for what went wrong: raw error text never reaches the listener."""
+    """A short, fixed word for what went wrong: raw error text never reaches the listener.
+
+    一个简短、固定的词，说明出了什么问题：原始的错误文本，绝不会到达监听者。
+    """
     text = stderr.lower()
     if "rate limit" in text or "abuse" in text:
         return "rate_limit"
@@ -147,7 +186,11 @@ def gh_env() -> dict[str, str]:
 
 def fetch_pulls(repo: str, run: Runner = subprocess.run) -> list[Pull]:
     """The 100 most recently opened pull requests, open or not (so one opened and closed between
-    two polls is still seen, and not announced)."""
+    two polls is still seen, and not announced).
+
+    最近开的 100 个 pull request，不管开着还是关了（这样两次轮询之间开了又关的那个，仍然能被看到，并
+    且不被通知）。
+    """
     command = [
         "gh", "api", "--method", "GET", f"repos/{repo}/pulls",
         "-f", "state=all", "-f", "sort=created", "-f", "direction=desc", "-f", "per_page=100",
@@ -168,18 +211,25 @@ def fetch_pulls(repo: str, run: Runner = subprocess.run) -> list[Pull]:
     if not isinstance(data, list):
         raise FetchError("bad_response")
     pulls = [p for p in map(parse_pull, data) if p is not None]
+    # 每一项都读不出来：答案的形状变了，要说出来
     if data and not pulls:  # every entry unreadable: the answer changed shape, say so
         raise FetchError("bad_response")
     return pulls
 
 
 # ---- what it remembers ----------------------------------------------------------------------
+# ---- 它记住什么 ----
 @dataclasses.dataclass
 class Tracked:
     """One pull request. status: baseline (there before the first run: never announced), draft,
     pending (announced, not answered), parked (answered "needs the user" or "needs changes": a
     new commit re-arms it), done (answered "integrated" or "declined"), closed (closed or merged
-    by someone else)."""
+    by someone else).
+
+    一个 pull request。status：baseline（第一次运行之前就在那里：从不通知）、draft、pending（已通知，
+    没回答）、parked（回答了“需要用户”或“需要修改”：一个新的 commit 会重新触发它）、done（回答了
+    “integrated”或“declined”）、closed（被别人关闭或合并）。
+    """
 
     status: str
     head: str
@@ -235,10 +285,14 @@ class State:
 
 
 class Store:
-    """The state of one repository: one JSON file, replaced atomically, changed under a lock."""
+    """The state of one repository: one JSON file, replaced atomically, changed under a lock.
+
+    一个仓库的状态：一个 JSON 文件，原子地替换，在锁下改动。
+    """
 
     def __init__(self, directory: Path, repo: str) -> None:
         # An owner has no underscore, so a name made this way reads back one way only.
+        # 仓库所有者的名字里没有下划线，所以这样构成的名字，读回来只有一种读法。
         slug = repo.replace("/", "__")
         self.repo = repo
         self.path = directory / f"{slug}.json"
@@ -277,7 +331,10 @@ class Store:
     @contextlib.contextmanager
     def transaction(self) -> Iterator[State]:
         """Read the state, let the caller change it, write it back; nobody else changes it
-        meanwhile. Nothing is written when the caller raises."""
+        meanwhile. Nothing is written when the caller raises.
+
+        读出状态，让调用方改动，再写回去；期间没有别人能改它。调用方抛出异常时，什么都不写。
+        """
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -287,7 +344,10 @@ class Store:
 
     @contextlib.contextmanager
     def single_watcher(self) -> Iterator[None]:
-        """Held for as long as a `watch` runs: a second one would announce everything twice."""
+        """Held for as long as a `watch` runs: a second one would announce everything twice.
+
+        `watch` 运行期间一直持有：第二个会把每件事都通知两遍。
+        """
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.watch_lock_path.open("a+") as handle:
             try:
@@ -300,7 +360,10 @@ class Store:
             yield
 
     def watcher_pid(self) -> int | None:
-        """The pid of the running `watch` (-1 when unknown), None when there is none."""
+        """The pid of the running `watch` (-1 when unknown), None when there is none.
+
+        正在运行的 `watch` 的 pid（未知时是 -1），没有时是 None。
+        """
         try:
             with self.watch_lock_path.open("r+") as handle:
                 try:
@@ -315,9 +378,11 @@ class Store:
 
 
 # ---- what to announce -----------------------------------------------------------------------
+# ---- 通知什么 ----
 @dataclasses.dataclass(frozen=True)
 class Settings:
     repo: str
+    # 小写的登录名，他们的 pull request 可以不经询问就合并
     trusted: frozenset[str]  # lower-case logins whose pull requests may be merged unasked
     base_branch: str = "main"
     interval_s: float = 30.0
@@ -327,10 +392,14 @@ class Settings:
 
 
 def assess(pull: Pull, cfg: Settings) -> list[str]:
-    """Why this pull request is not to be merged without asking (empty: it may be)."""
+    """Why this pull request is not to be merged without asking (empty: it may be).
+
+    为什么这个 pull request 不能不问就合并（空：可以合并）。
+    """
     reasons = []
     if pull.author.lower() not in cfg.trusted:
         reasons.append("author_not_trusted")
+    # 一个 fork，或者一个已被删除的 fork
     if pull.head_repo != pull.base_repo:  # a fork, or a fork that was deleted
         reasons.append("from_fork")
     if pull.base_ref != cfg.base_branch:
@@ -367,7 +436,10 @@ def announce(tracked: Tracked, now: float) -> None:
 
 
 def plan(state: State, pulls: Sequence[Pull], now: float, cfg: Settings) -> list[Event]:
-    """Bring the state up to date with `pulls` and return what is to be announced."""
+    """Bring the state up to date with `pulls` and return what is to be announced.
+
+    用 `pulls` 把状态更新到最新，并返回要通知的内容。
+    """
     events: list[Event] = []
     first_run = not state.initialized
     for pull in sorted(pulls, key=lambda p: p.number):
@@ -380,6 +452,7 @@ def plan(state: State, pulls: Sequence[Pull], now: float, cfg: Settings) -> list
             if first_run and not cfg.include_open:
                 tracked.status = "baseline"
             elif not pull.open:
+                # 在两次轮询之间开了又关
                 tracked.status = "closed"  # opened and closed between two polls
             elif pull.draft:
                 tracked.status = "draft"
@@ -397,8 +470,9 @@ def plan(state: State, pulls: Sequence[Pull], now: float, cfg: Settings) -> list
             announce(tracked, now)
             events.append(event("new_pr", cfg, pull.number, tracked))
         elif not pull.draft and (
+            # 被搁置的那个上出现了新的 commit
             (tracked.status == "parked" and head_changed)  # a new commit on one set aside
-            or tracked.status == "closed"  # someone reopened it
+            or tracked.status == "closed"  # someone reopened it / 有人重新打开了它
         ):
             announce(tracked, now)
             events.append(event("pr_updated", cfg, pull.number, tracked))
@@ -418,7 +492,10 @@ def plan(state: State, pulls: Sequence[Pull], now: float, cfg: Settings) -> list
 
 def resume(state: State, now: float, cfg: Settings) -> list[Event]:
     """Pull requests announced earlier and not answered: announce them again after a restart (the
-    terminal that heard the first time may be gone)."""
+    terminal that heard the first time may be gone).
+
+    更早通知过、还没回答的 pull request：重启之后再通知一次（第一次听到的那个终端，可能已经不在了）。
+    """
     events = []
     for number, tracked in sorted(state.prs.items()):
         if tracked.status == "pending" and not claimed(tracked, now):
@@ -441,7 +518,11 @@ def ack(
     state: State, number: int, result: str, note: str, now: float, head: str | None = None
 ) -> str:
     """Record the outcome. With `head`, only when that is still the pull request's newest commit:
-    what was reviewed must be what was merged, and the author may have pushed since."""
+    what was reviewed must be what was merged, and the author may have pushed since.
+
+    记录结果。带 `head` 时，只有它仍然是这个 pull request 最新的 commit 才记录：审阅的必须就是合并的，
+    而作者可能在这之后又推送过。
+    """
     tracked = state.prs.get(number)
     if tracked is None or tracked.status not in ("pending", "parked"):
         return "not_pending"
@@ -476,6 +557,7 @@ def watch(
     once: bool = False,
 ) -> int:
     stop = stop or threading.Event()
+    # 测试传入它自己的：它从不真的睡眠
     wait = wait or stop.wait  # a test passes its own: it never really sleeps
 
     def log(message: str) -> None:
@@ -518,6 +600,7 @@ def watch(
             with store.transaction() as state:
                 events = [] if announced_waiting else resume(state, now, cfg)
                 events += plan(state, pulls, now, cfg)
+                # 在写入状态之前就打印了：见模块文本
                 for ev in events:  # printed before the state is written: see the module text
                     emit(out, ev)
                 state.last_ok, state.last_error = now, None
@@ -531,6 +614,7 @@ def watch(
 
 
 # ---- command line ----------------------------------------------------------------------------
+# ---- 命令行 ----
 def default_repo(run: Runner = subprocess.run) -> str | None:
     proc = run(
         ["git", "remote", "get-url", "github"],

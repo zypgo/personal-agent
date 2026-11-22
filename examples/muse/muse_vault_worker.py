@@ -3,6 +3,11 @@
 
 Reuse the installed Qixu bridge, or load an explicitly SHA-256-verified export.
 Only Muse's official Vault helper injects credentials; normal proxy/TLS stay enabled.
+
+Muse 原生的工作者命令行；任务由原生 agent 执行，这个文件从不执行。
+
+复用已安装的 Qixu 桥，或者加载一份明确经过 SHA-256 校验的导出。只有 Muse 官方的 Vault 辅助程序才会注
+入凭据；正常的代理和 TLS 保持开启。
 """
 
 from __future__ import annotations
@@ -24,7 +29,10 @@ core = None
 
 
 class AdapterError(RuntimeError):
-    """Presentable adapter failures without credentials or remote bodies."""
+    """Presentable adapter failures without credentials or remote bodies.
+
+    可以直接展示的适配器失败信息，不含凭据或远程响应体。
+    """
 
 
 def load_core(path=None, expected_sha256=None):
@@ -53,6 +61,7 @@ def load_core(path=None, expected_sha256=None):
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     # Execute the verified bytes, not a second read that could change after verification.
+    # 执行经过验证的那些字节，而不是再读一次，因为那一次可能在验证之后变掉。
     exec(compile(raw, str(path), "exec"), module.__dict__)  # noqa: S102
     if getattr(module, "VERSION", None) != "pa-cloud-worker/1":
         raise AdapterError("Unsupported worker bridge protocol.")
@@ -78,6 +87,7 @@ def load_vault_helpers():
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     # Official helper imports may refer to sibling modules in the same installation.
+    # 官方辅助程序的导入，可能引用同一次安装里的兄弟模块。
     sys.path.insert(0, str(HELPERS))
     try:
         spec.loader.exec_module(module)
@@ -94,7 +104,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class BoundedResponse:
-    """Keep the official JSON reader while bounding its response.read calls."""
+    """Keep the official JSON reader while bounding its response.read calls.
+
+    保留官方的 JSON 读取器，同时限制它的 response.read 调用。
+    """
 
     def __init__(self, response):
         self.response, self.remaining = response, core.MAX_RESPONSE_BYTES
@@ -131,9 +144,11 @@ class VaultClient:
         self.agent_id, self.space_id = identifier(agent_id), identifier(space_id)
         self.offline = offline
         if offline:
+            # 本地诊断只需要身份绑定，绝不需要 Vault 辅助程序。
             return  # Local diagnostics need only the identity binding, never the Vault helper.
         self.authorize, self.decode = load_vault_helpers()
         # Default ProxyHandler and certificate validation are intentionally retained.
+        # 有意保留默认的 ProxyHandler 和证书校验。
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, method, action, payload=None):
@@ -203,6 +218,7 @@ class VaultClient:
             raise
         except Exception:
             # Helper/network errors may contain requests or secret surrogates. Never echo them.
+            # 辅助程序或网络的错误里，可能带有请求或秘密的替身。绝不回显它们。
             raise core.RequestError(
                 "Vault or network response unconfirmed; preserve the receipt and retry unchanged."
             ) from None
@@ -250,7 +266,10 @@ def has_owner_stop_proof(record, proof):
 
 
 class Dispatcher:
-    """Compatibility facade for Muse's existing ledger and CLI."""
+    """Compatibility facade for Muse's existing ledger and CLI.
+
+    为 Muse 现有的账本和命令行提供的兼容外观。
+    """
 
     def __init__(self, bridge):
         self._shared = core.WorkerDispatcher(

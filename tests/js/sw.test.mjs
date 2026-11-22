@@ -1,6 +1,8 @@
 // The service worker, run against a pretend browser: what it keeps, what it never touches, and what
 // it does when the network is gone. The one rule that matters is that /api/ (the conversation, the
 // pictures, the live stream) is never answered from a copy.
+// Service worker，在一个假的浏览器里运行：它保存什么、从不碰什么，以及网络断了之后它做什么。要紧的
+// 那条规则是，/api/（对话、图片、实时流）永远不会用一份副本来回答。
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -46,6 +48,7 @@ function boot({ version = "v1", stores = {} } = {}) {
     return new Response("fresh " + request.url, { status: state.status });
   };
   // In a worker "/" means this origin's page; Node's Request wants a whole address.
+  // 在 worker 里，"/" 指这个源的页面；Node 的 Request 要的是完整的地址。
   class WorkerRequest {
     constructor(url, init = {}) {
       this.url = new URL(url, ORIGIN).href;
@@ -81,6 +84,7 @@ test("installing keeps the page and its files, fetched fresh, then takes over at
   assert.ok(kept.includes("/static/app.js?v=abc123") && kept.includes("/static/style.css?v=abc123"));
   assert.equal(worker.state.skipped, 1);
   // Fetched past the browser's own cache, so a new version never keeps an old file.
+  // 绕过浏览器自己的缓存去取，这样新版本不会一直留着旧文件。
   assert.ok(worker.state.precached.length > 0 && worker.state.precached.every((r) => r.cache === "reload"));
 });
 

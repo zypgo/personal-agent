@@ -8,6 +8,13 @@
 #
 # Usage:  scripts/fetch_references.sh            # clone anything missing
 #         scripts/fetch_references.sh --update   # also fast-forward existing clones
+#
+# 把第三方的参考实现拉取到 ./references（被 git 忽略）。
+#
+# 为什么：实现一个不熟悉的能力之前，我们先研究维护活跃的开源项目（设计、依赖、已知问题），而不是从零写起。
+# 这里的任何东西都不会被收进我们的源码树；我们只读它们。固定的 commit 记录在 references/SOURCES.lock 里，以便追溯来源。
+#
+# 用法：scripts/fetch_references.sh 克隆缺少的；加 --update 还会把已有的克隆快进到最新。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -16,6 +23,7 @@ UPDATE=0
 [[ "${1:-}" == "--update" ]] && UPDATE=1
 
 # name | url | sparse paths (space separated, empty = shallow full clone) | why we read it
+# 名字 | 地址 | 稀疏检出的路径（用空格分隔，为空则浅克隆整个仓库）| 我们为什么读它
 REFS=(
   "openai-agents-python|https://github.com/openai/openai-agents-python.git||Engine we build on: Session protocol, RunState/HITL, MCP, guardrails, tracing"
   "claude-quickstarts|https://github.com/anthropics/claude-quickstarts.git||Anthropic reference implementation: managed-agents/daily-brief + autonomous-coding harness"
@@ -60,6 +68,7 @@ for entry in "${REFS[@]}"; do
   IFS='|' read -r name url sparse why <<<"$entry"
   dir="references/$name"
   # An interrupted clone leaves a .git dir without a valid HEAD; start over in that case.
+  # 被中断的克隆，会留下一个没有有效 HEAD 的 .git 目录；遇到这种情况就从头再来。
   if [[ -d "$dir/.git" ]] && ! git -C "$dir" rev-parse --verify -q HEAD >/dev/null 2>&1; then
     echo ">> $name: incomplete clone found, removing"
     rm -rf "$dir"

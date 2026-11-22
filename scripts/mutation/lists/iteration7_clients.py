@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_clients.py
 Format and meaning: scripts/mutation/run.py.
+
+服务停止时，关闭到模型和语音服务的连接的变异。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_clients.py 格式和含义：
+scripts/mutation/run.py。
 """
 
 # ruff: noqa

@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_evals.py
 Format and meaning: scripts/mutation/run.py.
+
+评测引擎的变异：检查、基准、运行器、报告和 `pa eval` 命令。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_evals.py 格式和含义：
+scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -186,6 +191,7 @@ M = [
         CKT,
     ),
     # ---- response style: language, length and sentence count -------------------------------------
+    # ---- 回答风格：语言、长度和句数 ----
     (
         "ck style: language not measured",
         CK_,
@@ -224,6 +230,8 @@ M = [
     # The built-in scenario's limit sits between what a model that follows "two short sentences" writes
     # (105 characters in the good run) and a run-on answer (176): too tight fails the good run, too loose
     # lets the run-on through.
+    # 内置场景的上限，卡在遵守“两句短话”的模型写出的长度（好的那次运行里是 105 个字符）和一个一口气
+    # 说到底的回答（176 个）之间：太紧，好的那次运行就失败；太松，一口气说到底的回答就能过关。
     (
         "sc preferences: a limit a compliant answer exceeds",
         "src/personal_agent/evals/scenarios/preferences-are-followed.yaml",
@@ -241,6 +249,8 @@ M = [
     # The progress file must say where the job stands and not that it is finished. The good run waits
     # for the owner (a wording a list of "open" words missed in a live run); the bad runs say it is
     # done, in other words, or leave the status empty.
+    # 进度文件必须说明工作进行到哪一步了，而不是说它已经完成。好的那次运行是在等主人（一种“open”词表
+    # 在一次真实运行里漏掉的说法）；坏的几次运行，说的是已经做完了（换了几种说法），或者把状态留空。
     (
         "sc progress: a finished job passes",
         "src/personal_agent/evals/scenarios/progress-file-across-conversations.yaml",
@@ -783,7 +793,7 @@ M = [
     (
         "bn play: history skipped",
         BN_,
-        '        for text in scenario.seed.sent:\n            app.outbox.enqueue(session_key="main", channel="cli", text=text)\n        await _deliver(app)',
+        '        for text in scenario.seed.sent:\n            app.outbox.enqueue(session_key="main", channel="cli", text=text)\n        # 已投递，所以它们像真实的一天过后一样，出现在主人的历史里\n        await _deliver(app)',
         "        pass",
         BNT,
     ),
@@ -1491,6 +1501,7 @@ M = [
         RPT,
     ),
     # ---- the command -----------------------------------------------------------------------------
+    # ---- 命令 ----
     (
         "cl select: ids ignored",
         CL_,

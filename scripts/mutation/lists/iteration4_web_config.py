@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration4_web_config.py
 Format and meaning: scripts/mutation/run.py.
+
+迭代 4b 的变异：网页的配置、doctor 检查和插件渠道。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration4_web_config.py 格式和含
+义：scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -216,6 +221,7 @@ M = [
     ),
     # ---- pa web
     # The pairing link is built twice: by `pa web pair` (and connect) and by `pa web open`.
+    # pa web 配对链接构建了两次：一次在 `pa web pair`（和 connect）里，一次在 `pa web open` 里。
     (
         "web: link in the query",
         W,
@@ -417,6 +423,7 @@ M = [
         CHANS,
     ),
     # ---- plugin channels
+    # ---- 插件渠道 ----
     (
         "plugins: reserved names ignored",
         PR,

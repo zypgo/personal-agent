@@ -34,10 +34,16 @@ function cardSignature(card) {
   const data = card.data || {}, task = data.task || {};
   // Progress in an unrelated parallel step must not erase an answer being typed.
   // The operation's own version, state, permissions and frozen content still invalidate it.
+  // 一个无关的并行步骤里的进展，不能抹掉正在输入的回答。这次操作自己的版本、状态、权限和冻结的内容，
+  // 仍然会让它失效。
   return JSON.stringify({ ...card, data: { ...data, task: { id: task.id, title: task.title, revision: task.revision, plan_hash: task.plan_hash } } });
 }
 
-/** No URL, verb, or extra request field supplied by a model is interpreted here. */
+/**
+ * No URL, verb, or extra request field supplied by a model is interpreted here.
+ *
+ * 这里不会解释模型提供的任何 URL、动词或额外的请求字段。
+ */
 export function workspaceRequest(action, target, payload, routing = {}) {
   switch (action) {
     case "create_space": return post("/api/v3/spaces", payload);
@@ -68,7 +74,11 @@ export function workspaceRequest(action, target, payload, routing = {}) {
   }
 }
 
-/** Native approvals retain the precise revision/hash/attempt the person actually reviewed. */
+/**
+ * Native approvals retain the precise revision/hash/attempt the person actually reviewed.
+ *
+ * 原生审批保留这个人实际审阅过的确切修订版本、哈希和尝试。
+ */
 export function nativeCardRequest(card, action, input = {}) {
   if (!can(card, action)) throw new Error("这条待办已变化，请刷新后查看。");
   const data = card.data || {}, task = data.task || {};
@@ -110,7 +120,11 @@ function makeNode(doc, tag, text = "", className = "") {
   return node;
 }
 
-/** A greeting that follows the clock, so the first sentence of the day sounds like a person. */
+/**
+ * A greeting that follows the clock, so the first sentence of the day sounds like a person.
+ *
+ * 一句跟着时钟走的问候，让一天里的第一句话，听起来像一个人说的。
+ */
 export function greeting(hour) {
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) return "你好";
   if (hour < 5) return "夜深了";
@@ -181,6 +195,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   const sections = {};
   for (const [key, title] of BOARD_SECTIONS) {
     // Tasks that are over pile up, so that section starts shut.
+    // 已经结束的任务会越积越多，所以那一节默认是收起的。
     const folded = key === "done";
     const section = node(folded ? "details" : "section", "", "task-section");
     section.dataset.section = key; section.hidden = true;
@@ -235,6 +250,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     control.name = name;
     if (options.options) for (const [key, title] of options.options) { const option = node("option", title); option.value = key; control.append(option); }
     else {
+      // textarea 的 type 是只读的
       if (!options.multiline) control.type = options.type || "text"; // a textarea's type is read-only
       control.maxLength = options.maxLength ?? 16000; control.autocomplete = "off";
     }
@@ -263,6 +279,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   function requireFreshReview(entry, text) {
     // A read already in flight may describe the state before this failed request. Only a
     // later successful read may recreate the card, with fresh state and permissions.
+    // 一次已经在途中的读取，描述的可能是这次失败请求之前的状态。只有之后成功的读取，才可以重新创建
+    // 卡片，带着新的状态和权限。
     recheckAfter.set(entry.card.id, serial);
     message(entries.get(entry.card.id) || entry, text, true);
   }
@@ -278,6 +296,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       if (memberNames === null && cards.some(card => ["agent_plan", "agent_result"].includes(card.kind) || card.data?.execution_kind === "agent")) {
         try {
           // Resolve only names visible in this same space, never the private review space.
+          // 只解析在这同一个空间里看得见的名字，绝不解析私有的审阅空间。
           const members = await api("/api/v3/members");
           memberNames = new Map((members.members || []).map(member => [member.principal_id || member.id, member.display_name]));
         } catch { memberNames = new Map(); }
@@ -287,22 +306,27 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       for (const [id, entry] of entries) if (!wanted.has(id)) { disableEntry(entry); entries.delete(id); }
       const nodeFor = card => {
         // A task's "how long ago" is part of what it shows, so it is read again once a minute.
+        // 一个任务的“多久以前”是它显示内容的一部分，所以每分钟重新读一次。
         const signature = cardSignature(card) + (isTask(card) ? `|${Math.floor(now() / 60)}` : "");
         let entry = entries.get(card.id);
         const reviewedAgain = recheckAfter.has(card.id) && turn > recheckAfter.get(card.id) && !inFlight.has(card.id);
         // Keep a form only while the server still advertises exactly the same operation.
+        // 只有服务器仍然声明着完全相同的操作时，才保留一个表单。
         if (!entry || entry.signature !== signature || reviewedAgain) {
           if (entry) disableEntry(entry);
           entry = { card, signature, active: true, busy: false, controls: [], privateControls: [], node: isTask(card) ? node("li", "", "task-row") : node("article", "", "assistant-card"), message: node("p", "", "assistant-hint") };
+          // 这样“去处理它”就能把人带到它那里
           if (!isTask(card)) entry.node.tabIndex = -1; // so "go and handle it" can bring the person to it
           entries.set(card.id, entry); renderCard(entry);
           if (reviewedAgain) recheckAfter.delete(card.id);
           // Refresh recovery or a new signature cannot unlock a request still being sent.
+          // 刷新恢复或者新的签名，都不能解锁一个仍在发送中的请求。
           if (inFlight.has(card.id) || recheckAfter.has(card.id)) lock(entry);
         }
         return entry.node;
       };
       // The chat gets the cards that wait for a decision, the board the tasks.
+      // 聊天拿到等待决定的卡片，看板拿到任务。
       const chatCards = cards.filter(card => !isTask(card)), taskCards = cards.filter(isTask);
       const chatNodes = chatCards.map(nodeFor);
       const groups = { active: [], done: [] };
@@ -336,6 +360,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       status.textContent = boardStatus.textContent = "待办暂时无法更新，请稍后重试。";
       retryButton.hidden = false;
       // Keep the content to review, but never allow an action on an unverified stale view.
+      // 保留要审阅的内容，但绝不允许对一个未经验证的过期视图执行操作。
       for (const entry of entries.values()) { disableEntry(entry); entry.signature = ""; }
       onChange(0);
     } finally {
@@ -365,7 +390,11 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     return item;
   }
 
-  /** Bring the person to a card in the chat: show the chat, scroll to the card, put focus on it. */
+  /**
+   * Bring the person to a card in the chat: show the chat, scroll to the card, put focus on it.
+   *
+   * 把人带到聊天里的一张卡片：显示聊天、滚动到这张卡片、把焦点放上去。
+   */
   function reveal(id) {
     const entry = entries.get(id);
     if (!alive || !entry || isTask(entry.card)) return false;
@@ -379,6 +408,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       setTimeout(() => entry.node.classList.remove("flash"), 1600);
     };
     // The chat may have been behind a tab a moment ago: let it take its place first.
+    // 聊天刚才可能还在一个标签页的后面：先让它回到原位。
     const view = doc.defaultView;
     if (typeof view?.requestAnimationFrame === "function") view.requestAnimationFrame(go); else go();
     return true;
@@ -479,7 +509,11 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     return names.length > 2 ? `${names[0]} 等 ${names.length} 位` : names.join("、");
   }
 
-  /** The last thing a running task said about itself, one line of it. */
+  /**
+   * The last thing a running task said about itself, one line of it.
+   *
+   * 一个正在运行的任务，关于它自己说的最后一句话，取其中一行。
+   */
   function latestProgress(task) {
     for (const step of [...(task.steps || [])].reverse()) {
       const said = currentAttempt(step)?.progress_text || step.progress_text;
@@ -488,7 +522,11 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     return "";
   }
 
-  /** A result in words: set like the rest of the conversation, and copyable in one press. */
+  /**
+   * A result in words: set like the rest of the conversation, and copyable in one press.
+   *
+   * 用文字写的结果：排版和对话的其余部分一样，一次按键就能复制。
+   */
   function renderResult(parent, result) {
     const text = typeof result === "string" ? result : txt(result?.text) || txt(result?.summary);
     if (!text) {
@@ -505,7 +543,11 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     parent.append(body, copy);
   }
 
-  /** A task on the board: one line while closed, the steps and what they handed back once opened. */
+  /**
+   * A task on the board: one line while closed, the steps and what they handed back once opened.
+   *
+   * 看板上的一个任务：收起时一行，展开之后是各个步骤和它们交回的东西。
+   */
   function renderTask(entry) {
     const { card } = entry, data = card.data || {}, task = data.task || {}, kind = data.execution_kind;
     const thread = threadOf(task), body = node("div", "", "task-body");
@@ -534,6 +576,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     }
     if (task.state === "uncertain") body.prepend(node("p", "不确定有没有执行成功。", "assistant-impact"));
     // With nothing inside there is nothing to open: the row is then just a line.
+    // 里面什么都没有，就没有什么可展开的：这一行就只是一行。
     const open = body.children.length > 0;
     const item = node(open ? "details" : "div", "", `task-item${open ? "" : " flat"}`), head = node(open ? "summary" : "div", "", "task-head");
     const dot = node("span", "", "task-dot"); dot.setAttribute("aria-hidden", "true");
@@ -550,6 +593,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       head.append(createProductIcon(doc, "chevron"));
       item.open = openTasks.has(card.id);
       // A reread of the same task builds it again; the person's open and shut choices survive.
+      // 再读一次同一个任务，会把它重新构建一遍；这个人的展开和收起选择会保留下来。
       item.addEventListener("toggle", () => { if (item.open) openTasks.add(card.id); else openTasks.delete(card.id); });
     }
     item.append(head);
@@ -577,6 +621,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   }
 
   // Workspace forms and the execution fence follow below.
+  // 工作区表单和执行栅栏在下面。
   async function context() {
     if (!me) {
       const response = await api("/api/v3/me");
@@ -675,14 +720,18 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       if (!alive) return;
       const changedOwnMembership = execution.action === "change_member" && execution.payload.principal_id === me?.principal?.id;
       // Taking an invitation lands them in a project: say which, and (below) go there.
+      // 接受一个邀请，会把他们带进一个项目：说明是哪个，并且（在下面）去那里。
       const project = execution.action === "accept_project_invite" && response?.space?.id ? response : null;
       const done = project ? (project.joined === false ? `你已经在「${project.space.name}」里了。` : `已加入「${project.space.name}」。`) : "操作已完成。";
       // The response may contain credentials. They are never included in complete or chat.
+      // 响应里可能含有凭据。它们绝不会被放进 complete 或 chat。
       showSecret(execution.action, response || {});
       me = null; memberNames = null;
       message(entry, done); onNotice(done);
       // The old proposal's membership snapshot is intentionally no longer authorized.
       // Do not issue a guaranteed forbidden complete/read from a space the user has left.
+      // 旧提议的成员快照，有意不再被授权。不要从用户已经离开的空间，发出一个注定被禁止的 complete
+      // 或读取。
       if (changedOwnMembership) {
         suppressed.add(entry.card.id);
         if (execution.payload.revoke) { destroy(); onContextChanged({ leftSpace: true }); }
@@ -700,7 +749,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       if (!alive || error?.name === "AbortError") return;
       const definite = !received && error.status >= 400 && error.status < 500;
       if (execution?.execution_id) {
-        try { await api(`${base}/complete`, { method: "POST", json: { execution_id: execution.execution_id, outcome: definite ? "failed" : "uncertain" } }); } catch { /* The persisted begin still prevents a second execution. */ }
+        try { await api(`${base}/complete`, { method: "POST", json: { execution_id: execution.execution_id, outcome: definite ? "failed" : "uncertain" } }); } catch { /* The persisted begin still prevents a second execution. / 已经持久化的 begin，仍然会阻止第二次执行。 */ }
       }
       message(entry, definite ? "没有完成，请刷新看看。要改的话，告诉助理重新准备。" : "没收到结果，请刷新看看。", true);
     } finally {

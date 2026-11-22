@@ -117,6 +117,7 @@ test("the stream dispatches preview snapshots without advancing the history curs
   first.listeners.get("drafts")({ data: JSON.stringify({ drafts: [] }) });
   first.listeners.get("assistant_changed")({ data: "{}" });
   assert.equal(changed.length, 1);
+  // 被替换掉的那个连接里排队的回调，已经过期了
   assert.equal(seen.length, 1); // a queued callback from the replaced connection is stale
   live.stop();
 });

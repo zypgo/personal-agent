@@ -1,4 +1,8 @@
-/** V4 UI boundaries. Worker credentials are one-time mutation responses, never cached. */
+/**
+ * V4 UI boundaries. Worker credentials are one-time mutation responses, never cached.
+ *
+ * V4 界面边界。工作者凭据是一次性的变更响应，绝不缓存。
+ */
 export type AgentKind = "grok" | "muse" | "personal_agent" | "codex" | "cursor";
 export type WakeMode = "manual" | "grok_routine" | "native_schedule" | "verified_hook";
 export interface Agent {
@@ -22,7 +26,11 @@ export interface Step {
 }
 export interface Question { id: string; step_id: string; attempt_id: string; text: string; choices: string[]; state: "open" | "answered" | "closed"; answer?: string; }
 export interface Wake { id: string; wake_id?: string; agent_id: string; step_id: string; state: string; claimed_at?: number | null; can_confirm_stopped?: boolean; }
-/** Where a task stands as a thread. `need` is what the owner has to do for it to move on, if anything. */
+/**
+ * Where a task stands as a thread. `need` is what the owner has to do for it to move on, if anything.
+ *
+ * 一个任务作为线索，处在什么位置。`need` 是主人要做什么，它才能往下走，如果有的话。
+ */
 export type ThreadPhase = "needs_you" | "running" | "done" | "closed" | "archived";
 export interface Thread {
   phase: ThreadPhase; label: string; need: "approve" | "answer" | "accept" | "check" | null;

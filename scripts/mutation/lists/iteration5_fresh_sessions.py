@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration5_fresh_sessions.py
 Format and meaning: scripts/mutation/run.py.
+
+迭代 5 的变异：每次唤醒一个新对话、过去的消息和任务索引。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration5_fresh_sessions.py 格式
+和含义：scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -20,6 +25,7 @@ TTJ = [*TT, "tests/test_memory_journal.py"]
 
 M = [
     # ---- who starts a new conversation ---------------------------------------------------
+    # ---- 谁来开启新对话 ----
     (
         "ru new: approval answer starts over",
         RU,
@@ -105,6 +111,7 @@ M = [
         ["tests/test_fresh_sessions.py", "tests/test_compaction.py"],
     ),
     # ---- what the owner was last told ----------------------------------------------------
+    # ---- 主人最后被告知了什么 ----
     (
         "ru recent: recited to the owner",
         RU,
@@ -223,6 +230,7 @@ M = [
     ),
     ("in tasks: not fenced", IN, 'fenced("open_tasks", tasks.strip())', "tasks.strip()", TT),
     # ---- the task list --------------------------------------------------------------------
+    # ---- 任务列表 ----
     (
         "me tasks: symlinked folder followed",
         ST,
@@ -255,6 +263,9 @@ M = [
     # `MemoryJournal.entries` skips it, and `MemoryJournal.disk` raises for it), so deleting either
     # check alone changes nothing a test can observe (an equivalent mutant). The behaviour is pinned
     # by `test_only_markdown_files_directly_in_the_folder_count`.
+    # 这里没有针对“跟随符号链接的笔记”的变异：它在两层里都被拒绝（`MemoryJournal.entries` 里的列表跳
+    # 过它，`MemoryJournal.disk` 对它抛出异常），所以单独删掉任何一层检查，测试都观察不到变化（一个
+    # 等价变异体）。这个行为由 `test_only_markdown_files_directly_in_the_folder_count` 固定住。
     (
         "me tasks: folders listed",
         ST,

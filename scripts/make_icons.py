@@ -9,6 +9,16 @@ filled with a linear gradient. Anything else stops the script, rather than being
 The "any" icons keep the tile as the SVG draws it, with its margin and transparent rounded corners.
 The maskable and iOS icons run the tile's colour out to the edge, because the system cuts its own
 corners (iOS also fills transparency with black), and leave the faint outline off.
+
+根据 `icon.svg` 画出网页用的 PNG 图标。只用标准库；输出会提交进仓库。
+
+    uv run python scripts/make_icons.py
+
+`icon.svg` 是唯一的来源。读取它时，只认它实际用到的东西：圆角矩形（用线性渐变填充，或者只有轮廓），
+以及由绝对坐标的 M、L、C 和 Z 命令组成的路径，用线性渐变填充。别的东西一律让脚本停下，而不是画错。
+
+“any”图标保持 SVG 里画的那块磁贴的样子，带着它的边距和透明的圆角。可遮罩的图标和 iOS 图标，把磁贴的
+颜色一直铺到边缘，因为系统会自己裁出圆角（iOS 还会把透明区域填成黑色），并且不带那圈淡淡的轮廓。
 """
 
 from __future__ import annotations
@@ -23,12 +33,14 @@ from pathlib import Path
 
 STATIC = Path(__file__).resolve().parent.parent / "src/personal_agent/channels/web/static"
 SVG_NS = "{http://www.w3.org/2000/svg}"
+# 每个像素的子扫描线数；一行上的覆盖率是精确的
 ROWS_PER_PIXEL = 8  # sub-scanlines per pixel; coverage along a row is exact
 CURVE_STEPS = 32
 
 Point = tuple[float, float]
 Contour = list[Point]
 Colour = tuple[float, float, float]
+# 直通的（没有预乘的）RGBA，0-255 和 0-1
 Pixel = tuple[float, float, float, float]  # straight (not premultiplied) RGBA, 0-255 and 0-1
 
 
@@ -37,6 +49,7 @@ class UnsupportedSvg(ValueError):
 
 
 # ---- reading the SVG ----------------------------------------------------------------------------
+# ---- 读取 SVG ----
 def colour(text: str) -> Colour:
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", text):
         raise UnsupportedSvg(f"colour {text!r}: only #rrggbb is drawn")
@@ -105,7 +118,7 @@ def path_contours(data: str) -> list[Contour]:
 
 
 def rounded_rect(x: float, y: float, w: float, h: float, radius: float) -> Contour:
-    """Clockwise outline of a rectangle with round corners."""
+    """Clockwise outline of a rectangle with round corners.  圆角矩形的顺时针轮廓。"""
     points: Contour = []
     corners = [
         (x + w - radius, y + radius, -90),
@@ -123,7 +136,10 @@ def rounded_rect(x: float, y: float, w: float, h: float, radius: float) -> Conto
 
 # ---- drawing ------------------------------------------------------------------------------------
 def coverage(contours: list[Contour], size: int, scale: float) -> list[list[float]]:
-    """How much of each pixel the shape covers (non-zero winding), row by row."""
+    """How much of each pixel the shape covers (non-zero winding), row by row.
+
+    形状覆盖每个像素的多少（非零环绕规则），一行一行地算。
+    """
     edges = []
     for contour in contours:
         for (x0, y0), (x1, y1) in zip(contour, contour[1:] + contour[:1], strict=True):
@@ -131,6 +147,7 @@ def coverage(contours: list[Contour], size: int, scale: float) -> list[list[floa
                 edges.append((x0 * scale, y0 * scale, x1 * scale, y1 * scale))
     rows: list[list[float]] = []
     for row in range(size):
+        # 整像素区间用的差分数组
         full = [0.0] * (size + 2)  # difference array for runs of whole pixels
         part = [0.0] * (size + 1)
         for k in range(ROWS_PER_PIXEL):
@@ -178,7 +195,10 @@ def over(base: Pixel, paint: Colour, alpha: float) -> Pixel:
 
 
 def render(svg: Path, size: int, *, bleed: bool) -> bytes:
-    """RGBA rows of the icon at `size` pixels. `bleed` runs the tile to the edge, no outline."""
+    """RGBA rows of the icon at `size` pixels. `bleed` runs the tile to the edge, no outline.
+
+    图标在 `size` 像素下的 RGBA 行。`bleed` 会把磁贴铺到边缘，没有轮廓。
+    """
     root = ET.parse(svg).getroot()  # noqa: S314 - the repo's own icon.svg, not untrusted input
     view = [float(n) for n in root.get("viewBox", "").split()]
     if len(view) != 4 or view[0] != 0 or view[1] != 0 or view[2] != view[3]:
@@ -208,7 +228,7 @@ def render(svg: Path, size: int, *, bleed: bool) -> bytes:
         if tag == "rect":
             x, y, w, h = (float(element.get(n, "0")) for n in ("x", "y", "width", "height"))
             radius = float(element.get("rx", "0"))
-            if element.get("stroke"):  # the faint outline round the tile
+            if element.get("stroke"):  # the faint outline round the tile / 磁贴周围那圈淡淡的轮廓
                 if bleed:
                     continue
                 edge = float(element.get("stroke-width", "1")) / 2
@@ -231,7 +251,7 @@ def render(svg: Path, size: int, *, bleed: bool) -> bytes:
 
     rows = bytearray()
     for line in canvas:
-        rows.append(0)  # PNG filter: none
+        rows.append(0)  # PNG filter: none / PNG 过滤器：无
         for r, g, b, a in line:
             rows += bytes((round(r), round(g), round(b), round(a * 255)))
     return bytes(rows)
@@ -254,7 +274,9 @@ def png(size: int, data: bytes) -> bytes:
 ICONS = [
     ("icon-192.png", 192, False),
     ("icon-512.png", 512, False),
+    # 系统会自己裁圆角，所以它必须铺满到边
     ("icon-maskable-512.png", 512, True),  # the system rounds it, so it must be full-bleed
+    # iOS 也会裁圆角，并且把透明区域填成黑色
     ("apple-touch-icon.png", 180, True),  # iOS rounds it too, and fills transparency with black
 ]
 

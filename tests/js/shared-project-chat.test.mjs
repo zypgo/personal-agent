@@ -8,6 +8,8 @@ import { Store } from "../../src/personal_agent/channels/web/static/store.js";
 // The chat page when the conversation is shared: what a person is told when their access changes,
 // what a visitor can do, and how what other people said is shown. The real page script runs here,
 // with its network and its browser replaced by things a test can answer for.
+// 对话被共享时的聊天页面：一个人的访问权限变化时他们会被告知什么、访客能做什么，以及别人说的话怎么
+// 显示。这里运行的是真实的页面脚本，它的网络和浏览器，换成了测试可以作答的替身。
 
 class Element extends FakeElement {
   constructor(tag) {
@@ -99,9 +101,11 @@ function chat({ search = "", respond = async () => ({}), whoami = async () => ac
 }
 
 // The page builds its objects where it runs; to compare them with plain ones, look at their JSON.
+// 页面在运行它的地方构建自己的对象；要和普通对象比较，就看它们的 JSON。
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // ---- who is told what when access changes -----------------------------------------------------------
+// ---- 访问权限变化时，谁被告知什么 ----
 
 test("a request refused as 401 means this device is signed out, and says so without asking anyone", async () => {
   const c = chat(); c.page.attach();
@@ -131,6 +135,7 @@ test("a 403 from a browser that really is signed out still says the device signe
 test("a 403 for someone who is still in the project only re-reads what they may do, and reopens the stream", async () => {
   const c = chat({ search: "?space=space-p", respond: async path => path === "/api/v3/me" ? account("viewer") : path === "/api/v3/members" ? { members } : {} });
   const view = c.page.attach();
+  // 页面打开时，他们被允许做什么
   c.page.applyRole("member"); // what they were allowed when the page opened
   c.page.lostAccess(403); await settle();
   assert.equal(c.page.ui, view, "still in the conversation");
@@ -176,6 +181,7 @@ test("an address with no one signed in still asks to pair", async () => {
 });
 
 // ---- what a visitor can do ----------------------------------------------------------------------------
+// ---- 访客能做什么 ----
 
 test("a visitor can read the conversation, but the box to write in is shut and says why", () => {
   const c = chat(), { composer } = c.page.attach();
@@ -256,6 +262,7 @@ test("a decision refused as 401 does sign the device out", async () => {
 });
 
 // ---- the welcome -----------------------------------------------------------------------------------------
+// ---- 欢迎页 ----
 
 test("arriving from an invitation says where you are once, and tidies the address", () => {
   const c = chat({ search: "?space=space-p&joined=member" }); c.page.attach();
@@ -280,6 +287,7 @@ test("without an invitation there is no welcome and the address is left alone", 
 });
 
 // ---- who said what -----------------------------------------------------------------------------------------
+// ---- 谁说了什么 ----
 
 test("what other people in the project said is on their side with their name, and what I said is on mine", async () => {
   const c = chat({ respond: async path => path === "/api/v3/members" ? { members } : {} });
@@ -311,6 +319,7 @@ test("a person is named when they start talking, and again after someone else di
   const first = said(1, "bob", "第一句"), second = said(2, "bob", "第二句"), mine = said(3, "me", "我说"), again = said(4, "bob", "我又说");
   const line = [first, second, mine, again], voices = line.map(turn => c.page.speakerOf({ turn }));
   // The first line of a group has a face and a name; the lines after it in the same group do not.
+  // 一组的第一行有头像和名字；同一组里它后面的几行没有。
   const drawn = line.map((turn, at) => {
     const starts = !c.page.sameGroup(voices[at - 1], voices[at]), ends = !c.page.sameGroup(voices[at], voices[at + 1]);
     return toHtml(c.page.turnNode(turn, starts, ends));

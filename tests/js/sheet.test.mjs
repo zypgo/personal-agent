@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test";
 import { dismissSheet, presentSheet } from "../../src/personal_agent/channels/web/static/sheet.js";
 
 // A dialog with just enough of the platform: open state, listeners, a style bag and the ways out.
+// 一个对话框，只有刚好够用的平台能力：打开状态、监听器、一个样式袋和退出的各种方式。
 class Dialog {
   constructor() {
     this.open = false; this.dataset = {}; this.className = "sheet"; this.offsetHeight = 400; this.closes = 0; this.shown = 0;
@@ -135,6 +136,8 @@ test("touching a title-bar control preserves its click target instead of capturi
   const control = { closest: () => control };
   // Capturing at the header retargets the subsequent pointerup and click to that header,
   // so the close button inside it would never receive its activation on a touch screen.
+  // 在页头上捕获，会把随后的 pointerup 和 click 重定向到那个页头，所以它里面的关闭按钮，在触屏上永
+  // 远收不到它的激活。
   s.touch("pointerdown", 100, 0, { target: control });
   s.touch("pointermove", 260, 100, { target: control });
   s.touch("pointerup", 260, 100, { target: control });

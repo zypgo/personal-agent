@@ -1,5 +1,7 @@
 // markdown-it supplies bounded syntax tokens. This renderer only constructs allowlisted DOM
 // elements with textContent: it never consumes HTML and never loads a model-supplied image.
+// markdown-it 提供有界的语法 token。这个渲染器只构造白名单里的 DOM 元素，并用 textContent：它从不消
+// 费 HTML，也从不加载模型提供的图片。
 import { MAX_CHARS, parseInline, parseMarkdown, safeUrl } from "./markdown-parser.js";
 export { MAX_CHARS, parseInline, parseMarkdown, safeUrl };
 
@@ -57,6 +59,7 @@ function inlineNodes(doc, nodes) {
         const url = new URL(href);
         if (url.protocol !== "mailto:" && plain(node.kids).trim() !== node.href.trim()) {
           // where it really goes, in case the words say something else
+          // 它真正去往的地方，以防文字说的是别的
           const host = el(doc, "span", "host");
           host.textContent = url.hostname.replace(/^www\./, "");
           out.push(host);
@@ -65,6 +68,7 @@ function inlineNodes(doc, nodes) {
       }
       case "image": {
         // never loaded: only said what it was, and where
+        // 从不加载：只说明它是什么，和它在哪里
         const href = safeUrl(node.href);
         const label = el(doc, "span", "image-ref");
         label.textContent = node.alt ? `图片：${node.alt}` : "图片";
@@ -159,7 +163,11 @@ function blockNodes(doc, blocks) {
   return out;
 }
 
-/** A fragment of `doc` showing `source`. Nothing in it can run, load or navigate on its own. */
+/**
+ * A fragment of `doc` showing `source`. Nothing in it can run, load or navigate on its own.
+ *
+ * `doc` 的一个片段，显示 `source`。其中没有任何东西能自己运行、加载或导航。
+ */
 export function renderMarkdown(doc, source) {
   const fragment = doc.createDocumentFragment();
   for (const node of blockNodes(doc, parseMarkdown(source))) fragment.append(node);

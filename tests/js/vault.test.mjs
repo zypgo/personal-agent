@@ -89,6 +89,7 @@ const buttons = (root, text) => find(root, "button").filter((el) => el.textConte
 const text = (root) => root.textContent;
 
 // ---- the small things ---------------------------------------------------------------------------
+// ---- 那些小东西 ----
 test("a note's properties are not part of what is read", () => {
   assert.equal(bodyOf("---\ntype: person\ntags: [a]\n---\n# 张三\n正文"), "# 张三\n正文");
   assert.equal(bodyOf("没有属性\n---\n这条线不是属性"), "没有属性\n---\n这条线不是属性");
@@ -147,6 +148,7 @@ test("labels never show internal names", () => {
 });
 
 // ---- the page --------------------------------------------------------------------------------------
+// ---- 页面 ----
 test("opening the page shows the count, the folders and the notes", async () => {
   const { ui, get, calls } = setup();
   await ui.load();
@@ -250,6 +252,7 @@ test("results that arrive after the space changed are dropped", async () => {
 });
 
 // ---- reading a note --------------------------------------------------------------------------------
+// ---- 读一条笔记 ----
 test("a note opens with its title, where it is, what it is and what it links to", async () => {
   const { ui, get } = setup();
   await ui.load();
@@ -355,7 +358,11 @@ test("catching up does not steal the cursor or scroll the page", async () => {
 });
 
 // ---- writing ---------------------------------------------------------------------------------------
-/** A server that keeps what was saved, so that reading again gives the saved note back. */
+/**
+ * A server that keeps what was saved, so that reading again gives the saved note back.
+ *
+ * 一个会保留已保存内容的服务器，这样再读一次，就能拿回保存过的那条笔记。
+ */
 function keeping(saved, start = note()) {
   let current = start;
   return {
@@ -530,6 +537,7 @@ test("a name that is taken is reported as it is", async () => {
 });
 
 // ---- looking back ----------------------------------------------------------------------------------
+// ---- 回顾 ----
 const versions = [
   { id: 9, action: "replace", actor: "agent", created_at: 1700000100, restorable: true, text: "# 张三\n旧版", truncated: false },
   { id: 7, action: "create", actor: "user", created_at: 1700000000, restorable: false, text: "", truncated: false },

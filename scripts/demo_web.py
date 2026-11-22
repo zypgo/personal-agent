@@ -7,6 +7,15 @@ The second form (run while the first is serving) puts a new action in front of t
 how to try the Allow / Decline card. The demo's home is a temporary folder unless `--home` is given,
 and it never touches your agent's data: its "model" only replays canned answers, whatever you ask.
 To try the page on a phone, use `--host 0.0.0.0` and a name from `--allow-host`.
+
+不用 API 密钥就能看到网页：真实的服务器、真实的页面，配一个照剧本说话的模型。
+
+    uv run python scripts/demo_web.py --home /tmp/pa-demo # 然后打开它打印出来的链接
+    uv run python scripts/demo_web.py --home /tmp/pa-demo --ask "git push origin main"
+
+第二种写法（在第一个还在运行时执行）会把一个新的操作放到主人面前，这是试用“允许 / 拒绝”卡片的办法。
+除非给了 `--home`，演示用的家目录是个临时文件夹，它从不碰你的 agent 的数据：它的“模型”只会重放预先备
+好的回答，不管你问什么。想在手机上试这个页面，用 `--host 0.0.0.0` 加上 `--allow-host` 里的一个名字。
 """
 
 from __future__ import annotations
@@ -99,14 +108,20 @@ class Thoughtful(ScriptedModel):
 
 
 class Voice:
-    """Stands in for transcription: whatever was said, it heard this."""
+    """Stands in for transcription: whatever was said, it heard this.
+
+    代替语音转写：不管说了什么，它听到的都是这句。
+    """
 
     async def transcribe(self, data: bytes, *, mime: str, name: str = "") -> str:
         return "这是录音里说的话"
 
 
 def scripted(think_s: float, first: int = 0) -> Thoughtful:
-    """Each answer is preceded by a look at the agent's memory (so a tool shows in the status)."""
+    """Each answer is preceded by a look at the agent's memory (so a tool shows in the status).
+
+    每个回答之前，先看一眼 agent 的记忆（这样状态里就能看到有工具在运行）。
+    """
     steps: list[Any] = []
     answers = ANSWERS[first % len(ANSWERS) :] + ANSWERS[: first % len(ANSWERS)]
     for index, text in enumerate(itertools.islice(itertools.cycle(answers), 200)):
@@ -127,6 +142,7 @@ def open_app(home: Path, args: argparse.Namespace) -> App:
         ),
         runtime=RuntimeConfig(poll_s=0.1, concurrency=2),
     )
+    # 一份剧本：每个问题得到下一个回答
     model = scripted(args.think, args.first)  # one script: each question gets the next answer
     return build_app(
         home=home,
@@ -140,7 +156,11 @@ def open_app(home: Path, args: argparse.Namespace) -> App:
 
 def seed(app: App, bulk: int = 0) -> None:
     """A little history, including an older day, and one action waiting for a yes (once per home).
-    `bulk` adds that many plain older messages, to try scrolling back through a long history."""
+    `bulk` adds that many plain older messages, to try scrolling back through a long history.
+
+    一小段历史，包括更早的一天，和一个等着确认的操作（每个家目录只做一次）。`bulk` 会加上这么多条普
+    通的旧消息，用来试试在很长的历史里往回滚动。
+    """
     if app.db.scalar("SELECT COUNT(*) FROM transcript"):
         return
     now = app.clock.now()
@@ -159,7 +179,11 @@ def seed(app: App, bulk: int = 0) -> None:
 
 def seed_tasks(app: App) -> None:
     """Tasks in every state the page shows: a plan to confirm, one working, one asking, one handed
-    back, one done, and a computer task waiting for a yes (once per home; synthetic text only)."""
+    back, one done, and a computer task waiting for a yes (once per home; synthetic text only).
+
+    页面会显示的每种状态的任务：一个待确认的计划、一个在执行的、一个在提问的、一个已交回的、一个完成
+    的，还有一个等着确认的电脑任务（每个家目录只做一次；只用合成的文字）。
+    """
     store = app.orchestration
     if store is None or store.list_agents("owner"):
         return
@@ -316,7 +340,10 @@ def seed_tasks(app: App) -> None:
 
 
 def ask(app: App, command: str, text: str = "要运行这个吗？") -> None:
-    """Put an action in front of the owner, the way a paused run does."""
+    """Put an action in front of the owner, the way a paused run does.
+
+    把一个操作放到主人面前，就像一次暂停的运行那样。
+    """
     [approval] = app.approvals.create(
         f"demo-{time.time_ns()}", "main", [PendingCall("c1", "shell", command)]
     )

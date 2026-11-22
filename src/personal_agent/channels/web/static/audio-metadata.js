@@ -1,6 +1,11 @@
 // Reading a chosen file's duration works on HTTP too; it never requests a microphone or plays it.
+// 读取所选文件的时长，在 HTTP 下也能用；它从不请求麦克风，也不播放它。
 
-/** Resolve to seconds, or undefined when this browser cannot read the file's metadata in time. */
+/**
+ * Resolve to seconds, or undefined when this browser cannot read the file's metadata in time.
+ *
+ * 解析成秒数，如果浏览器没能及时读出文件的元数据，则为 undefined。
+ */
 export function audioDuration(file, {
   timeoutMs = 3000,
   Audio: AudioClass = globalThis.Audio,
@@ -13,7 +18,7 @@ export function audioDuration(file, {
     let objectUrl;
     let timer;
     let settled = false;
-    const safely = (action) => { try { action(); } catch { /* Cleanup must still reach the URL. */ } };
+    const safely = (action) => { try { action(); } catch { /* Cleanup must still reach the URL. / 清理仍然必须走到那个 URL。 */ } };
     const finish = (seconds) => {
       if (settled) return;
       settled = true;
@@ -24,6 +29,7 @@ export function audioDuration(file, {
         safely(() => audio.removeEventListener("error", failed));
         safely(() => audio.removeEventListener("abort", failed));
         // Drop the decoder's reference before revoking the URL, including on timeout/error.
+        // 撤销 URL 之前，先丢掉解码器的引用，超时或出错时也一样。
         safely(() => { audio.removeAttribute("src"); audio.load(); });
       }
       if (objectUrl !== undefined) safely(() => urls.revokeObjectURL(objectUrl));

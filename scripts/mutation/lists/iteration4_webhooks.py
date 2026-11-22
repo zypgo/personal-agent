@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration4_webhooks.py
 Format and meaning: scripts/mutation/run.py.
+
+迭代 4b 的变异：webhook 签名、投递 id 和 webhook 服务。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration4_webhooks.py 格式和含义：
+scripts/mutation/run.py。
 """
 
 # ruff: noqa

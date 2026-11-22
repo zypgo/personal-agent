@@ -44,7 +44,11 @@ function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role
   return {ui,get,document,context,calls,notices,secrets,downloads,opened,task,agents};
 }
 const button=(root,text)=>find(root,"button").find(el=>el.textContent===text);
-/** The blocks of a terminal command on a card (the protocol text in the fold is a `pre` too). */
+/**
+ * The blocks of a terminal command on a card (the protocol text in the fold is a `pre` too).
+ *
+ * 一张卡片上终端命令的各个块（折叠里的协议文本也是一个 `pre`）。
+ */
 const commandTexts=root=>find(root,"pre").filter(el=>el.className.split(" ").includes("or-command-text"));
 const submit=async form=>form.listeners.get("submit")({preventDefault(){}});
 const click=async el=>el.listeners.get("click")();
@@ -79,6 +83,7 @@ test("Muse wake labels distinguish manual and existing native schedules",()=>{
   assert.equal(wakeDescription({kind:"cursor",wake_mode:"manual"}),"自有电脑执行 · 要在你的电脑上运行 pa 命令行，才会领取任务。");
   assert.equal(wakeDescription({kind:"codex",wake_mode:"manual"}),wakeDescription({kind:"cursor",wake_mode:"manual"}));
   // Before the connection exists the page says what happens next; afterwards it does not repeat it.
+  // 连接建立之前，页面说明接下来会发生什么；之后就不再重复。
   assert.equal(createDescription({kind:"codex",wake_mode:"manual"}),"自有电脑执行 · 要在你的电脑上运行 pa 命令行，才会领取任务。保存后，页面会给出连接用的命令。");
   for(const agent of [{kind:"muse",wake_mode:"manual"},{kind:"grok",wake_mode:"grok_routine"},{kind:"personal_agent",wake_mode:"manual"}])assert.equal(createDescription(agent),wakeDescription(agent));
   assert.equal(statusLabel("planned"),"待确认计划");assert.equal(statusLabel("private_internal_code"),"等待状态更新");
@@ -245,6 +250,7 @@ test("connection guide shows server-provided MCP, OpenAPI and Bridge addresses w
   assert.equal(find(guide,"button").filter(el=>el.textContent==="复制").length,3);
   assert.doesNotMatch(guide.textContent,/must-not-render/);
   // The cloud agents keep their guide as it was: no terminal command, no fold around the addresses.
+  // 云端智能体保持它们原来的指南：没有终端命令，地址外面也没有折叠。
   assert.equal(commandTexts(guide).length,0);assert.equal(find(guide,"details").length,0);
   assert.match(guide.textContent,/把凭据存成 Bearer Token/);assert.doesNotMatch(guide.textContent,/pa 命令行|自有电脑/);
   await click(button(guide,"下载 OpenAPI 定义"));assert.deepEqual(downloads,[["/api/v4/agents/grok-a/openapi.json","Grok 研究-openapi.json"]]);
@@ -253,6 +259,8 @@ test("connection guide shows server-provided MCP, OpenAPI and Bridge addresses w
 
 // Codex and Cursor work on the person's own computer. The page hands over the commands for it, with
 // the address and ids of this very connection filled in; only the credential is left to the person.
+// Codex 和 Cursor 在这个人自己的电脑上工作。页面把给它们的命令交出去，已经填好了这个连接的地址和各
+// 个 id；只剩凭据留给这个人。
 const HOST = {base_url:"https://agent.example.test",agent_id:"ag0123456789abcdef0123456789abcdef",space_id:"personal-owner"};
 const codexAgent = () => [{id:HOST.agent_id,name:"我的 Codex",kind:"codex",owner_id:"alice",state:"active",wake_mode:"manual"}];
 const created = (extra = {}) => (path, options) => path === "/api/v4/agents" && options.method === "POST"
@@ -288,10 +296,12 @@ test("Codex and Cursor get the commands with this connection's address and ids i
     '  && pa agents --home ~/.qixu/codex-01234567 host --provider codex --cwd "$PWD" --watch',
   ].join("\n"));
   // The credential is typed in when `setup` asks for it: never an argument, never in the history.
+  // 凭据在 `setup` 问起时再输入：绝不是参数，也绝不进历史记录。
   assert.match(codex.first,/--token-stdin/);assert.doesNotMatch(codex.first,/--token(?!-stdin)|--token-env|<<<|echo |pbpaste/);
   const cursor = hostCommands("cursor",HOST);
   assert.match(cursor.first,/--home ~\/\.qixu\/cursor-01234567 setup/);assert.match(cursor.again,/host --provider cursor --cwd/);
   // Another connection of the same kind keeps its own state directory.
+  // 同一种类的另一个连接，保留它自己的状态目录。
   assert.notEqual(hostCommands("codex",{...HOST,agent_id:"agffffffffffffffffffffffffffffffff"}).again,codex.again);
   for (const kind of ["grok","muse","personal_agent","constructor","__proto__","",undefined])assert.equal(hostCommands(kind,HOST),null,String(kind));
   assert.equal(hostCommands("codex",null),null);assert.equal(hostCommands("codex",{}),null);
@@ -319,6 +329,7 @@ test("a new Codex connection shows the credential once, together with the comman
   assert.match(options.command.label,/cd 到你的 Git 项目/);assert.match(options.command.label,/等凭据/);
   assert.match(extra,/Codex，并且登录过/);assert.match(extra,/pa 命令行/);assert.match(extra,/第二条命令/);
   // None of the cloud-agent wording (Bearer token, MCP address) belongs to this kind.
+  // 云端智能体的任何措辞（Bearer token、MCP 地址），都不属于这一种。
   assert.doesNotMatch(`${description}${extra}${options.command.label}`,/MCP|Bearer|OpenAPI/);
   assert.doesNotMatch(options.command.text+get("agents-list").textContent,/single-display-credential/);
   const cursor = await createConnection("cursor","我的 Cursor",created());
@@ -391,6 +402,7 @@ test("on a page with no clipboard the copy button selects the command instead",a
   assert.deepEqual(picked.map(([what])=>what),["range","clear","add"]);assert.equal(picked[0][1],again,"the command that belongs to the button");assert.equal(picked[2][1],range);
   assert.deepEqual(select.notices.map(args=>args[0]),["命令已选中，请复制。"]);assert.notEqual(first,again);
   // A page that can neither copy nor select says what to do by hand.
+  // 一个既不能复制、也不能选中的页面，会说明怎么手动做。
   const none=setup({agents:codexAgent(),respond:connection});
   await none.ui.loadAgents();const bare=find(none.get("agents-list"),"details")[0];bare.open=true;await bare.listeners.get("toggle")();
   await click(find(bare,"button").find(el=>el.textContent==="复制命令"));
@@ -476,6 +488,7 @@ for(const reduced of [true,false])test(`opening an agent editor ${reduced ? "hon
 });
 
 // ---- every task is a thread: the ones that need you come first, finished ones can be put away ----
+// ---- 每个任务都是一条线索：需要你的排在最前，已完成的可以收起来 ----
 const threaded=(id,state,thread={})=>({...taskFixture(),id,title:`任务 ${id}`,state,thread:{phase:"running",label:"进行中",need:null,archived:false,snoozed_until:null,note:null,...thread}});
 const row=(root,title)=>find(root,"button").find(el=>el.className.includes("task-card") && el.textContent.includes(title));
 

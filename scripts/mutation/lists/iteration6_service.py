@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_service.py
 Format and meaning: scripts/mutation/run.py.
+
+launchd 服务（`launchd.py`、`commands/service.py`）和 doctor 检查的变异。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_service.py 格式和含义：
+scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -17,6 +22,7 @@ DT = ["tests/test_doctor_service.py"]
 
 M = [
     # ---- labels and where things are --------------------------------------------------------
+    # ---- 标签和各样东西的位置 ----
     (
         "ld label: every home plain",
         LD,
@@ -194,6 +200,7 @@ M = [
     ("ld env name: digit first", LD, 'r"^[A-Z_][A-Z0-9_]*$"', 'r"^[A-Z0-9_]*$"', LT),
     ("ld env name: no anchor end", LD, 'r"^[A-Z_][A-Z0-9_]*$"', 'r"^[A-Z_][A-Z0-9_]*"', LT),
     # ---- protected folders ---------------------------------------------------------------------
+    # ---- 受保护的文件夹 ----
     (
         "ld protected: only the folder itself",
         LD,
@@ -273,6 +280,7 @@ M = [
         LT,
     ),
     # ---- the job's definition -----------------------------------------------------------------
+    # ---- 任务的定义 ----
     (
         "ld plist: always awake",
         LD,
@@ -379,6 +387,7 @@ M = [
         LT,
     ),
     # ---- the tools we call ---------------------------------------------------------------------
+    # ---- 我们调用的工具 ----
     (
         "ld launchctl: failure is success",
         LD,
@@ -450,6 +459,7 @@ M = [
         LT,
     ),
     # ---- reading launchctl print ---------------------------------------------------------------
+    # ---- 读取 launchctl print ----
     (
         "ld print: state needs line start",
         LD,
@@ -486,6 +496,7 @@ M = [
         LT,
     ),
     # ---- plan / install ------------------------------------------------------------------------
+    # ---- 计划 / 安装 ----
     (
         "ld plan: no program check",
         LD,
@@ -636,8 +647,8 @@ M = [
     (
         "ld start: no reload",
         LD,
-        '        if self.is_loaded():\n            self.launchctl("bootout", self.target)  # a changed job file only counts once reloaded',
-        '        if False:\n            self.launchctl("bootout", self.target)  # a changed job file only counts once reloaded',
+        '        if self.is_loaded():\n            # 改过的任务文件，要重新加载才算数\n            self.launchctl("bootout", self.target)  # a changed job file only counts once reloaded',
+        '        if False:\n            # 改过的任务文件，要重新加载才算数\n            self.launchctl("bootout", self.target)  # a changed job file only counts once reloaded',
         ALL,
     ),
     (
@@ -676,6 +687,7 @@ M = [
         ALL,
     ),
     # ---- uninstall / waiting ---------------------------------------------------------------------
+    # ---- 卸载 / 等待 ----
     (
         "ld wait: no margin",
         LD,
@@ -924,6 +936,7 @@ M = [
         LT,
     ),
     # ---- the job file as installed ---------------------------------------------------------------
+    # ---- 已安装的任务文件 ----
     ("ld timeout: zero fine", LD, "or value <= 0:", "or value < 0:", LT),
     (
         "ld timeout: bool fine",
@@ -1074,6 +1087,7 @@ M = [
         ALL,
     ),
     # ---- the commands ----------------------------------------------------------------------------
+    # ---- 命令 ----
     (
         "sv wait: one look",
         SV,

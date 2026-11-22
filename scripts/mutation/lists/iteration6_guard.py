@@ -8,6 +8,16 @@ alone, whose only launchctl calls name a domain (`gui/1`) and a label that do no
 mutation that lets the call through changes nothing. (The mutations of the service tests proper
 must never be checked against the other service tests without this guard: see iteration 6 in
 docs/ARCHITECTURE.md.)
+
+防止所有测试碰到真实 launchd 的那道守卫的变异。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_guard.py 格式和含义：
+scripts/mutation/run.py。
+
+有意设计成在真实机器上运行也安全：每个变异只由 `tests/test_launchd_guard.py` 单独检查，它唯一的
+launchctl 调用，用的是一个不存在的域（`gui/1`）和一个不存在的标签，所以即使某个变异放过了这次调用，
+也不会改变任何东西。（服务测试本身的变异，没有这道守卫，绝不能拿去对着其他服务测试检查：见
+docs/ARCHITECTURE.md 里的迭代 6。）
 """
 
 # ruff: noqa
@@ -20,6 +30,7 @@ LT = ["tests/test_launchd.py"]
 
 M = [
     # ---- the production side: the default is chosen when the manager is built ------------------
+    # ---- 生产一侧：构造管理器时选定默认值 ----
     (
         "gd default: bound when the module is imported",
         LD,
@@ -42,6 +53,7 @@ M = [
         G,
     ),
     # ---- the guard itself ------------------------------------------------------------------------
+    # ---- 守卫本身 ----
     (
         "gd guard: looking is refused too",
         CF,

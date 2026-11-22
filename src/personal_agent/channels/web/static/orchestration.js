@@ -1,4 +1,5 @@
 // Cloud collaboration UI: connected agents, tasks, steps and their results.
+// 云端协作界面：已连接的智能体、任务、步骤和它们的结果。
 /** @typedef {import('./orchestration').Agent} Agent */
 /** @typedef {import('./orchestration').Task} Task */
 
@@ -7,6 +8,8 @@ export const AGENT_KINDS = Object.freeze({grok:"Grok",muse:"Meta Muse",personal_
 // Codex and Cursor do their work on the person's own computer, through `pa agents host`. The page
 // can fill in everything except the credential. That is shown once and must not land in a command
 // line or the shell's history, so `setup` reads it from the keyboard instead.
+// Codex 和 Cursor 在这个人自己的电脑上做它们的工作，通过 `pa agents host`。页面可以填好除了凭据之外
+// 的一切。凭据只显示一次，而且不能落在命令行或 shell 的历史里，所以 `setup` 改为从键盘读取它。
 const HOST_KINDS = new Set(["codex","cursor"]);
 const HOST_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const LOOPBACK = new Set(["127.0.0.1","localhost","[::1]"]);
@@ -22,6 +25,10 @@ const NO_COMMAND = "现在生成不了连接命令：这个服务的对外地址
  * every time after that (start). Null for any other kind of agent, and when the server's address
  * is one a computer would not connect to (https, or this very computer), or one of the ids is
  * not made of plain characters: the text is meant to be pasted into a terminal.
+ *
+ * 在要干活的那台电脑上输入什么：第一次（连接，然后启动）和之后每一次（启动）。对其他种类的智能体，以及
+ * 服务器的地址是电脑不会去连接的那种（https，或者这台电脑本身），或者某个 id 不是由普通字符组成的时候，
+ * 为 null：这段文字是要粘贴进终端的。
  * @param {string} kind
  * @param {{base_url?: unknown, agent_id?: unknown, space_id?: unknown}|null|undefined} connection
  * @returns {{first: string, again: string}|null}
@@ -58,6 +65,8 @@ export const statusLabel = state => STATES[state] || "等待状态更新";
 
 // Every task is a thread: it stands somewhere (needs you, running, done, over, put away), and the
 // ones that need you come first. A server that does not say gets it worked out from the state.
+// 每个任务都是一条线索：它处在某个位置（需要你、运行中、完成、结束、收起），需要你的排在最前。服务
+// 器没说时，由状态推算出来。
 const THREAD_FILTERS = Object.freeze([["all","全部"],["needs","等你处理"],["archived","已收起"]]);
 const PHASE_RANK = Object.freeze({needs_you:0,running:1,done:2,closed:2,archived:3});
 export function threadOf(task) {
@@ -65,7 +74,11 @@ export function threadOf(task) {
   const over=TASK_TERMINAL.has(task.state);
   return {phase:over ? (task.state==="succeeded" ? "done" : "closed") : "running",label:statusLabel(task.state),need:null,archived:false,snoozed_until:null,note:null};
 }
-/** What the list shows for a filter, and how many tasks each filter would show. */
+/**
+ * What the list shows for a filter, and how many tasks each filter would show.
+ *
+ * 一个筛选器下，列表显示什么，以及每个筛选器会显示多少个任务。
+ */
 export function arrangeThreads(tasks,filter="all") {
   const counts={all:0,needs:0,archived:0},shown=[];
   for(const task of tasks) {
@@ -105,12 +118,16 @@ export function wakeDescription(agent) {
   return "由你自己的栖序执行端领取任务并回传结果。";
 }
 
-/** The same sentence, for a connection that is about to be made. */
+/**
+ * The same sentence, for a connection that is about to be made.
+ *
+ * 同样的一句话，用于一个即将建立的连接。
+ */
 export function createDescription(agent) {
   return HOST_KINDS.has(agent.kind) ? `${wakeDescription(agent)}保存后，页面会给出连接用的命令。` : wakeDescription(agent);
 }
 
-/** Build the task from the form fields. */
+/** Build the task from the form fields.  由表单字段构建任务。 */
 export function buildCollaborationTask({title,prompt,acceptance,mode,steps,visibility="private",timeout_s=3600}, requestId) {
   if (!title?.trim() || !prompt?.trim() || !acceptance?.trim()) throw new Error("请填写任务名称、目标与验收标准。");
   if (!steps?.length || steps.length > 16) throw new Error("请选择 1 至 16 个 Agent。");
@@ -145,7 +162,7 @@ export function currentAttempt(step) {
   return step.attempt || step.attempts?.find(item=>item.id === step.current_attempt) || null;
 }
 
-/** Download path for an artifact id. */
+/** Download path for an artifact id.  一个产物 id 的下载路径。 */
 export function artifactPath(artifact) {
   const id = artifact.id || artifact.artifact_id;
   if (typeof id !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(id)) return null;
@@ -216,13 +233,21 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     });
   }
   function disclosure(title,text) {const details=node("details","","or-disclosure");details.append(node("summary",title),node("p",text,"hint"));return details;}
-  /** Select a block of text, so it can be copied by hand on a page that has no clipboard. */
+  /**
+   * Select a block of text, so it can be copied by hand on a page that has no clipboard.
+   *
+   * 选中一段文字，这样在没有剪贴板的页面上，也可以手动复制。
+   */
   function selectText(el) {
     const selection=(doc.defaultView || globalThis).getSelection?.(),range=doc.createRange?.();
     if(!selection || !range)return false;
     range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);return true;
   }
-  /** A command to paste into a terminal: what it is for, the text itself, and a button that copies it. */
+  /**
+   * A command to paste into a terminal: what it is for, the text itself, and a button that copies it.
+   *
+   * 要粘贴进终端的命令：它是做什么用的、文本本身，以及一个复制它的按钮。
+   */
   function commandBox(name,about,text) {
     const row=node("div","","or-command"),control=node("pre",text,"or-command-text");
     control.tabIndex=0;control.setAttribute("aria-label",name);
@@ -635,7 +660,11 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     }
     renderThread(root,task);
   }
-  /** What can be done with the thread itself: read its note, put it away, bring it back, quiet it. */
+  /**
+   * What can be done with the thread itself: read its note, put it away, bring it back, quiet it.
+   *
+   * 线索本身能做什么：读它的笔记、收起来、再拿回来、让它安静。
+   */
   function renderThread(root,task) {
     const thread=threadOf(task),threadPath=`/api/v4/tasks/${encodeURIComponent(task.id)}`;
     const actions=node("div","","actions or-thread");

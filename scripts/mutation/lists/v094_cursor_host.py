@@ -9,6 +9,16 @@ can be tried again) instead of "unknown" (which blocks the Host until the owner 
 when Cursor wants to run something, the page asks in plain words and tells Cursor exactly what was
 chosen. The listed tests must then fail. Names start with the area (`kind:`, `words:`, `ask:`,
 `answer:`).
+
+0.9.4 的变异：Cursor 运行在你自己的电脑上。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/v094_cursor_host.py 格式和含义：
+scripts/mutation/run.py。
+
+每个条目都会破坏两件事之一里的一行。第一件：在 Cursor 拿到任务之前出了问题，Host 用平实的话说出来，
+并把它算作失败（什么都没运行，所以可以再试一次），而不是“未知”（那会阻塞 Host，直到主人查过为止）。
+第二件：当 Cursor 想运行点什么时，页面用平实的话询问，并把选了什么准确地告诉 Cursor。列出的测试这时
+必须失败。名字以所属区域开头（`kind:`、`words:`、`ask:`、`answer:`）。
 """
 
 # ruff: noqa
@@ -24,6 +34,15 @@ chosen. The listed tests must then fail. Names start with the area (`kind:`, `wo
 #   the test agent cannot make that order certain.
 # - the 30-second wait itself: waiting 30 seconds in a test is too slow. Only the sentence said
 #   afterwards is pinned.
+# 有意没写：
+# - 在报告拒绝之前，先确认进程已经停了（`if not stopped:` 在最前面）：测试用的 agent 被要求退出时总
+#   会退出，所以没法安排出一个停不下来的进程。
+# - `authenticate` 从不被调用：一个缺失的调用，没法靠改动一行来破坏。测试读取发出去的消息，期望的恰
+#   好是 `initialize` 和 `session/new`。
+# - 问题打开期间收到的取消，会拒绝这个回答（`or self.cancel.is_set()`）：取消和回答哪个先到，取决于
+#   Python 版本的事件循环，
+# 测试用的 agent 没法把这个顺序确定下来。
+# - 那 30 秒的等待本身：在测试里等 30 秒太慢了。只固定住事后说的那句话。
 
 CURSOR = "src/personal_agent/agent_adapters/cursor.py"
 
@@ -31,6 +50,7 @@ T = ["tests/test_v4_native_host.py"]
 
 M = [
     # ---- failure or unknown --------------------------------------------------------------------
+    # ---- 失败还是未知 ----
     (
         "kind: a refusal before the task was sent is reported as a failure",
         CURSOR,
@@ -53,6 +73,7 @@ M = [
         T,
     ),
     # ---- what is said ----------------------------------------------------------------------------
+    # ---- 说什么 ----
     (
         "words: the sign-in refusal is recognised by ACP's own code",
         CURSOR,
@@ -187,6 +208,7 @@ M = [
         T,
     ),
     # ---- how a task that was stopped, or ended oddly, is described --------------------------------
+    # ---- 一个被停掉的、或者以古怪方式结束的任务，怎么描述 ----
     (
         "words: a task that Cursor stopped says it stopped",
         CURSOR,
@@ -216,6 +238,7 @@ M = [
         T,
     ),
     # ---- what the page asks when Cursor wants to run something ----------------------------------
+    # ---- 当 Cursor 想运行点什么时，页面问什么 ----
     (
         "ask: the answers offered are the plain words",
         CURSOR,
@@ -267,6 +290,8 @@ M = [
     ),
     # What the real Cursor sends: no rawInput, the command as a backticked title, the reason as a
     # sentence in `content`, a page to fetch as "Fetch <address>".
+    # 真实的 Cursor 发来的是什么：没有 rawInput，命令作为一个带反引号的标题，原因是 `content` 里的一
+    # 句话，要抓取的页面写成 "Fetch <地址>"。
     (
         "ask: a command sent only as a title is shown as the command",
         CURSOR,
@@ -458,6 +483,8 @@ M = [
     ),
     # Cursor takes "cancelled" for one tool call as "skip this and find another way", and asks
     # again. Seen on the real one. The turn only ends when it is sent session/cancel.
+    # Cursor 把对一次工具调用的“已取消”，理解成“跳过这个，另想办法”，然后再问一次。这是在真实的
+    # Cursor 上见到的。只有发给它 session/cancel，这一轮才会结束。
     (
         "answer: stopping, or no answer, ends the whole turn",
         CURSOR,

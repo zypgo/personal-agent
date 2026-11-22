@@ -5,6 +5,14 @@ Format and meaning: scripts/mutation/run.py.
 
 Every entry breaks one line of protective code that arrived with 0.2.0. The listed tests must
 then fail; one that does not means nothing pins the protection the entry names.
+
+0.2.0 的变异：文件投递、钉钉端点、流式预览、提供方端点。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/v02_channels_files.py 格式和含义：
+scripts/mutation/run.py。
+
+每个条目都会破坏 0.2.0 带来的一行保护性代码。列出的测试这时必须失败；不失败，就说明没有任何东西固定
+住这个条目所指的保护。
 """
 
 # ruff: noqa
@@ -12,6 +20,9 @@ then fail; one that does not means nothing pins the protection the entry names.
 # Left out on purpose: dropping the "no password in the address" checks (`dt stream`, `ep native`)
 # changes nothing. `urlsplit` reports an empty user name whenever there is a password, and the
 # "no user name" check right next to it refuses that address first. No test can tell them apart.
+# 有意没写：去掉“地址里不能有密码”的检查（`dt stream`、`ep native`）不会改变任何东西。只要有密码，
+# `urlsplit` 就会报告一个空的用户名，而紧挨着它的“不能没有用户名”的检查，会先拒绝那个地址。没有任何
+# 测试能把它们区分开。
 
 AR = "src/personal_agent/core/artifacts.py"
 WA = "src/personal_agent/channels/web/artifacts.py"
@@ -33,6 +44,7 @@ PROVIDER = ["tests/test_provider_config.py"]
 SERVICE = ["tests/test_cli_service.py"]
 
 # The published line of a file's name checks, spelled once so each entry shows only what differs.
+# 一个文件名检查的发布行，写一次，这样每个条目只显示不同的部分。
 CAPTION_CHECK = (
     "        if redact(value, known) != value or redact(visible, visible_known) != visible:"
 )
@@ -51,6 +63,7 @@ SEND_RESULT_CHECK = (
 
 M = [
     # ---- opening the source: never through a link, never anything but an ordinary file ----
+    # ---- 打开来源：绝不通过链接，只打开普通文件 ----
     (
         "ar open: a symlinked folder is followed",
         AR,
@@ -94,6 +107,7 @@ M = [
         FILES,
     ),
     # ---- the source path as the owner wrote it -------------------------------------------
+    # ---- 主人写的来源路径 ----
     (
         "ar path: parent folders are allowed",
         AR,
@@ -123,6 +137,7 @@ M = [
         FILES + POLICY,
     ),
     # ---- what may be said about the file -------------------------------------------------
+    # ---- 关于这个文件可以说什么 ----
     (
         "ar caption: a credential in a caption is sent",
         AR,
@@ -166,6 +181,7 @@ M = [
         FILES + POLICY,
     ),
     # ---- publishing: limits, retries, what is left behind --------------------------------
+    # ---- 发布：限制、重试、留下什么 ----
     (
         "ar publish: a disabled feature still publishes",
         AR,
@@ -237,6 +253,7 @@ M = [
         FILES,
     ),
     # ---- storage: private to the owner, reclaimed on schedule ----------------------------
+    # ---- 存储：只属于主人，按计划回收 ----
     (
         "ar store: the folder is open to other accounts",
         AR,
@@ -301,6 +318,7 @@ M = [
         FILES,
     ),
     # ---- the download: signed in, saved, never run -------------------------------------------
+    # ---- 下载：已登录、已保存、绝不运行 ----
     (
         "wa download: no sign-in is needed",
         WA,
@@ -358,6 +376,7 @@ M = [
         ROUTE,
     ),
     # ---- the tool: asks first, only where a person is in charge ----------------------------
+    # ---- 工具：先问，只有人在负责的地方才用 ----
     (
         "ta tool: publishing needs no approval",
         TA,
@@ -436,6 +455,7 @@ M = [
         POLICY,
     ),
     # ---- the outbox: one upload, never two -----------------------------------------------
+    # ---- 发件箱：一次上传，绝不两次 ----
     (
         "ob must_arrive: a file whose upload outcome is unknown is sent again",
         OB,
@@ -451,6 +471,7 @@ M = [
         OUTBOX,
     ),
     # ---- DingTalk: where the Stream credential may go, and what an unclear send means -----
+    # ---- 钉钉：Stream 凭据可以去哪里，以及一次不明确的发送意味着什么 ----
     (
         "dt stream: a plain ws endpoint",
         DT,
@@ -606,6 +627,7 @@ M = [
         DINGTALK,
     ),
     # ---- the preview: a half-written credential is not shown ----------------------------
+    # ---- 预览：写了一半的凭据不显示 ----
     (
         "lv preview: a half-written credential is shown",
         LV,
@@ -684,6 +706,7 @@ M = [
         STREAM,
     ),
     # ---- the stream: only answer text, cleaned up completely -----------------------------
+    # ---- 流：只有回答文字，并且彻底清理干净 ----
     (
         "st stream: tool arguments and reasoning reach the page",
         ST,
@@ -720,6 +743,7 @@ M = [
         STREAM,
     ),
     # ---- provider endpoints: which address gets which key, and what is trusted ------------
+    # ---- 提供方端点：哪个地址拿哪个密钥，什么是可信的 ----
     (
         "ep native: plain http is the native API",
         EP,
@@ -833,6 +857,7 @@ M = [
         PROVIDER,
     ),
     # ---- the service file: no provider key is copied into it -----------------------------
+    # ---- 服务文件：不把任何提供方的密钥复制进去 ----
     (
         "sv env: a provider credential is copied into the job file",
         SV,

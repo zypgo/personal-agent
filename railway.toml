@@ -1,5 +1,6 @@
 # Compatibility for existing services using legacy Config as Code.
 # docs/RAILWAY.md also lists the equivalent service settings and current migration caveat.
+# 给仍在使用旧版 Config as Code 的现有服务保持兼容。docs/RAILWAY.md 里也列出了对应的服务设置和当前迁移的注意事项。
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"

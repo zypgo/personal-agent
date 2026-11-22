@@ -1,5 +1,7 @@
 // Build the two typed adapters into self-contained browser modules. Python serves these checked-in
 // outputs directly: installing/running the Python package never downloads JavaScript or runs Node.
+// 把两个有类型的适配器，构建成自包含的浏览器模块。Python 直接提供这些已提交的产物：安装或运行
+// Python 包，绝不会下载 JavaScript，也不会运行 Node。
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,6 +23,8 @@ try {
     logLevel: "warn",
     // Vite library mode intentionally leaves this expression for consumers by default. These
     // files are final browser assets, so remove development branches and all Node assumptions.
+    // Vite 的库模式，默认有意把这个表达式留给使用方。这些文件是最终的浏览器资源，所以要去掉开发分支
+    // 和所有对 Node 的假设。
     define: { "process.env.NODE_ENV": JSON.stringify("production") },
     plugins: [{
       name: "bundled-license-inventory",

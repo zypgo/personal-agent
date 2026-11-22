@@ -7,6 +7,8 @@ import { Store } from "../../src/personal_agent/channels/web/static/store.js";
 
 // Run the real page handlers with controllable media promises. This deliberately does not
 // replace the media lifecycle being tested with a copy of its implementation.
+// 用可控的媒体 promise 运行真实的页面处理函数。这里有意不用实现的一份副本，去替换正在测试的媒体生命
+// 周期。
 class Element extends FakeElement {
   constructor(tag) {
     super(tag); this.value = ""; this.dataset = {}; this.style = {}; this.hidden = false;
@@ -35,6 +37,7 @@ class Element extends FakeElement {
   set disabled(value) {
     this._disabled = Boolean(value);
     // A control becoming disabled cannot retain browser keyboard focus.
+    // 一个变成禁用状态的控件，不能保留浏览器的键盘焦点。
     if (this._disabled && this.ownerDocument?.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
   }
   focus() { if (this.ownerDocument && !this.disabled) this.ownerDocument.activeElement = this; }
@@ -75,6 +78,7 @@ function setup({ record, duration = async () => 1, shrink = async file => file, 
     matchMedia: () => ({ matches: false }), commandHints: () => [], newClientId: () => "client-a", scrolls,
     durationLabel: () => "0:00", pageTitle: (agent, unread = 0) => (unread ? `(${unread}) ` : "") + agent, connectionLabel: () => "已连接", activityLabel: () => "已完成", localStorage: { getItem() { return null; } },
     // sheet.js is covered by its own tests; here a sheet only has to open and close like a dialog.
+    // sheet.js 有它自己的测试；这里一个面板只需要像对话框那样打开和关闭。
     presentSheet(dialog, { document: doc }) { doc.body.append(dialog); dialog.showModal(); }, dismissSheet(dialog) { dialog.close(); },
   };
   runInNewContext(source + `

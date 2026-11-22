@@ -5,6 +5,11 @@
 // Everything is built with DOM calls and `textContent`. There is no innerHTML anywhere in this
 // file, and none may be added: the page's policy forbids inline code, and the answers it shows can
 // repeat text that someone else wrote.
+// 页面。它绘制服务器数据库里的内容，并发送主人输入的内容；它自己不保存任何服务器没有的东西，所以关
+// 掉它、断了网，或者在另一部手机上打开它，都不会有任何损失。
+//
+// 一切都用 DOM 调用和 `textContent` 构建。这个文件里没有任何 innerHTML，也不能加：页面的策略禁止内
+// 联代码，而它显示的回答里，可能重复别人写的文字。
 
 import { Live, api, artifactBlob, scopedArtifactBlob, agentSetupBlob, scopedURL, invalidateRequests, setRequestContext, onAccessLost, whoAmI } from "./api.js";
 import { createAssistantCards, createAssistantWelcome } from "./assistant.js";
@@ -38,23 +43,29 @@ const root = document.getElementById("app");
 const store = new Store();
 let session = null;
 let live = null;
-let ui = null; // the chat's elements, once it is built
+let ui = null; // the chat's elements, once it is built / 聊天的各个元素，构建出来之后才有
 let unread = 0;
-let pinned = true; // the log was at its end the last time it moved
+let pinned = true; // the log was at its end the last time it moved / 上一次移动时，日志停在末尾
+// 第一屏历史已经在页面上：从这里起，新的东西带着一点动画出现
 let settled = false; // the first screenful of history is on the page: from here on, new things arrive with a flourish
+// 已经完成过入场的节点的键
 const entered = new Set(); // keys of nodes that have already made their entrance
-const rendered = new Map(); // key -> { node, signature }
+const rendered = new Map(); // key -> { node, signature } / 键 -> { 节点, 签名 }
 const nowSeconds = () => Date.now() / 1000;
 onAccessLost(status => { if (ui) lostAccess(status); });
+// 主体 id -> 名字，用于正在显示的项目里的人
 const people = new Map(); // principal id -> name, for the people in the project being shown
+// `people` 一变它就动，这样提到某个人的消息会被重新绘制
 let peopleSeen = 0; // moves when `people` does, so the messages that name someone are drawn again
 const ROLE_WORDS = { owner: "负责人", member: "成员", viewer: "访客" };
 const spaceLabel = space => (space?.kind === "personal" ? "个人空间" : space?.name || "项目空间");
 // The instance owner is stored as "Owner" until they are given another name; to other people that
 // reads better as what it is.
+// 实例的主人在被取一个别的名字之前，存的是 "Owner"；对别人来说，显示成它实际是什么，读起来更好。
 const personName = name => (name === "Owner" ? "负责人" : name || "成员");
 
 // ---- small helpers --------------------------------------------------------------------------
+// ---- 小工具函数 ----
 function h(tag, props = {}, ...kids) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props ?? {})) {
@@ -112,12 +123,17 @@ function toast(message, { error = false } = {}) {
   };
   node.addEventListener("click", leave);
   // Three at once is already too many to read: the oldest makes way.
+  // 同时出现三条就已经多得读不过来：最旧的让位。
   while (view.toasts.children.length >= 3) view.toasts.children[0].remove();
   view.toasts.append(node);
   setTimeout(leave, error ? 7000 : 3500);
 }
 
-/** True the first time a node is asked, once the opening screenful is on the page. */
+/**
+ * True the first time a node is asked, once the opening screenful is on the page.
+ *
+ * 第一次被问到某个节点时返回 true，前提是第一屏内容已经在页面上。
+ */
 function entrance(key) {
   if (!settled || entered.has(key)) return false;
   entered.add(key);
@@ -171,6 +187,7 @@ async function start(notice = "", { paired = false } = {}) {
   } catch (error) {
     // Signed in, but the project in the address is not theirs (or no longer is): say so, rather
     // than asking them to pair again.
+    // 已登录，但地址里的项目不是他们的（或者不再是了）：直接说明，而不是让他们重新配对。
     if (error.status === 403 && new URLSearchParams(location.search).get("space")) return showLeft("");
     if (error.status !== 401) return showOffline(error.message);
     return showPairing(paired ? KEPT_NOTHING : problem);
@@ -179,7 +196,11 @@ async function start(notice = "", { paired = false } = {}) {
   await showChat(problem);
 }
 
-/** The code in the address (`#pair=...`), taken out of the address bar and history at once. */
+/**
+ * The code in the address (`#pair=...`), taken out of the address bar and history at once.
+ *
+ * 地址里的配对码（`#pair=...`），立刻从地址栏和历史记录里取走。
+ */
 function takePairingCode() {
   const code = parsePairing(location.hash);
   if (location.hash && location.hash !== "#assistant-inbox") history.replaceState(null, "", location.pathname + location.search);
@@ -265,7 +286,11 @@ function signedOut() {
   showPairing("当前设备已退出，请重新配对后继续。");
 }
 
-/** A project this person is not in (any more). Their own space is a click away. */
+/**
+ * A project this person is not in (any more). Their own space is a click away.
+ *
+ * 这个人不在的项目（不再在了）。他们自己的空间，一点就到。
+ */
 function showLeft(name) {
   teardownChat();
   root.replaceChildren(
@@ -283,6 +308,8 @@ function showLeft(name) {
 // A 401 and a 403 are not the same news. 401: this browser is no longer signed in. 403: it is, but
 // not for *this* project: the owner took them out, or changed what they may do here. Only the first
 // is a sign-out.
+// 401 和 403 不是同一种消息。401：这个浏览器不再是登录状态。403：它是登录的，但对*这个*项目不行：主
+// 人把他们移出了，或者改了他们在这里能做的事。只有第一种才是登出。
 let rechecking = null;
 function lostAccess(status) {
   if (!ui) return;
@@ -298,12 +325,15 @@ async function recheckAccess() {
   if (typeof account !== "object") toast("暂时连不上，稍后再试。", { error: true });
   else if (here && !account.spaces?.some(space => space.id === here)) return showLeft(session?.agent || "");
   // Still in: what they may do here may have changed, so read it again.
+  // 仍然在里面：他们在这里能做的事可能变了，所以再读一遍。
   else await loadAssistantSpaces();
   // A stream the server ended (it does that when a role changes) opens again with what they are allowed now.
+  // 服务器结束的一条流（角色变化时它会这样做），会带着他们现在被允许的内容，重新打开。
   if (ui === view && live?.state === "closed") live.start();
 }
 
 // ---- the chat -------------------------------------------------------------------------------
+// ---- 聊天 ----
 function teardownChat() {
   invalidateRequests();
   ui?.shell?.destroy();
@@ -315,6 +345,8 @@ function teardownChat() {
   ui?.viewportCleanup?.();
   // These overlays live outside #app. A revoked session must not leave old task or image
   // content visible above the sign-in screen, even if a request is still settling.
+  // 这些浮层在 #app 之外。被撤销的会话，不能让旧的任务或图片内容，留在登录界面之上看得见，即使还有
+  // 请求没处理完。
   for (const dialog of document.querySelectorAll("dialog")) {
     dialog.close();
     dialog.replaceChildren();
@@ -385,6 +417,7 @@ async function showChat(notice) {
       if (stick) scrollToBottom(false);
     },
     onAssistantChanged: () => ui?.cards?.refresh(),
+    // 已登出，或者不再在这个项目里：检查之后才知道是哪种
     onSignout: () => lostAccess(403), // signed out, or no longer in this project: the check tells which
     onState: onStreamState,
   });
@@ -392,7 +425,11 @@ async function showChat(notice) {
   if (PAGE_VERSION && session.version !== PAGE_VERSION) showUpdate();
 }
 
-/** Arriving from an invitation (`?joined=<role>`): say where you are once, then clean the address. */
+/**
+ * Arriving from an invitation (`?joined=<role>`): say where you are once, then clean the address.
+ *
+ * 从邀请进来（`?joined=<role>`）：说一次你在哪里，然后清理地址。
+ */
 function welcomeJoin() {
   const params = new URLSearchParams(location.search), role = params.get("joined");
   if (role === null) return;
@@ -425,6 +462,7 @@ function buildChat() {
     onContextChanged: change => {
       if (change?.leftSpace) return location.assign("/");
       // Took an invitation: carry on in that project, the way the invitation page does.
+      // 接受了邀请：接着在那个项目里继续，就像邀请页面做的那样。
       if (change?.joinedSpace) {
         const url = new URL("/", location.origin);
         url.searchParams.set("space", change.joinedSpace.id);
@@ -435,6 +473,8 @@ function buildChat() {
     },
     // `count` is what waits for this person; `detail.total` is what the chat itself shows of it.
     // A failed read has no detail: the board keeps what it last showed.
+    // `count` 是等这个人处理的数量；`detail.total` 是聊天自己显示出来的数量。读取失败时没有 detail：
+    // 看板保持它上次显示的。
     onChange: (count, detail) => {
       if (!ui) return;
       ui.cardCount = count; ui.cardTotal = detail?.total || 0;
@@ -468,8 +508,10 @@ function buildChat() {
   ui.log.addEventListener("scroll", onScroll, { passive: true });
   ui.log.addEventListener("click", onLogClick);
   // A picture makes its message taller once it has loaded: if the log was at its end, stay there.
+  // 一张图片加载完之后，会让它所在的消息变高：如果日志原来停在末尾，就保持在那里。
   ui.log.addEventListener("load", () => pinned && scrollToBottom(false), true);
   // So does anything that makes the log itself shorter (a banner, the phone's keyboard).
+  // 任何让日志本身变矮的东西（一个横幅、手机的键盘）也一样。
   if (typeof ResizeObserver === "function") {
     const view = ui;
     ui.resizeObserver = new ResizeObserver(() => ui === view && pinned && scrollToBottom(false));
@@ -478,6 +520,8 @@ function buildChat() {
   const header = h("header", { class: "bar" }, h("div", { class: "who" }, mark, h("div", { class: "who-copy" }, name, h("span", { class: "chat-presence" }, lamp, state))), h("div", { class: "bar-actions" }, waiting, menu));
   // The conversation and its composer are one thing the tabs switch away from; the header, the
   // notices and the toasts stay. The task board sits beside all of it, or behind the second tab.
+  // 对话和它的输入框是一个整体，标签页会把它们一起切走；页头、通知和提示条留着。任务看板在这一切的
+  // 旁边，或者在第二个标签页的后面。
   const conversation = h("div", { class: "chat-view" }, h("div", { class: "stage" }, log, jump), ui.composer.element);
   const column = h("div", { class: "chat-main" }, header, banner, update, conversation, toasts);
   ui.layout = createChatLayout({ document, main: column, chat: conversation, board: ui.cards.tasks.element, href: scopedURL("/workspace?tab=tasks"), onRefresh: () => ui?.cards?.refresh() });
@@ -486,6 +530,8 @@ function buildChat() {
   ui.page = ui.layout.element;
   // The header and the composer float over the log, which leaves room for exactly their height:
   // as a note appears, a second line is typed or the phone's safe area changes, the room follows.
+  // 页头和输入框浮在日志之上，日志给它们留出刚好等于它们高度的空间：出现一条通知、输入了第二行、手
+  // 机的安全区变化，这块空间都会跟着变。
   if (typeof ResizeObserver === "function") {
     const view = ui, page = ui.page, composer = ui.composer.element;
     const measure = () => {
@@ -501,6 +547,7 @@ function buildChat() {
   ui.shell = createProductShell({ document, content: ui.page, current: "chat", resolve: scopedURL, spaceControl: ui.spaceSelect, onSettings: openSettings });
   header.prepend(ui.shell.toggle);
   root.replaceChildren(ui.shell.element);
+  // 现在它已经在页面上，可以测量了
   ui.composer.refresh(); // now that it is on the page it can be measured
   renderStatus();
   ui.viewportCleanup = watchViewport();
@@ -510,6 +557,7 @@ function setAssistantPrompt(text) {
   if (!ui) return;
   const input = ui.composer.input;
   // Shortcuts prepare a normal message. They never send it or overwrite a drafted message.
+  // 快捷方式只准备一条普通消息。它们从不发送它，也不覆盖已经起草的消息。
   input.value = input.value.trim() ? `${input.value}\n${text}` : text;
   ui.composer.refresh(); input.focus();
 }
@@ -529,7 +577,11 @@ async function loadAssistantSpaces() {
   } catch (error) { if (error?.name !== "AbortError" && ui === view) ui.spaceSelect.hidden = true; }
 }
 
-/** What this person may do here: the composer follows it. A change they did not make is said once. */
+/**
+ * What this person may do here: the composer follows it. A change they did not make is said once.
+ *
+ * 这个人在这里能做什么：输入框跟着它走。不是他们自己造成的变化，会说一次。
+ */
 function applyRole(role) {
   if (!ui) return;
   const before = ui.role;
@@ -538,7 +590,11 @@ function applyRole(role) {
   if (before && before !== role) toast(`你在这个项目里的权限变了：现在是${ROLE_WORDS[role] || "成员"}${role === "viewer" ? "，能看，不能发言" : ""}。`);
 }
 
-/** The names of the people in this project, for the messages that are not mine. */
+/**
+ * The names of the people in this project, for the messages that are not mine.
+ *
+ * 这个项目里的人的名字，用于不是我发的消息。
+ */
 let loadingPeople = false;
 async function loadPeople() {
   const view = ui;
@@ -556,6 +612,7 @@ async function loadPeople() {
 }
 
 // ---- the stream's events ----------------------------------------------------------------------
+// ---- 流里的事件 ----
 function onHello(data) {
   store.setWorking(data.working);
   store.setApprovals(data.approvals ?? []);
@@ -573,6 +630,7 @@ function onTurn(turn) {
   const other = fromOther(turn);
   const mine = turn.direction === "in" && turn.channel === "web" && !other;
   const stick = mine || nearBottom();
+  // 在这个页面打开之后才加入的人
   if (other && !people.has(saidBy(turn))) void loadPeople(); // someone who joined after this page opened
   renderLog();
   if (stick) scrollToBottom(!document.hidden);
@@ -605,12 +663,14 @@ function renderStatus() {
   const offline = Boolean(live) && live.state === "down";
   const waiting = store.waiting.length + (ui.cardCount || 0);
   // Once words are arriving they are the sign of life; the capsule would only say it twice.
+  // 文字一开始到达，它们就是还活着的标志；胶囊只会把同样的话再说一遍。
   const streaming = store.working && [...store.drafts.values()].some((draft) => draft.text);
   ui.lamp.className = `lamp ${offline ? "down" : store.working ? "on" : "idle"}`;
   ui.state.textContent = offline ? "连接中…" : streaming ? "正在回复…" : store.working ? toolProgress(store.tool) : store.waiting.length ? "等你确认" : "随时可以开始";
   ui.mark.setAttribute("data-state", offline ? "offline" : store.working ? "busy" : waiting ? "attention" : "idle");
   const showCapsule = store.working && !streaming;
   const appearing = ui.working.hidden && showCapsule;
+  // 指示器是最新的一行：让它保持在视野里
   const stick = appearing && nearBottom(); // the indicator is the newest line: keep it in view
   ui.working.hidden = !showCapsule;
   ui.working.querySelector(".working-text").textContent = toolProgress(store.tool);
@@ -630,6 +690,7 @@ function showUpdate() {
 }
 
 // ---- the conversation on screen ---------------------------------------------------------------
+// ---- 屏幕上的对话 ----
 function nearBottom() {
   const log = ui.log;
   return log.scrollHeight - log.scrollTop - log.clientHeight < STICK_PX;
@@ -674,6 +735,7 @@ async function loadEarlier() {
     settled = false;
     renderLog();
     settled = wasSettled;
+    // 让主人正在读的内容留在原地
     ui.log.scrollTop = top + (ui.log.scrollHeight - before); // keep what the owner was reading in place
   } catch (error) {
     if (error?.name === "AbortError") return;
@@ -685,9 +747,14 @@ async function loadEarlier() {
 }
 
 // ---- who is speaking: lines from the same person, close together, make one group ------------------
+// ---- 谁在说话：同一个人、挨得近的几行，合成一组 ----
 const GROUP_SECONDS = 300;
 const timeOf = (entry) => (entry.turn ? entry.turn.at : entry.pending.at);
-/** Whose line this is: mine, someone else in the project, or the agent's. */
+/**
+ * Whose line this is: mine, someone else in the project, or the agent's.
+ *
+ * 这一行是谁的：我的、项目里别人的，还是智能体的。
+ */
 function speakerOf(entry) {
   if (entry.pending) return { side: "mine", who: "", at: entry.pending.at };
   const turn = entry.turn, other = fromOther(turn);
@@ -711,6 +778,8 @@ function renderLog() {
     }
     // A new day, a new speaker or a long silence starts a new group. Its first line carries the
     // face and the name, its last line the time and the tail of the bubble.
+    // 新的一天、新的说话人或者长时间的沉默，会开始新的一组。它的第一行带着头像和名字，最后一行带着
+    // 时间和气泡的尾巴。
     const before = index > 0 && dayKey(timeOf(line[index - 1])) === day ? voices[index - 1] : null;
     const after = index + 1 < line.length && dayKey(timeOf(line[index + 1])) === day ? voices[index + 1] : null;
     const first = !sameGroup(before, voices[index]), last = !sameGroup(voices[index], after);
@@ -758,6 +827,8 @@ function daySeparator(at) {
 // A reply being written keeps one node for its whole life and is typeset again as words arrive:
 // it is never plain text that suddenly turns into a document, never replays its entrance, and
 // never loses a selection or a scroll position because a new word came in.
+// 正在写的回复，从头到尾只用一个节点，随着文字到来重新排版：它从不先是一段纯文本，然后突然变成一份
+// 文档，从不重放入场动画，也从不因为来了一个新词，就丢掉选区或滚动位置。
 function draftView(key, draft) {
   let known = rendered.get(key);
   if (!known) {
@@ -784,6 +855,8 @@ function draftNode(fresh) {
 
 // A face for someone else in the project: their initial on one of a few quiet tints, the same
 // tint every time for the same name. The name is always beside it, so the tint carries nothing.
+// 项目里别人的头像：他们的首字，放在几种安静的色调之一上，同一个名字每次都是同一种色调。名字始终在
+// 旁边，所以色调本身不携带任何信息。
 const avatarTone = (name) => [...name].reduce((sum, ch) => (sum * 31 + ch.codePointAt(0)) % 4, 0);
 function avatarFor(name) {
   if (!name) return h("span", { class: "avatar", "aria-hidden": "true" }, createAgentMark(document));
@@ -794,6 +867,8 @@ function avatarFor(name) {
 const approvalState = (turn) => (turn.approvals ?? []).map((a) => `${a.id}:${store.approval(a).status}`).join(",");
 // In a shared project the log holds what several people said. The server records who said each
 // message; one with nobody recorded is, as it always was, the person looking.
+// 在共享的项目里，日志里是好几个人说的话。服务器记录了每条消息是谁说的；没有记录的那一条，和过去一
+// 样，是正在看的这个人说的。
 const saidBy = (turn) => (turn.direction === "in" ? turn.meta?.principal_id || "" : "");
 const fromOther = (turn) => { const who = saidBy(turn); return Boolean(who) && who !== session?.principal_id; };
 const groupMarks = (first, last) => `${first ? "f" : ""}${last ? "l" : ""}`;
@@ -804,10 +879,12 @@ const pendingSignature = (p, first, last) => `${p.state}|${p.error ?? ""}|${grou
 function turnNode(turn, first, last) {
   const inbound = turn.direction === "in", other = fromOther(turn), mine = inbound && !other;
   // What I send already made its entrance as a pending bubble; only the answer arrives anew.
+  // 我发的消息已经作为待发气泡完成过入场；只有回答是新到的。
   const fresh = !mine && entrance(`t${turn.id}`);
   const side = mine ? "mine" : other ? "other" : "agent";
   const node = h("article", { class: `turn ${side}${first ? " first" : ""}${last ? " last" : ""}${fresh ? " fresh" : ""}`, dataset: { id: String(turn.id), kind: turn.kind } });
   // The first line of a group of the agent's, or of one other person's, carries a face and a name.
+  // 智能体或另一个人的一组消息的第一行，带着头像和名字。
   if (!mine && first) {
     const who = other ? people.get(saidBy(turn)) || "项目成员" : session.agent;
     node.append(avatarFor(other ? who : ""), h("div", { class: "speaker", text: who }));
@@ -820,6 +897,8 @@ function turnNode(turn, first, last) {
   } else if (!(turn.kind === "approval_request" && (turn.approvals ?? []).length)) {
     // An approval's text is the fallback for chat apps that cannot show buttons ("Reply /approve 1").
     // Here the card below carries the same request with the buttons themselves.
+    // 审批的文字，是给不能显示按钮的聊天应用用的退路（"Reply /approve 1"）。这里下面的卡片，带着同
+    // 样的请求和按钮本身。
     body.append(renderMarkdown(document, turn.text));
   }
   if (!inbound && Array.isArray(turn.meta?.artifacts)) {
@@ -863,6 +942,7 @@ function artifactNode(file) {
       } finally {
         button.disabled = false;
         // Safari needs the blob to survive the click's task before its download starts.
+        // Safari 需要这个 blob 在点击所在的任务之后继续存在，下载才会开始。
         if (url) setTimeout(() => URL.revokeObjectURL(url), 30000);
       }
     },
@@ -882,6 +962,7 @@ function metaLine(turn) {
   if (turn.meta?.forwarded) bits.push("forwarded");
   const line = h("div", { class: "meta" }, bits.map((bit, i) => h("span", { text: bit, class: i === 0 ? "time" : "tag" })));
   // Copy the whole message: it shows when a pointer is over the line, or the keyboard is in it.
+  // 复制整条消息：鼠标指针在这一行上、或者键盘焦点在其中时才显示。
   if (turn.text && !(turn.kind === "approval_request" && (turn.approvals ?? []).length)) {
     line.append(h("button", { type: "button", class: "link copy-turn", text: "复制", "aria-label": "复制这条消息", dataset: { copyTurn: String(turn.id) } }));
   }
@@ -978,6 +1059,7 @@ async function decide(approval, decision, card, note = "") {
     if (error?.name === "AbortError") return;
     if (error.status === 401) return lostAccess(401);
     // A 403 is the server saying this person may not decide that, not that they are signed out.
+    // 403 是服务器在说这个人不能做这个决定，而不是说他们已经登出了。
     toast(error.status === 403 ? "你在这个项目里不能处理这条请求。" : error.message, { error: true });
     for (const button of card.querySelectorAll("button")) button.disabled = false;
     if (error.status === 403) lostAccess(403);
@@ -990,6 +1072,7 @@ async function decide(approval, decision, card, note = "") {
 function showFirstWaiting() {
   const first = store.waiting[0];
   if (!first) return ui?.cards?.focus();
+  // 卡片在对话里，对话可能在另一个标签页的后面
   ui.layout?.show("chat"); // the card is in the conversation, which may be behind the other tab
   const card = ui.log.querySelector(`[data-approval="${first.id}"]`);
   if (!card) return;
@@ -1006,6 +1089,7 @@ setInterval(() => {
 }, 30_000);
 
 // ---- clicks inside the conversation -------------------------------------------------------------
+// ---- 对话里的点击 ----
 function onLogClick(event) {
   const copy = event.target.closest("[data-copy]");
   if (copy) {
@@ -1042,6 +1126,7 @@ function openPicture(id) {
 }
 
 // ---- the composer ---------------------------------------------------------------------------
+// ---- 输入框 ----
 function buildComposer() {
   const features = session.features;
   const files = [];
@@ -1065,6 +1150,7 @@ function buildComposer() {
   const audio = features.voice && !canRecord() ? iconButton("mic", "发送语音文件", () => voicePicker.click(), "mic") : null;
   // Writing and sending sit on one line, like a message: the microphone becomes the send
   // button the moment there is something to send, and back again when the field is empty.
+  // 写和发在同一行上，就像一条消息：只要有东西可以发，麦克风就变成发送按钮，字段空了又变回去。
   const actions = h("div", { class: "row-actions" }, mic, audio, send);
   const row = h("div", { class: "row" }, attach, input, actions);
   const recording = h("div", { class: "recording", hidden: true });
@@ -1074,6 +1160,7 @@ function buildComposer() {
   const writing = input.getAttribute("placeholder");
   // A visitor to a project can read it, and cannot add to it: the field says so, instead of
   // letting them write something that would only be refused.
+  // 项目的访客可以读它，但不能往里添加：输入框会这么说，而不是让他们写一条只会被拒绝的内容。
   composer.setReadOnly = (on) => {
     composer.readOnly = on;
     input.disabled = on;
@@ -1087,6 +1174,8 @@ function buildComposer() {
     input.style.height = "auto";
     // A box that is not on the page yet measures as 0: leave it to CSS until it is. The border is
     // outside scrollHeight, and without it the box would scroll by those few pixels.
+    // 还不在页面上的盒子，测量出来是 0：在它出现之前，交给 CSS。边框在 scrollHeight 之外，没有它，
+    // 这个盒子会多滚出那么几个像素。
     if (input.isConnected) {
       const border = input.offsetHeight - input.clientHeight;
       input.style.height = `${Math.min(input.scrollHeight + border, 168)}px`;
@@ -1189,6 +1278,8 @@ async function addFiles(list) {
   const selected = list.slice(0, Math.max(room, 0));
   // Reserve the capacity before decoding: a second paste/drop may arrive while the first
   // batch is still being resized. Sending waits for that same reserved batch to finish.
+  // 在解码之前先预留容量：第二次粘贴或拖入，可能在第一批还在缩放的时候就来了。发送会等待同一批预留
+  // 好的内容完成。
   let remaining = selected.length;
   composer.pendingImages += remaining;
   composer.refresh();
@@ -1242,7 +1333,7 @@ async function submit() {
   const text = composer.input.value.trim();
   const files = composer.files.slice();
   if (!text && files.length === 0) return;
-  composer.files.length = 0; // the entry owns them now
+  composer.files.length = 0; // the entry owns them now / 现在这些归这个条目所有了
   clearComposer();
   const entry = store.addPending({ clientId: newClientId(), text, files, at: nowSeconds() });
   renderLog();
@@ -1274,6 +1365,7 @@ async function deliver(entry) {
     if (fresh.length) scrollToBottom(true);
   } catch (error) {
     if (ui !== view) return;
+    // 流已经把它显示成已送达了
     if (!store.findPending(entry.clientId)) return; // the stream already showed it as delivered
     if (error?.name === "AbortError") return;
     if (error.status === 401) return lostAccess(401);
@@ -1337,12 +1429,15 @@ async function startVoice() {
   if (ui !== view || composer.disposed) {
     take.cancel();
     // Permission may finish after sign-out; consume a late recorder failure after release.
+    // 权限可能在登出之后才完成；释放之后，把迟到的录音失败消耗掉。
     void take.done.catch(() => {});
     return;
   }
   composer.voice = take;
   // Disabling the microphone while permission is pending can move focus to body.
   // Do not steal it back if the person moved on to another control in the meantime.
+  // 在权限请求还没结束时禁用麦克风，可能让焦点跑到 body 上。如果这期间这个人已经转到了别的控件，就
+  // 不要把焦点抢回来。
   const restoreRecordingFocus = document.activeElement === composer.input || (startedFromMic && (!document.activeElement || document.activeElement === document.body || document.activeElement === composer.mic));
   composer.row.hidden = true;
   composer.recording.hidden = false;
@@ -1411,13 +1506,14 @@ async function openSettings() {
       button.setAttribute("aria-pressed", String(selectedTheme === value));
     }
     // The thumb under the selected word glides to it (see .segments in style.css).
+    // 选中的那个词下面的滑块，会滑向它（见 style.css 里的 .segments）。
     choice.style.setProperty?.("--i", String(THEMES.indexOf(selectedTheme)));
     choice.style.setProperty?.("--n", String(THEMES.length));
   };
   for (const value of THEMES) {
     const button = h("button", { type: "button", text: { auto: "跟随系统", light: "浅色", dark: "深色" }[value], onclick: () => {
       selectedTheme = value;
-      try { localStorage.setItem("pa-theme", value); } catch { /* The page still uses the selected theme. */ }
+      try { localStorage.setItem("pa-theme", value); } catch { /* The page still uses the selected theme. / 页面仍然使用所选的主题。 */ }
       applyTheme(value); paint();
     } });
     themeButtons.set(value, button); choice.append(button);
@@ -1431,6 +1527,7 @@ async function openSettings() {
   const grabber = h("div", { class: "sheet-grabber", "aria-hidden": "true" });
   const head = h("header", {}, h("h2", { text: "偏好与设置" }), iconButton("close", "关闭", () => dismissSheet(dialog), "close"));
   // Each topic is a titled group: one rounded surface, a hairline between its rows.
+  // 每个主题是一个带标题的分组：一个圆角的面，行与行之间一条细线。
   const section = (title, ...rows) => h("section", {}, h("h3", { text: title }), h("div", { class: "group" }, ...rows));
   const dialog = h(
     "dialog",
@@ -1466,6 +1563,7 @@ async function openSettings() {
 }
 
 // ---- the phone's keyboard, the badge, coming back from the background ---------------------------
+// ---- 手机的键盘、角标、从后台回来 ----
 function watchViewport() {
   const viewport = window.visualViewport;
   if (!viewport) return;
@@ -1473,6 +1571,7 @@ function watchViewport() {
   const fit = () => {
     if (ui !== view) return;
     // Pinch zoom changes the visual viewport too; preserve the person's reading position.
+    // 双指缩放也会改变可视视口；要保住这个人的阅读位置。
     const keyboard = (viewport.scale ?? 1) === 1 && window.innerHeight - viewport.height > 120;
     root.style.height = keyboard ? `${viewport.height}px` : "";
     root.style.transform = keyboard ? `translateY(${viewport.offsetTop}px)` : "";
@@ -1496,6 +1595,7 @@ function setBadge(count) {
     else navigator.clearAppBadge?.();
   } catch {
     // a badge is a courtesy
+    // 角标只是一种体贴
   }
 }
 
@@ -1503,6 +1603,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden || !live) return;
   unread = 0;
   setBadge(0);
+  // 睡过去的手机，可能把流留成了半开的状态
   live.reconnect(); // a phone that slept may have left the stream half open
   void ui?.cards?.refresh();
 });

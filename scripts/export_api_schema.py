@@ -3,6 +3,8 @@
 
 uv run python scripts/export_api_schema.py
 uv run python scripts/export_api_schema.py --output /tmp/personal-agent-openapi.json
+
+导出静态的 V3 OpenAPI 契约，不打开应用数据。
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from personal_agent.channels.web.openapi import document
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--output", type=Path, default=Path("frontend/generated/openapi.json"))
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)

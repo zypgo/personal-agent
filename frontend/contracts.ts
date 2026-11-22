@@ -1,4 +1,8 @@
-/** Typed form-to-API boundaries compiled against the server's generated contract. */
+/**
+ * Typed form-to-API boundaries compiled against the server's generated contract.
+ *
+ * 有类型的、从表单到 API 的边界，对照服务器生成的契约编译。
+ */
 import type { components } from "./generated/api";
 
 type Schema = components["schemas"];

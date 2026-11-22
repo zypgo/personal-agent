@@ -1,7 +1,11 @@
 /* The assistant's own surfaces: the welcome, the cards that wait for the person, and their forms.
-   Cards rest on the page by tone alone; forms are a rounded surface with hairlines between rows. */
+   Cards rest on the page by tone alone; forms are a rounded surface with hairlines between rows.
+
+   助手自己的界面：欢迎页、等这个人处理的卡片，以及它们的表单。卡片只靠色调落在页面上；表单是一个圆角的
+   面，行与行之间一条细线。 */
 
 /* ---- the welcome -------------------------------------------------------------------------------- */
+/* ---- 欢迎页 ---- */
 .assistant-welcome {
   width: min(100%, 31rem);
   margin: 0 auto;
@@ -21,7 +25,7 @@
 }
 
 .assistant-scene::before {
-  /* the halo the mark breathes into */
+  /* the halo the mark breathes into / 标记呼吸时扩散出去的光晕 */
   content: "";
   position: absolute;
   inset: 0;
@@ -35,7 +39,7 @@
   --mark-size: 4.6rem;
 }
 
-/* The mark arrives the way a plant does: the arc turns into place, then the leaf unfurls. */
+/* The mark arrives the way a plant does: the arc turns into place, then the leaf unfurls.  标记像一棵植物那样出现：圆弧转到位，然后叶子舒展开。 */
 .assistant-scene .product-mark[data-state] .mark-orbit {
   animation: orbit-in 900ms var(--ease-out) both;
 }
@@ -44,7 +48,7 @@
   animation: leaf-grow 800ms 280ms var(--spring-leaf) both, leaf-sway 6s 1100ms var(--ease-sway) infinite;
 }
 
-/* Two specks drift round it, slowly, like pollen. */
+/* Two specks drift round it, slowly, like pollen.  两粒微尘绕着它缓缓飘动，像花粉。 */
 .assistant-orbit {
   position: absolute;
   inset: 0.1rem;
@@ -75,7 +79,7 @@
   opacity: 0.5;
 }
 
-/* A small leaf that never quite settles. */
+/* A small leaf that never quite settles.  一片永远也停不下来的小叶子。 */
 .assistant-spark {
   position: absolute;
   top: 0.55rem;
@@ -187,6 +191,7 @@
 }
 
 /* ---- the inbox of cards ------------------------------------------------------------------------- */
+/* ---- 卡片收件箱 ---- */
 .assistant-inbox {
   min-width: 0;
   margin: 1.5rem 0 0.75rem;
@@ -511,6 +516,7 @@
 }
 
 /* ---- the cards that wait for a decision sit in the log, below the conversation --------------------- */
+/* ---- 等待决定的卡片放在日志里，在对话的下面 ---- */
 .chat .assistant-inbox {
   padding-top: 0.5rem;
 }
@@ -584,6 +590,7 @@
 }
 
 /* ---- the task board: what needs you, what is going, what is over ---------------------------------- */
+/* ---- 任务看板：什么需要你、什么在进行、什么已经结束 ---- */
 .task-board {
   display: flex;
   flex-direction: column;
@@ -625,7 +632,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Tasks that are over fold away: the title is the control. */
+/* Tasks that are over fold away: the title is the control.  已经结束的任务折叠起来：标题就是控制它的按钮。 */
 details.task-section > summary {
   min-height: 2.75rem;
   margin: 0 0 0.25rem;
@@ -665,7 +672,7 @@ details.task-section[open] > summary::after {
   animation: card-in var(--t-slow) var(--ease-out) both;
 }
 
-/* a task, and what needs the person, are rows of the same shape */
+/* a task, and what needs the person, are rows of the same shape / 一个任务，和一件需要这个人处理的事，是形状相同的行 */
 .task-item,
 .task-need {
   display: block;
@@ -712,7 +719,7 @@ details.task-section[open] > summary::after {
   cursor: default;
 }
 
-/* the dot says where a task stands; the words beside it say it too, for those who cannot tell colours */
+/* the dot says where a task stands; the words beside it say it too, for those who cannot tell colours / 圆点说明一个任务处在什么位置；旁边的文字也说了，给分不清颜色的人看 */
 .task-dot {
   flex: none;
   width: 0.5rem;
@@ -761,7 +768,7 @@ details.task-section[open] > summary::after {
   display: flex;
   flex-wrap: wrap;
   column-gap: 0.4rem;
-  color: var(--ink-2); /* --ink-3 is under 4.5:1 on the darker row of the dark theme */
+  color: var(--ink-2); /* --ink-3 is under 4.5:1 on the darker row of the dark theme / --ink-3 在深色主题较深的那一行上，对比度低于 4.5:1 */
   font-size: var(--fs-caption);
   line-height: 1.5;
 }
@@ -776,7 +783,7 @@ details.task-section[open] > summary::after {
   font-weight: var(--w-medium);
 }
 
-/* A task that is waiting for the person says so in the accent colour, as well as in words. */
+/* A task that is waiting for the person says so in the accent colour, as well as in words.  等着这个人处理的任务，既用强调色，也用文字来说明。 */
 .task-row[data-phase="needs_you"] .task-state {
   color: var(--accent);
 }
@@ -879,7 +886,7 @@ details.task-section[open] > summary::after {
   margin: 0.4rem 0;
 }
 
-/* boxes the result writes are one step off the row they sit in */
+/* boxes the result writes are one step off the row they sit in / 结果写出来的盒子，比它所在的行再偏一档 */
 .task-body .code,
 .task-body .table-wrap {
   background: var(--surface-2);

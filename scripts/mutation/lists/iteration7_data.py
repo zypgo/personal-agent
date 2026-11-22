@@ -3,6 +3,12 @@ upkeep methods (`db.py`) and the retention settings (`config.py`).
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_data.py
 Format and meaning: scripts/mutation/run.py.
+
+数据生命周期的变异：什么可以删除、什么时候删（`maintenance.py`）、数据库的维护方法（`db.py`）和保留
+设置（`config.py`）。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_data.py 格式和含义：
+scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -20,6 +26,7 @@ DC = ["tests/test_doctor_database.py"]
 
 M = [
     # ---- which rows may go: the state they must be in --------------------------------------
+    # ---- 哪些行可以删：它们必须处于什么状态 ----
     (
         "rule events: live ones go too",
         MA,
@@ -133,6 +140,7 @@ M = [
         MTP,
     ),
     # ---- the moment a row ended -------------------------------------------------------------
+    # ---- 一行结束的那一刻 ----
     ("moment events: made, not done", MA, '"COALESCE(done_at, created_at)"', '"created_at"', MT),
     ("moment outbox: made, not sent", MA, '"COALESCE(sent_at, created_at)"', '"created_at"', MT),
     (
@@ -199,6 +207,7 @@ M = [
         MT,
     ),
     # ---- which window each kind follows -------------------------------------------------------
+    # ---- 每一类遵循哪个时间窗口 ----
     (
         "window spend: audit's",
         MA,
@@ -221,6 +230,7 @@ M = [
         MT,
     ),
     # ---- the cut-off and the question ----------------------------------------------------------
+    # ---- 截止时间和那个问题 ----
     (
         "cutoff: in the future",
         MA,
@@ -308,6 +318,7 @@ M = [
         MT,
     ),
     # ---- the daily round --------------------------------------------------------------------------
+    # ---- 每天的例行轮次 ----
     (
         "due: a day is not enough",
         MA,
@@ -379,6 +390,7 @@ M = [
         MT,
     ),
     # ---- looking at the file -----------------------------------------------------------------------
+    # ---- 查看文件 ----
     (
         "size: 1000 is a kilo",
         MA,
@@ -457,6 +469,7 @@ M = [
         MT,
     ),
     # ---- the database -------------------------------------------------------------------------------
+    # ---- 数据库 ----
     (
         "db: any checkpoint mode",
         DB,
@@ -473,6 +486,8 @@ M = [
     ),
     # `os.open(... O_EXCL, 0o600)` appears twice in db.py: for the database file itself and for a backup.
     # Each anchor includes the call around it, so each mutation changes the one its name says.
+    # `os.open(... O_EXCL, 0o600)` 在 db.py 里出现了两次：一次是数据库文件本身，一次是备份。每个锚点
+    # 都包含它周围的调用，所以每个变异改的，就是它的名字所说的那一处。
     (
         "db: a backup anyone can read",
         DB,
@@ -544,6 +559,7 @@ M = [
         DT + ["tests/test_cli_db.py"],
     ),
     # ---- the settings --------------------------------------------------------------------------------
+    # ---- 设置 ----
     (
         "cfg: records follow runs",
         CF,

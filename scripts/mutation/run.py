@@ -17,6 +17,25 @@ What keeps the answer honest
   counts as killed.
 
 Exit status: 0 every mutation killed, 1 one survived or its anchor is gone, 3 a baseline fails.
+
+故意破坏代码，检查测试能不能发现。
+
+    uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_spec.py
+    uv run python scripts/mutation/run.py LIST "sp check" "sp label" # 只运行名字里含有这些的
+
+一份列表定义 `M = [(name, "src/....py", old, new, ["tests/test_x.py", ...]), ...]`。在指定的文件里，
+`old`（必须出现在那里）被 `new` 替换一次；列出的测试这时必须失败。一个被它们放过的变异就是“幸存”了：
+它所指的保护，没有被任何测试固定住。
+
+是什么让答案可信：
+- 它在一个临时文件夹里，对 src/、tests/、docs/、README.md 和 pyproject.toml 的一份副本上工作，所以崩
+  溃或 Ctrl-C，绝不会让真正的源码处于损坏状态。
+- 它先对没有改动的副本，运行每一个不同的测试组。一个本来就失败的测试，会“杀死”它所在组里的每个变异，
+  把幸存的那些藏起来。
+（这发生过一次，涉及 13 个变异：见 docs/ARCHITECTURE.md 的迭代 6。）
+- 在某个变异下卡住的测试（死循环），在 `--timeout` 秒之后被停掉，算作被杀死。
+
+退出状态：0 表示每个变异都被杀死，1 表示有一个幸存或它的锚点不见了，3 表示基线失败。
 """
 
 from __future__ import annotations
@@ -40,7 +59,10 @@ def load(path: Path) -> list[Mutation]:
 
 
 def run_tests(copy: Path, tests: list[str], timeout: int) -> tuple[str, str]:
-    """('pass' | 'fail' | 'timeout', the end of the output)."""
+    """('pass' | 'fail' | 'timeout', the end of the output).
+
+    （'pass' | 'fail' | 'timeout'，输出的末尾）。
+    """
     env = {**os.environ, "PYTHONPATH": str(copy / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
     command = [sys.executable, "-m", "pytest", *tests, "-q", "-x", "-p", "no:cacheprovider"]
     try:

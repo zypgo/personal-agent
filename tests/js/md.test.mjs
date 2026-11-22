@@ -9,6 +9,7 @@ const html = (source) => toHtml(renderMarkdown(doc, source));
 const fragment = (source) => renderMarkdown(doc, source);
 
 // ---- what it understands -------------------------------------------------------------------
+// ---- 它能理解什么 ----
 test("a paragraph keeps its words and breaks its lines", () => {
   assert.equal(html("one\ntwo\n\nthree"), "<p>one<br>two</p><p>three</p>");
 });
@@ -181,6 +182,8 @@ test("nested link syntax follows CommonMark and never creates nested links", () 
   const links = find(root, "a");
   // CommonMark recognizes the inner link; linkify recognizes the now-bare outer URL. They are
   // separate siblings, never nested anchors, and both destinations pass the DOM URL whitelist.
+  // CommonMark 识别内层的链接；linkify 识别现在已经裸露的外层 URL。它们是互不嵌套的兄弟节点，绝不是
+  // 嵌套的锚点，而且两个目标地址都通过了 DOM 的 URL 白名单。
   assert.deepEqual(links.map(link => link.getAttribute("href")), ["https://b.example/", "https://a.example/"]);
   for (const link of links) assert.equal(find(link, "a").length, 0);
   assert.match(out, /<strong>bold<\/strong>/);
@@ -210,6 +213,7 @@ test("pictures are never loaded, only named", () => {
 });
 
 // ---- what it must never do -----------------------------------------------------------------
+// ---- 它绝不能做什么 ----
 test("markup in an answer is shown as text, never built", () => {
   const nasty = [
     "<script>alert(1)</script>",
@@ -309,12 +313,14 @@ test("an enormous answer is cut and says so", () => {
 test("a table is capped, not unbounded", () => {
   const rows = Array.from({ length: 1000 }, (_, i) => `| ${i} | x |`).join("\n");
   const root = fragment("| n | v |\n|---|---|\n" + rows);
-  assert.equal(find(root, "tr").length, 201); // the header and 200 rows
+  assert.equal(find(root, "tr").length, 201); // the header and 200 rows / 表头和 200 行
 });
 
 test("nothing ever uses innerHTML", () => {
   // The fake DOM throws on it; rendering the whole zoo above already proved it. This is the
   // direct statement of that, for anyone who changes md.js.
+  // 假 DOM 对它抛出异常；渲染上面整个大杂烩，已经证明了这一点。这是对此的直接陈述，给任何修改 md.js
+  // 的人看。
   assert.throws(() => {
     makeDocument().createElement("div").innerHTML = "<b>";
   }, /must not be used/);
@@ -322,6 +328,7 @@ test("nothing ever uses innerHTML", () => {
 });
 
 // ---- the shape it parses to ------------------------------------------------------------------
+// ---- 它解析成的形状 ----
 test("the parse is plain data", () => {
   const [heading, list] = parseMarkdown("# T\n\n- x");
   assert.equal(heading.type, "h");

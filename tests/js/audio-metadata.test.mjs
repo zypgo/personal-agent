@@ -42,6 +42,7 @@ function browser({ throwOnLoad = false, throwOnCreateUrl = false } = {}) {
     setTimeout(callback, delay) {
       const id = timers.size;
       timers.set(id, { callback, delay });
+      // 零是有效的定时器句柄，也必须被清除
       return id; // zero is a valid timer handle, and must also be cleared
     },
     clearTimeout(id) { timers.delete(id); },
@@ -68,6 +69,7 @@ test("a high-bitrate file uses its duration, without playback or microphone acce
   assert.equal(env.timers.size, 0);
   assert.deepEqual(env.revoked, ["blob:audio-1"]);
   // A late event or retained timer callback cannot settle/revoke a second time.
+  // 迟到的事件或保留下来的定时器回调，不能第二次完成或撤销。
   audio.emit("error");
   audio.emit("loadedmetadata");
   assert.deepEqual(env.revoked, ["blob:audio-1"]);

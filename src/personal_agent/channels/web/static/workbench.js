@@ -1,6 +1,7 @@
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
 import { createProductShell } from "./product-shell.js";
 // API boundaries are documented in workbench.d.ts. No credential is stored in browser storage.
+// API 边界记录在 workbench.d.ts 里。浏览器存储里不保存任何凭据。
 /** @typedef {{id:string, display_name:string, is_admin:boolean, authz_version?:number}} Principal */
 /** @typedef {{id:string,name:string,kind:'personal'|'project'}} Space */
 /** @typedef {{principal:Principal,spaces:Space[],space_id:string,role:string}} Me */
@@ -35,6 +36,7 @@ let vaultLoading = null;
 const artifactUrls = new Set();
 
 // Consume the fragment before doing any network work. It never enters storage or an API URL.
+// 在做任何网络工作之前，先把 URL 片段取走。它绝不进入存储或 API 的 URL。
 const fragment = new URLSearchParams(location.hash.slice(1));
 state.pendingInvite = fragment.get("invite") || "";
 if (location.hash) history.replaceState(null,"",location.pathname + location.search);
@@ -52,10 +54,13 @@ function notice(text, error = false) {
   $("notice").className = error ? "notice error" : "notice";
   $("notice").hidden = !text;
   // Good news says its piece and leaves; anything that went wrong stays until it is dealt with.
+  // 好消息说完就走；出了问题的，一直留着，直到处理掉。
   if(text && !error && typeof setTimeout === "function") noticeTimer = setTimeout(() => notice(""), 6000);
 }
 // The server answers a dead invitation or recovery code with one plain sentence, whatever the
 // reason (it must not tell a guesser which part was wrong). Here it is put in the person's words.
+// 对一个失效的邀请或恢复码，服务器不管原因是什么，都只回答一句平实的话（它不能告诉猜的人，是哪一部
+// 分错了）。这里把它换成这个人自己的话。
 const DEAD_CODE = "Invitation is unavailable.";
 const TOO_MANY_INVITES = "Too many unused invitations; use or revoke an existing invitation.";
 function readable(error) {
@@ -75,6 +80,7 @@ function run(action) { Promise.resolve().then(action).catch(error => {
 async function restoreAccess() {
   if (restoringAccess) return;
   // Discard the revoked space synchronously, even when a parallel request is cancelled first.
+  // 同步地丢掉被撤销的空间，即使一个并行的请求先被取消了。
   restoringAccess = true;
   try { await switchSpace("", {discard:true,historyMode:"replace"}); }
   catch (error) {
@@ -136,6 +142,8 @@ function showPanel({focus=false}={}) {
   };
   // Changing page cross-fades where the browser can do it; everywhere else, and for people who
   // asked for less motion, the switch is immediate exactly as before.
+  // 页面切换时，在浏览器能做的地方用交叉淡入淡出；其他地方，以及要求减少动效的人，切换像以前一样立
+  // 刻完成。
   const key=state.tab + ":" + (state.tab==="tasks" ? state.taskView : "");
   const animate=shownPanel && shownPanel!==key && typeof document.startViewTransition==="function" && !(typeof matchMedia==="function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
   shownPanel=key;
@@ -194,10 +202,15 @@ const spaceLabel = space => space?.kind === "personal" ? "个人空间" : space?
 const ROLE_WORDS = {owner:"负责人",member:"成员",viewer:"访客"};
 // The instance owner is stored as "Owner" until they are given another name; to other people that
 // reads better as what it is.
+// 实例的主人在被取一个别的名字之前，存的是 "Owner"；对别人来说，显示成它实际是什么，读起来更好。
 const personName = name => name === "Owner" ? "负责人" : name || "成员";
 const DEAD_INVITE = "用过了，或者超过 24 小时。请让邀请你的人重新发一条。";
 let inviteLoading = "";
-/** Ask what the link is for, so the page can name the project and the person who sent it. */
+/**
+ * Ask what the link is for, so the page can name the project and the person who sent it.
+ *
+ * 问这个链接是做什么用的，这样页面就能说出项目名和发它的人。
+ */
 async function loadInvite() {
   const code = state.pendingInvite;
   if (!code || state.invite || inviteLoading === code) return;
@@ -207,11 +220,16 @@ async function loadInvite() {
     if (code === state.pendingInvite) state.invite = seen;
   } catch (error) {
     // Only a plain "no" is worth saying; when the answer did not arrive, accepting still works.
+    // 只有一个明确的“不”才值得说；回答没到的时候，接受仍然可以用。
     if (error?.status === 400 && code === state.pendingInvite) state.invite = {unavailable:true};
   } finally { if (inviteLoading === code) inviteLoading = ""; }
   if (code === state.pendingInvite) renderInvite();
 }
-/** What the invitation says, on the sign-in page and on the banner for someone already in. */
+/**
+ * What the invitation says, on the sign-in page and on the banner for someone already in.
+ *
+ * 邀请说了什么，显示在登录页面上，以及已经在里面的人看到的横幅上。
+ */
 function renderInvite() {
   const code = state.pendingInvite, seen = state.invite;
   const dead = Boolean(code && seen?.unavailable), known = Boolean(code && seen && !seen.unavailable);
@@ -221,6 +239,7 @@ function renderInvite() {
   $("login-intro").textContent = known ? `${lead}起个昵称就能进去。` : dead ? `这条邀请已经失效：${DEAD_INVITE}` : "新成员用项目邀请加入。以前加入过的，用恢复码登录，或者配对这台设备。";
   $("enroll-title").textContent = known ? "起个昵称" : "接受项目邀请";
   // The code came with the link and is already filled in: there is nothing to type.
+  // 码是随链接来的，已经填好了：没有什么需要输入的。
   $("enroll-code-field").hidden = Boolean(code) && !dead;
   $("enroll-submit").textContent = known ? "加入并开始对话" : "创建账号并加入";
   $("recover-hint").textContent = known ? "也可以在已登录的设备上生成配对链接，在这台设备打开它，再回来打开这条邀请。" : "还有已登录的设备？在那台设备的「设备与账号」页面生成配对链接，在这里打开。";
@@ -230,14 +249,22 @@ function renderInvite() {
   $("join-lead").textContent = dead ? DEAD_INVITE : inside ? "这条邀请没有被用掉，还可以发给别人。" : known ? lead : "用当前账号接受邀请。";
   $("accept-invite").textContent = dead ? "知道了" : inside ? "进入对话" : known ? "加入并进入对话" : "接受邀请";
 }
-/** The shared project's conversation: where an invitation is for. */
+/**
+ * The shared project's conversation: where an invitation is for.
+ *
+ * 共享项目的对话：邀请是为它而发的。
+ */
 function enterProject(joined) {
   const url = new URL("/",location.origin);
   url.searchParams.set("space",joined.space.id);
   if (joined.joined) url.searchParams.set("joined",joined.role);
   location.assign(url.pathname + url.search);
 }
-/** Accept the invitation in memory as the person who is signed in, and go to the project. */
+/**
+ * Accept the invitation in memory as the person who is signed in, and go to the project.
+ *
+ * 以已登录的这个人的身份，在内存里接受邀请，然后进入项目。
+ */
 async function acceptInvite() {
   const joined = await api("/api/v3/enroll",{method:"POST",body:{code:state.pendingInvite,display_name:state.me?.principal.display_name || "",require_existing_session:true}});
   state.pendingInvite = "";state.invite = null;
@@ -735,9 +762,13 @@ async function loadDevices() {
 }
 // What is to happen once the person has read and closed the dialog (`then`), e.g. going on into
 // a project after saving the recovery code. Closing it from the program never runs it.
+// 这个人读完并关掉对话框之后要发生什么（`then`），比如保存了恢复码之后，继续进入一个项目。从程序里
+// 关闭它，绝不会运行它。
 let afterSecret = null;
 // `command` is something to paste into a terminal, shown below the code with a button of its own:
 // connecting a computer to an assistant takes both, the command first and the code when it asks.
+// `command` 是要粘贴进终端的东西，显示在码的下面，带着它自己的按钮：把一台电脑连接到助手，两样都要，
+// 先是命令，等它问的时候再给码。
 function showSecret(title,value,description,extra="",{done="完成",then=null,command=null}={}) {
   $("secret-title").textContent=title;$("secret-description").textContent=description;
   input("secret-value").value=value;$("secret-extra").textContent=extra;
@@ -751,7 +782,11 @@ function forgetSecret() {
   input("secret-value").value="";$("secret-extra").textContent="";
   $("secret-command-box").hidden=true;$("secret-command-label").textContent="";$("secret-command").textContent="";
 }
-/** Select a block of text, so it can be copied by hand on a page that has no clipboard. */
+/**
+ * Select a block of text, so it can be copied by hand on a page that has no clipboard.
+ *
+ * 选中一段文字，这样在没有剪贴板的页面上，也可以手动复制。
+ */
 function selectText(el) {
   const selection=getSelection();if(!selection)return;
   const range=document.createRange();range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);
@@ -763,7 +798,11 @@ function closeSecret() {
   forgetSecret();
 }
 function finishSecret() { const next=afterSecret;closeSecret();next?.(); }
-/** Where this page can be reached from another device, and whether only this computer can open it. */
+/**
+ * Where this page can be reached from another device, and whether only this computer can open it.
+ *
+ * 从另一台设备，可以在哪里访问这个页面，以及是不是只有这台电脑能打开它。
+ */
 async function reachable() {
   const here = new URL(location.origin);
   if (!["127.0.0.1","localhost","[::1]"].includes(here.hostname)) return {origin:here.origin,local:false};
@@ -807,6 +846,7 @@ bindForm("enroll-form",async f => {
   const joined=await api("/api/v3/enroll",{method:"POST",body:{code:field(f,"code").value.trim(),display_name:field(f,"display_name").value.trim()}});
   state.pendingInvite="";state.invite=null;f.reset();state.space="";
   // The recovery code is shown once. Whoever has read it goes on into the project they came for.
+  // 恢复码只显示一次。读过的人，继续进入他们为之而来的项目。
   if(joined.recovery_code) showSecret("保存你的恢复码",joined.recovery_code,"只显示这一次。所有设备都登不进去时，用它恢复账号。","",{done:"我已保存，进入对话",then:()=>enterProject(joined)});
   else enterProject(joined);
 });
@@ -815,6 +855,7 @@ bindForm("recover-form",async f => {
   catch(error) {error.about="recovery";throw error;}
   f.reset();state.space="";
   // They came with an invitation and have just shown who they are: go on into the project.
+  // 他们是带着邀请来的，刚刚证明了自己是谁：继续进入项目。
   if(state.pendingInvite) {
     try {await acceptInvite();return;}
     catch(error) {state.pendingInvite="";state.invite=null;if(await loadMe()) await refresh();notice(`已恢复访问，但没能加入项目：${readable(error)}`,true);return;}
@@ -866,6 +907,8 @@ $("secret-copy-command").addEventListener("click",()=>run(async()=>{if(navigator
 document.addEventListener("visibilitychange",()=>{if(!document.hidden) run(refresh);});
 // The project page is kept fresh too, so someone who has just joined shows up in the list;
 // it is left alone while a member's role menu is open, which a redraw would close.
+// 项目页面也保持新鲜，这样刚加入的人会出现在列表里；成员的角色菜单打开时，不去动它，因为重绘会把它
+// 关掉。
 setInterval(()=>{if(!state.me || document.hidden || refreshing || !["tasks","agents","knowledge","devices","spaces"].includes(state.tab)) return;if(state.tab==="spaces" && $("members-list").contains(document.activeElement)) return;refreshing=true;run(async()=>{try{await refresh();}finally{refreshing=false;}});},8000);
 productShell=createProductShell({document,content:document.querySelector(".shell"),current:state.tab,resolve:scopedUrl,onNavigate:tab=>run(()=>selectTab(tab)),spaceControl:$("space-select")});
 document.querySelector(".masthead").prepend(productShell.toggle);

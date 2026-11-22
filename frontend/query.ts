@@ -4,6 +4,12 @@
  * immediately stale: a local cache must never stand in for a fresh authorization decision.
  * Mutation bodies (including pairing codes) never enter a query/mutation cache and are sent
  * exactly once. A failed connection does not prove a write failed on the server.
+ *
+ * 私有的、只在内存里的服务器状态，由聊天页和协作页共用。
+ *
+ * Query Core 负责 GET 的去重、请求状态和取消。每个完成的 GET 立刻就算过期：本地缓存绝不能代替一次新的
+ * 授权决定。变更的请求体（包括配对码）绝不进入查询或变更缓存，并且恰好只发一次。连接失败，不能证明一次
+ * 写入在服务器上失败了。
  */
 import { isCancelledError, QueryClient } from "@tanstack/query-core";
 export { buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./contracts";
@@ -68,14 +74,22 @@ export class RequestScope {
     this.#unsubscribe = this.#client.getQueryCache().subscribe(() => this.#notify());
   }
 
-  /** Call after a verified session/space response, never with a bearer credential. */
+  /**
+   * Call after a verified session/space response, never with a bearer credential.
+   *
+   * 在一次经过验证的会话或空间响应之后调用，绝不带着持有者凭据调用。
+   */
   setContext(identity: string): void {
     if (identity === this.#identity) return;
     this.#identity = identity;
     this.clear();
   }
 
-  /** Aborts reads, writes and downloads and discards every old private cache entry. */
+  /**
+   * Aborts reads, writes and downloads and discards every old private cache entry.
+   *
+   * 中止读取、写入和下载，并丢掉每一条旧的私有缓存条目。
+   */
   clear(): void {
     this.#epoch += 1;
     for (const controller of this.#transfers) controller.abort();
@@ -126,10 +140,16 @@ export class RequestScope {
     this.clear();
     // Notify the UI synchronously: another member of a Promise.all may reject with cancellation
     // first. Clearing rendered private content must not depend on which rejection wins that race.
+    // 同步地通知界面：Promise.all 里的另一个成员，可能先以取消的方式拒绝。清除已渲染的私有内容，不
+    // 能取决于哪个拒绝赢得这场竞速。
     this.#onAccessLost(error.status);
   }
 
-  /** No persistence plugin, automatic retries, window-focus refetch or offline replay. */
+  /**
+   * No persistence plugin, automatic retries, window-focus refetch or offline replay.
+   *
+   * 没有持久化插件、没有自动重试、没有窗口聚焦时重新获取、也没有离线重放。
+   */
   async request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
     const method = (options.method ?? "GET").toUpperCase();
     const epoch = this.#epoch;
@@ -139,6 +159,7 @@ export class RequestScope {
       let data: T;
       if (method === "GET") {
         // Caller-owned cancellation must not abort another consumer of an otherwise shared GET.
+        // 调用方自己的取消，不能中止另一个消费者共享的同一个 GET。
         const caller = options.signal ? ++this.#caller : 0;
         data = await this.#client.fetchQuery({
           queryKey: ["private", this.#identity, epoch, url, caller],
@@ -147,6 +168,8 @@ export class RequestScope {
       } else data = await this.#direct<T>(url, { ...options, method }, epoch, "json");
       // Query state notifications and promise continuations run after the transport's own check.
       // Revocation during that gap must not return an already-fulfilled private value to the UI.
+      // 查询状态的通知和 promise 的后续，是在传输层自己的检查之后运行的。这个间隙里发生的撤销，不能
+      // 把一个已经兑现了的私有值返回给界面。
       if (epoch !== this.#epoch || options.signal?.aborted) throw interrupted();
       return data;
     } catch (error) {
@@ -156,6 +179,8 @@ export class RequestScope {
     } finally {
       // Even a lost write response may have changed server state. Cancel pre-write reads so they
       // cannot overwrite the caller's following refresh. Do not retry or manufacture success.
+      // 即使丢了写入的响应，也可能已经改变了服务器的状态。取消写入之前的读取，让它们不会覆盖调用方
+      // 随后的刷新。不要重试，也不要硬造出成功。
       if (method !== "GET" && epoch === this.#epoch) {
         void this.#client.cancelQueries();
         this.#client.removeQueries();
@@ -163,7 +188,11 @@ export class RequestScope {
     }
   }
 
-  /** Binary artifacts remain outside Query Core's cache, including during download. */
+  /**
+   * Binary artifacts remain outside Query Core's cache, including during download.
+   *
+   * 二进制产物仍然留在 Query Core 的缓存之外，下载期间也一样。
+   */
   async blob(path: string, options: Pick<RequestOptions, "signal"> = {}): Promise<Blob> {
     const epoch = this.#epoch;
     try {

@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_spec.py
 Format and meaning: scripts/mutation/run.py.
+
+场景格式（`evals/spec.py`）的变异。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration6_spec.py 格式和含义：
+scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -22,6 +27,7 @@ CLT = ["tests/test_cli_eval.py"]
 
 M = [
     # ---- spec: paths ------------------------------------------------------------------------------
+    # ---- spec：路径 ----
     (
         "sp rel: blank ok",
         SP_,
@@ -59,6 +65,7 @@ M = [
         SPT,
     ),
     # ---- spec: seed ----------------------------------------------------------------------------------
+    # ---- spec：种子数据 ----
     (
         "sp seed: paths unchecked",
         SP_,
@@ -130,6 +137,7 @@ M = [
         SPT,
     ),
     # ---- spec: names -------------------------------------------------------------------------------------
+    # ---- spec：名字 ----
     (
         "sp name: longer",
         SP_,
@@ -213,6 +221,7 @@ M = [
         SPT,
     ),
     # ---- spec: steps ------------------------------------------------------------------------------------
+    # ---- spec：步骤 ----
     ("sp ends: unknown ok", SP_, "        if unknown or not value:", "        if not value:", SPT),
     ("sp ends: empty ok", SP_, "        if unknown or not value:", "        if unknown:", SPT),
     (
@@ -300,6 +309,7 @@ M = [
         SPT,
     ),
     # ---- spec: checks ------------------------------------------------------------------------------------
+    # ---- spec：检查 ----
     (
         "sp check: id unchecked",
         SP_,
@@ -406,6 +416,7 @@ M = [
     ),
     ("sp spend: zero ok", SP_, "    usd: float = Field(gt=0)", "    usd: float = Field(ge=0)", SPT),
     # ---- spec: actions and scripts ---------------------------------------------------------------------------
+    # ---- spec：操作和剧本 ----
     (
         "sp action: nothing ok",
         SP_,
@@ -435,6 +446,7 @@ M = [
         SPT,
     ),
     # ---- spec: the scenario ----------------------------------------------------------------------------------
+    # ---- spec：整个场景 ----
     (
         "sp scenario: id unchecked",
         SP_,
@@ -584,6 +596,7 @@ M = [
         SPT,
     ),
     # ---- spec: loading ------------------------------------------------------------------------------------------
+    # ---- spec：加载 ----
     (
         "sp problems: all shown",
         SP_,

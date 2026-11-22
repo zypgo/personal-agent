@@ -1,4 +1,5 @@
 // Human-readable durable states, shared by the phone view and its tests.
+// 便于阅读的持久状态，手机页面和它的测试共用。
 const STATES = {
   queued: "等待处理", running: "正在处理", awaiting_approval: "等待你确认",
   paused_budget: "等待增加额度", retrying: "等待重试",
@@ -23,6 +24,8 @@ export function connectionLabel(info) {
 
 // What the assistant is doing, in words a person would use. Tool names are an implementation
 // detail; an unfamiliar one (a plugin's, for instance) is described by what it is, not by its id.
+// 助手正在做什么，用一个人会用的话来说。工具名是实现细节；不熟悉的工具（比如插件的），用它是什么来
+// 描述，而不是用它的 id。
 const TOOLS = {
   web_search: "搜索网页", web_fetch: "阅读网页", http_request: "请求网络服务",
   shell: "运行命令", list_files: "查看文件", read_file: "阅读文件", write_file: "写入文件", edit_file: "修改文件",

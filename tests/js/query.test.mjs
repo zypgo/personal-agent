@@ -102,6 +102,7 @@ test("a forbidden read synchronously clears access once, including deduplicated 
     onAccessLost: status => {
       events.push({ status, activity: requests.activity });
       // Recovery started here must survive another consumer of the same forbidden request.
+      // 从这里开始的恢复，必须能熬过同一个被禁止的请求的另一个消费者。
       recovered = requests.request("/me");
     },
   });

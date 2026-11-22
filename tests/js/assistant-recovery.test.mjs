@@ -21,6 +21,7 @@ const proposal = () => ({ id: "ac-a", kind: "workspace_action", title: "创建�
 function setup(card = plan()) {
   const state = { cards: [card], read: null, write: null }, calls = [];
   // The board has icon buttons (drawn as svg) and sets results as Markdown (text nodes, fragments).
+  // 看板上有图标按钮（画成 svg），结果用 Markdown 排版（文本节点、片段）。
   const document = { createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), createTextNode: text => new FakeText(text), createDocumentFragment: () => new FakeElement("#fragment", 11), hidden: false };
   const ui = createAssistantCards({ document, pollMs: 0, api: async (path, options = {}) => {
     calls.push({ path, options });

@@ -9,6 +9,8 @@ import * as vaultModule from "../../src/personal_agent/channels/web/static/vault
 
 // Execute the real renderer and form handlers without browser startup/network or a new dependency.
 // The same fake DOM used by the Markdown tests rejects turning untrusted text into HTML.
+// 不启动浏览器、不走网络、也不增加新依赖，运行真实的渲染器和表单处理函数。Markdown 测试用的同一个假
+// DOM，会拒绝把不可信的文字变成 HTML。
 class Element extends FakeElement {
   constructor(tag) {
     super(tag);
@@ -32,6 +34,7 @@ class Element extends FakeElement {
   removeAttribute(name) { this.attrs.delete(name); }
   focus() {}
   // A dialog opens, and closing it tells the page afterwards, as a browser does.
+  // 对话框打开了，关闭它之后会事后告诉页面，就像浏览器那样。
   showModal() { this.open = true; }
   close() { this.open = false; Promise.resolve().then(() => this.listeners.get("close")?.()); }
   contains(value) { return this === value || elements(this).includes(value); }
@@ -58,9 +61,12 @@ class Element extends FakeElement {
 const source = readFileSync(new URL("../../src/personal_agent/channels/web/static/workbench.js", import.meta.url), "utf8");
 // The VM has a deliberately tiny DOM. Inject the actual bundled request adapter; only its module
 // import is removed, so these tests exercise the same networking implementation as the browser.
+// 这个虚拟机里的 DOM 故意做得很小。注入真实的、打包好的请求适配器；只去掉了它的模块导入，所以这些测
+// 试用的，是和浏览器同样的网络实现。
 const requestImport = 'import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";\n';
 assert.ok(source.startsWith(requestImport));
 // The knowledge page is loaded the first time it is opened; here the same module is handed over directly.
+// 知识页面在第一次打开时才加载；这里直接把同一个模块交给它。
 const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace('import { createProductShell } from "./product-shell.js";\n', "").replace('import("./vault.js")', "Promise.resolve(vaultModule)");
 assert.ok(definitions.includes("Promise.resolve(vaultModule)"));
 const taskFixture = () => ({
@@ -254,6 +260,7 @@ test("drawer destinations survive reload and invalid URL values fall back to rea
 
 test("panel changes and browser history preserve unsent forms in the same space", async () => {
   const {ui,get,setLocation,location,historyCalls}=setup();
+  // 这里独立于数据加载器，演练导航。
   ui.state.me=null; // This exercises navigation independently of the data loaders.
   const draft=get("task-form");draft.dataset.dirty="1";
   const content=new Element("textarea");content.name="text";content.value="unsent private note";draft.append(content);
@@ -347,6 +354,7 @@ test("changing page cross-fades only where the browser can, and only when motion
   const startViewTransition = update => {
     updates.push(update);
     // A transition that is skipped rejects `ready`; that must never surface as an unhandled rejection.
+    // 一个被跳过的过渡，会让 `ready` 被拒绝；这绝不能表现为一个未处理的拒绝。
     return {ready: Promise.reject(new Error("skipped")), finished: Promise.resolve(), updateCallbackDone: Promise.resolve()};
   };
   const welcome = setup(taskFixture(), {documentExtras: {startViewTransition}, globals: {matchMedia: () => ({matches: false})}});
@@ -391,6 +399,7 @@ test("a notice that reports good news leaves by itself and one that reports a pr
 });
 
 // ---- inviting people into a project, and joining one ----------------------------------------------
+// ---- 邀请人加入一个项目，以及加入一个项目 ----
 
 const answer = (data, status = 200) => ({ok: status < 400, status, json: async () => data});
 const PROJECT = {id: "space-p", name: "产品研究", kind: "project"};
@@ -398,7 +407,11 @@ const joinedAs = (role, extra = {}) => answer({ok: true, recovery_code: null, cr
 const preview = (extra = {}) => answer({space_name: "产品研究", role: "member", invited_by: "小明", expires_at: 4102444800, already_member: false, ...extra});
 const dead = () => answer({error: "Invitation is unavailable."}, 400);
 
-/** Run the part of the page that wires up the forms and buttons between two markers. */
+/**
+ * Run the part of the page that wires up the forms and buttons between two markers.
+ *
+ * 运行页面里在两个标记之间，把表单和按钮接起来的那一部分。
+ */
 function wire(context, from, to) {
   const start = source.indexOf(from), end = source.indexOf(to, start);
   assert.ok(start >= 0 && end > start, `${from} … ${to}`);
@@ -526,6 +539,7 @@ test("closing the recovery dialog any way at all still goes on into the project,
   wire(s.context, 'bindForm("enroll-form"', 'bindForm("recover-form"');
   wire(s.context, '$("secret-close").addEventListener', '$("secret-copy").addEventListener');
   fill(s.get("enroll-form"), {code: "one-time-code-123456", display_name: "小红"}).listeners.get("submit")({preventDefault() {}}); await settled();
+  // Escape，或者浏览器把它关了
   s.get("secret-dialog").listeners.get("close")(); // Escape, or the browser closing it
   s.get("secret-close").listeners.get("click")(); await settled();
   assert.deepEqual(s.assigned, ["/?space=space-p&joined=viewer"]);
@@ -573,6 +587,7 @@ test("a command shown with the credential has its own box and its own copy butto
   assert.deepEqual(copied, [command, "CREDENTIAL", command]);
   assert.equal(s.get("secret-copy-command").textContent, "已复制");
   assert.equal(s.get("secret-copy").textContent, "复制", "and the other way round");
+  // Escape，或者浏览器把它关了
   s.get("secret-dialog").listeners.get("close")(); // Escape, or the browser closing it
   assert.equal(s.get("secret-command-box").hidden, true);
   assert.equal(s.get("secret-command").textContent, "", "the command is wiped from the page");
@@ -594,6 +609,7 @@ test("without a clipboard the command's button selects it, so it can be copied b
   assert.equal(s.get("secret-copy-command").textContent, "复制命令", "nothing was copied, so it does not say it was");
   assert.notEqual(s.get("notice").className, "notice error");
   // A page that has no selection to give does nothing, and does not break.
+  // 没有选区可以给出的页面，什么都不做，也不会坏。
   const bare = setup(taskFixture(), {globals: {navigator: {}, getSelection: () => null}});
   wire(bare.context, '$("secret-close").addEventListener', 'document.addEventListener("visibilitychange"');
   bare.ui.showSecret("我的 Codex · 连接凭据", "CREDENTIAL", "说明", "补充", {command: {label: "先运行这条", text: "pa agents setup"}});
@@ -657,6 +673,7 @@ test("a recovery code that does not work is told apart from an invitation that d
 
 test("the plain answers a person can act on", () => {
   const {ui, context} = setup();
+  // 在页面运行的地方造出来的错误，就像页面自己的一样
   const VMError = runInNewContext("Error", context); // an error made where the page runs, as the page's own are
   const failed = (status, message, about) => Object.assign(new VMError(message), {status, about});
   assert.match(ui.readable(failed(400, "Invitation is unavailable.")), /^这条邀请已经失效/);

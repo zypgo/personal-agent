@@ -7,6 +7,16 @@ Every entry breaks one line of protective code that arrived with 0.3.0. The list
 then fail; one that does not means nothing pins the protection the entry names. Names start with
 the area (`identity:`, `execution:`, `files:`, `docker:`, `node:`, `http:`, `space:`, `deploy:`,
 `backup:`, `channel:`, `guard:`), so one area can be run alone: `run.py LIST "backup:"`.
+
+0.3.0 的变异：身份和空间、持久任务、主人运行的节点、部署、备份。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/v03_collaboration_execution.py 格
+式和含义：scripts/mutation/run.py。
+
+每个条目都会破坏 0.3.0 带来的一行保护性代码。列出的测试这时必须失败；不失败，就说明没有任何东西固定
+住这个条目所指的保护。名字以所属区域开头（`identity:`、`execution:`、`files:`、`docker:`、`node:`、
+`http:`、`space:`、`deploy:`、`backup:`、`channel:`、`guard:`），这样一个区域可以单独运行：
+`run.py LIST "backup:"`。
 """
 
 # ruff: noqa
@@ -39,6 +49,34 @@ the area (`identity:`, `execution:`, `files:`, `docker:`, `node:`, `http:`, `spa
 #   owner, which does not change afterwards: each is the same condition in a weaker form.
 # - channel: the membership and identity versions of a queued reply against its binding. Both are
 #   compared with the live ones, for the reply and then for the binding, before that point.
+# 有意没写，因为没有任何调用方能把这个变异和原来的区分开：
+# - `_consume` 里的行数检查：每条兑换路径，都在 `_live_invite` 和 `_consume` 之间持有写事务，所以中
+#   间没有别人能用掉这个码。
+# - `require_access` 里个人空间的主人检查：个人空间永远只有它主人的成员身份，`_require_project` /
+#   `create_member_invite` 拒绝添加任何别人。
+# - `redeem_member` 里的“必须是项目”检查：`create_member_invite` 已经拒绝为个人空间创建邀请。
+# - `redeem_device`、`recover` 和 `bind_channel` 里的 `principal.id != issued_by`：这些邀请创建时，
+#   目标永远就是发起人。
+# - 两个 `relative_path` 里的 `is_absolute()`：开头的 "/" 已经会产生一个空的路径部分，下一道检查会拒
+#   绝它。
+# - `NodeRegistry.revoke` 里 `credential_version` 的递增：被撤销的节点已经无法认证，所以它的尝试里固
+#   定的版本，再也不会被拿去比较。
+# - execution：`approve_job` 里的修订版本检查、那里以及 `claim` 里的“已被要求取消”检查、`claim` 里的
+#   修订版本检查，和 `_attempt` 里的当前尝试检查。
+# 一个任务要修订或取消，先要取消它的作业，而一个作业从不会有多于一次的尝试，所以紧挨着它们每一个的状
+# 态检查，会拒绝同样的请求（消息不同）。
+# - identity：`_live_invite` 的 `manage` 和 `write` 标志、`bind_channel` 里第二次版本检查，以及
+#   `_keep_owner` 里的主人计数。
+# 邀请固定在发起人的成员版本上，每次角色变更都会改动它，而 `_refresh_project_owner` 会用同样的消息拒
+# 绝没有主人的项目。
+# - http：`node_claim` 里的 `viewer` 过滤器，以及 `node_authorized` 里针对已经在运行的工作的授权、批
+#   准者和写入者条件。
+# `jobs.authorized` 比较的是提出请求的那个人被固定下来的整个授权，节点的凭据版本随它授权的每次变化而
+# 变动，
+# 而一次尝试只会为“owner”或节点主人批准的工作而开始，这不会在之后改变：每一项都是同一个条件的较弱形
+# 式。
+# - channel：排队回复的成员版本和身份版本，对照它的绑定。两者都在那一点之前，先和现行的版本比较过，
+#   先比回复，再比绑定。
 
 
 def L(*lines: str) -> str:
@@ -63,6 +101,9 @@ GD = "src/personal_agent/tools/guard.py"
 # The tests that are meant to pin each area, the most relevant file first so that a killed
 # mutation stops early. A mutation that survives these is run once more against every V3 test
 # (and the guard, harness and channel tests) before it counts as unpinned.
+# 意在固定住每个区域的测试，最相关的文件排在最前，这样被杀死的变异会早早停下。在一个变异被算作“没被
+# 固定”之前，一个在这些测试里幸存的变异，还会再对着每个 V3 测试（以及守卫、harness 和渠道的测试）跑
+# 一遍。
 IDENTITY = [
     "tests/test_v3_identity_pins.py",
     "tests/test_collaboration_identity.py",
@@ -113,6 +154,8 @@ GUARD = [
 
 # The two `AND 0` spellings below keep the statement valid and the parameter count right, so a
 # mutation changes what the statement does and nothing else.
+# 下面两种 `AND 0` 的写法，让语句保持有效、参数个数也对，所以一个变异只改变语句做的事，别的什么都不
+# 变。
 SESSIONS_OF_RECOVERED = L(
     '                "UPDATE web_sessions SET revoked_at = ? WHERE principal_id = ? AND revoked_at IS NULL",',
     "                (now, principal.id),",
@@ -156,6 +199,7 @@ TRANSFER_PATH_NAMES = L(
 
 M = [
     # ---- recovery: spending the code ends everything that existed before it ----
+    # ---- 恢复：用掉这个码，会终结在它之前存在的一切 ----
     (
         "identity: recovery leaves earlier sessions signed in",
         ID,
@@ -191,6 +235,7 @@ M = [
         RECOVERY,
     ),
     # ---- access: who may do what in a space ----
+    # ---- 访问：谁能在一个空间里做什么 ----
     (
         "identity: a revoked membership still opens the space",
         ID,
@@ -252,6 +297,7 @@ M = [
         IDENTITY,
     ),
     # ---- owners, roles and removal ----
+    # ---- 主人、角色和移除 ----
     (
         "identity: a role change does not bump the membership version",
         ID,
@@ -295,6 +341,7 @@ M = [
         IDENTITY,
     ),
     # ---- resource grants ----
+    # ---- 资源授权 ----
     (
         "identity: a viewer uses a resource grant",
         ID,
@@ -323,6 +370,7 @@ M = [
         IDENTITY,
     ),
     # ---- approving a job ----
+    # ---- 批准一个作业 ----
     (
         "execution: anyone can approve a job",
         EX,
@@ -372,6 +420,7 @@ M = [
         EXECUTION,
     ),
     # ---- a node claims work ----
+    # ---- 节点领取工作 ----
     (
         "execution: a job that awaits approval is claimed",
         EX,
@@ -446,6 +495,7 @@ M = [
         EXECUTION,
     ),
     # ---- what a node may report ----
+    # ---- 节点可以报告什么 ----
     (
         "execution: another node's report is accepted",
         EX,
@@ -578,6 +628,7 @@ M = [
         EXECUTION,
     ),
     # ---- cancelling, revising, revoking ----
+    # ---- 取消、修订、撤销 ----
     (
         "execution: anyone can cancel someone else's task",
         EX,
@@ -640,6 +691,7 @@ M = [
         EXECUTION,
     ),
     # ---- the plan and the files that travel with it ----
+    # ---- 计划，以及随它传输的文件 ----
     (
         "files: a path may climb out of the workspace (control plane)",
         EM,
@@ -767,6 +819,7 @@ M = [
         PLAN_FILES,
     ),
     # ---- the same files on the node: the node never trusts what it is sent ----
+    # ---- 节点上的同一批文件：节点从不信任发给它的东西 ----
     (
         "files: a path may climb out of the workspace (node)",
         TR,
@@ -959,6 +1012,7 @@ M = [
         NODE_FILES,
     ),
     # ---- the container a node starts ----
+    # ---- 节点启动的容器 ----
     (
         "docker: the container has network access",
         BK,
@@ -1079,6 +1133,7 @@ M = [
         DOCKER,
     ),
     # ---- node credentials ----
+    # ---- 节点凭据 ----
     (
         "node: a revoked token authenticates",
         RG,
@@ -1159,6 +1214,7 @@ M = [
         NODE_REGISTRY,
     ),
     # ---- the web layer ----
+    # ---- web 层 ----
     (
         "http: a signed-in person is not revalidated during a long request",
         WC,
@@ -1363,6 +1419,7 @@ M = [
         HTTP,
     ),
     # ---- spaces: what a new space does not inherit ----
+    # ---- 空间：新空间不继承什么 ----
     (
         "space: a space identifier may be anything",
         SC,
@@ -1455,6 +1512,7 @@ M = [
         SPACE,
     ),
     # ---- the deployed control plane ----
+    # ---- 已部署的控制面 ----
     (
         "deploy: the control plane keeps the shell (build)",
         AP,
@@ -1531,6 +1589,7 @@ M = [
         DEPLOY,
     ),
     # ---- snapshots and restore ----
+    # ---- 快照和恢复 ----
     (
         "backup: a restore keeps the old authorization versions",
         SN,
@@ -1630,6 +1689,7 @@ M = [
         BACKUP,
     ),
     # ---- chat accounts routed to a person ----
+    # ---- 路由到某个人的聊天账号 ----
     (
         "channel: a message from another chat of a bound account is routed",
         CH,
@@ -1690,6 +1750,7 @@ M = [
         CHANNELS,
     ),
     # ---- a revoked grant must stop a running tool call ----
+    # ---- 一次被撤销的授权，必须能停下一个正在运行的工具调用 ----
     (
         "guard: a tool decision is made for a revoked actor",
         GD,
@@ -1724,10 +1785,12 @@ M = [
         GD,
         L(
             "            # wait_for schedules a separate task. Recheck when that task actually starts.",
+            "            # wait_for 会另外安排一个任务。在那个任务真正开始时，再检查一遍。",
             "            rc.require_authorized()",
         ),
         L(
             "            # wait_for schedules a separate task. Recheck when that task actually starts.",
+            "            # wait_for 会另外安排一个任务。在那个任务真正开始时，再检查一遍。",
             "            pass",
         ),
         GUARD,

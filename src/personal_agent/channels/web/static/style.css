@@ -1,6 +1,9 @@
 /* The conversation page. Tokens and the base live in tokens.css; this file is what is specific to
    chatting: a glass header and composer floating over a scrolling log, your words in a pale leaf
-   tint, answers typeset like a document, requests for a yes, and the sheets the page opens. */
+   tint, answers typeset like a document, requests for a yes, and the sheets the page opens.
+
+   对话页面。token 和基础样式在 tokens.css 里；这个文件只放聊天特有的部分：浮在滚动日志之上的毛玻璃页头
+   和输入框、浅叶色的你自己的话、排成文档样子的回答、请求一个“可以”的卡片，以及页面打开的各种面板。 */
 
 html,
 body {
@@ -15,6 +18,7 @@ body {
 }
 
 /* ---- the first moment, before any script ------------------------------------------------------ */
+/* ---- 第一眼，在任何脚本运行之前 ---- */
 .boot {
   display: grid;
   place-content: center;
@@ -30,16 +34,20 @@ body {
 }
 
 /* ---- the frame: log underneath, glass above and below ------------------------------------------ */
+/* ---- 外框：下面是日志，上下两侧是毛玻璃 ---- */
 /* Two columns: the chat, and beside it the task board. The board's column is closed (0) until the
    page says the room is wide enough and the person has not folded it away; narrow, there is one
-   column and the board covers the chat from under the header when its tab is the one in front. */
+   column and the board covers the chat from under the header when its tab is the one in front.
+
+   两列：聊天，和它旁边的任务看板。看板这一列是关着的（0），直到页面说空间够宽、而且这个人没有把它收起；
+   窄屏时只有一列，看板的标签页在前面时，它从页头下面盖住聊天。 */
 .chat {
   --bar-h: calc(3.5rem + var(--safe-top));
   --composer-h: 6.25rem;
   --tasks-w: 22rem;
   --avatar: 2rem;
-  --bubble-r: 1.25rem; /* a bubble's corner */
-  --bubble-tight: 0.375rem; /* the corner on the speaker's side, where bubbles of a group meet */
+  --bubble-r: 1.25rem; /* a bubble's corner / 气泡的一个角 */
+  --bubble-tight: 0.375rem; /* the corner on the speaker's side, where bubbles of a group meet / 说话人这一侧的角，一组气泡在这里相接 */
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 0;
@@ -65,7 +73,7 @@ body {
   min-height: 0;
 }
 
-/* The conversation and its composer, as one piece the tabs can put away. */
+/* The conversation and its composer, as one piece the tabs can put away.  对话和它的输入框，作为一个整体，标签页可以把它们收起来。 */
 .chat-view {
   position: absolute;
   inset: 0;
@@ -216,6 +224,7 @@ body {
 }
 
 /* ---- the way into the task board: a button in the header, or tabs under it ---------------------- */
+/* ---- 通往任务看板的路：页头里的一个按钮，或者它下面的标签页 ---- */
 .tasks-toggle {
   position: relative;
   display: inline-flex;
@@ -236,7 +245,7 @@ body {
 .tasks-toggle::after {
   content: "";
   position: absolute;
-  inset: -0.25rem -0.125rem; /* a pointer needs more than the drawn button */
+  inset: -0.25rem -0.125rem; /* a pointer needs more than the drawn button / 鼠标指针需要比画出来的按钮更大的区域 */
 }
 
 .tasks-toggle .icon {
@@ -260,7 +269,7 @@ body {
   }
 }
 
-/* How many tasks are going. Quiet: what needs the person already has the header's capsule. */
+/* How many tasks are going. Quiet: what needs the person already has the header's capsule.  有多少任务在进行。安静地：等这个人处理的，页头的胶囊已经说了。 */
 .tasks-badge {
   display: inline-grid;
   place-items: center;
@@ -320,7 +329,7 @@ body {
   transform: none;
 }
 
-/* With room to spare the two tabs sit together in the middle instead of far apart. */
+/* With room to spare the two tabs sit together in the middle instead of far apart.  空间宽裕时，两个标签页靠拢在中间，而不是离得很远。 */
 @media (min-width: 600px) {
   .chat-tabs {
     justify-content: center;
@@ -332,7 +341,8 @@ body {
 }
 
 /* ---- the task board's frame ------------------------------------------------------------------------ */
-/* Told apart from the chat by tone alone. Its rows are lighter than it is, in either theme. */
+/* ---- 任务看板的外框 ---- */
+/* Told apart from the chat by tone alone. Its rows are lighter than it is, in either theme.  只靠色调和聊天区分开。它的行比它自己更浅，两种主题下都是这样。 */
 .tasks-panel {
   --task-surface: var(--surface);
   display: flex;
@@ -351,7 +361,9 @@ body {
 }
 
 /* Beside the chat the column is as wide as its open size from the first frame, so the board
-   does not rewrap while the column grows. */
+   does not rewrap while the column grows.
+
+   在聊天旁边时，这一列从第一帧起就有它展开后的宽度，这样这一列变宽时，看板不会重新换行。 */
 .chat[data-layout="docked"] .tasks-panel > * {
   width: var(--tasks-w);
 }
@@ -378,7 +390,7 @@ body {
   gap: 0.125rem;
 }
 
-/* Beside the chat the refresh is up in the head; the board's own row is for what it has to say. */
+/* Beside the chat the refresh is up in the head; the board's own row is for what it has to say.  在聊天旁边时，刷新放在页头里；看板自己的那一行，留给它要说的话。 */
 .chat[data-layout="docked"] .task-board-bar .assistant-button {
   display: none;
 }
@@ -419,7 +431,9 @@ body {
 }
 
 /* Narrow: the board is the other tab. It starts under the header and its rows slide beneath the
-   glass the way the conversation does. */
+   glass the way the conversation does.
+
+   窄屏：看板是另一个标签页。它从页头下面开始，它的行从毛玻璃下面滑过，就像对话那样。 */
 .chat[data-layout="tabs"] .tasks-panel {
   position: absolute;
   inset: 0;
@@ -447,6 +461,7 @@ body {
 }
 
 /* ---- the buttons that sit on glass ------------------------------------------------------------ */
+/* ---- 放在毛玻璃上的按钮 ---- */
 .icon {
   width: 1.375rem;
   height: 1.375rem;
@@ -472,7 +487,7 @@ body {
   transition: transform var(--t-fast) var(--ease-out), background-color var(--t-fast), color var(--t-fast), opacity var(--t-base);
 }
 
-/* A finger needs 44pt even when the drawn button is smaller. */
+/* A finger needs 44pt even when the drawn button is smaller.  手指需要 44pt，即使画出来的按钮更小。 */
 .icon-button::after {
   content: "";
   position: absolute;
@@ -495,6 +510,7 @@ body {
 }
 
 /* ---- notices float under the header ------------------------------------------------------------ */
+/* ---- 通知浮在页头下面 ---- */
 .banner,
 .update {
   position: absolute;
@@ -524,6 +540,7 @@ body {
 }
 
 /* ---- the log ----------------------------------------------------------------------------------- */
+/* ---- 日志 ---- */
 .stage {
   position: absolute;
   inset: 0;
@@ -602,11 +619,16 @@ body {
 }
 
 /* ---- turns: bubbles ------------------------------------------------------------------------------- */
+/* ---- 轮次：气泡 ---- */
 /* Lines from the same person, close together, are one group: the first carries a face and a name,
    the last the time. Inside a group the bubbles sit nearly touching and their inner corners are
    tight, so a stack reads as one speaker; between groups there is air.
    Mine are on the right in the leaf tint. The agent's and other people's are on the left, on a
-   surface a little lighter than the page, with a hairline so they hold their edge in both themes. */
+   surface a little lighter than the page, with a hairline so they hold their edge in both themes.
+
+   同一个人说的、挨得近的几行是一组：第一行带头像和名字，最后一行带时间。组内的气泡几乎贴在一起，里侧的
+   圆角收得很紧，所以一叠读起来是同一个人在说；组与组之间有空隙。我的在右边，浅叶色。智能体的和别人的在
+   左边，落在一个比页面稍浅的面上，带一条细线，这样两种主题下它们都能守住自己的边缘。 */
 .turn {
   margin: 0 0 0.1875rem;
 }
@@ -632,7 +654,7 @@ body {
   margin-bottom: 0;
 }
 
-/* the left: the agent and the other people in a project */
+/* the left: the agent and the other people in a project / 左边：智能体，和项目里的其他人 */
 .turn.agent,
 .turn.other {
   display: grid;
@@ -661,7 +683,7 @@ body {
   --mark-size: 1.375rem;
 }
 
-/* someone else's face: their initial. A few quiet tints, and the name is always beside it. */
+/* someone else's face: their initial. A few quiet tints, and the name is always beside it.  别人的头像：他们的首字。几种安静的色调，名字始终在旁边。 */
 .turn .avatar.person {
   background: var(--accent-soft);
   box-shadow: none;
@@ -716,7 +738,7 @@ body {
   border-top-left-radius: var(--bubble-tight);
 }
 
-/* someone else in the project: a quieter bubble than the agent's, so the agent still stands out */
+/* someone else in the project: a quieter bubble than the agent's, so the agent still stands out / 项目里的其他人：比智能体的气泡更安静，这样智能体仍然显眼 */
 .turn.other .body {
   background: var(--surface-2);
   box-shadow: none;
@@ -729,7 +751,7 @@ body {
   margin-left: 0.125rem;
 }
 
-/* the right: me */
+/* the right: me / 右边：我 */
 .turn.mine {
   display: flex;
   flex-direction: column;
@@ -752,7 +774,7 @@ body {
   border-top-right-radius: var(--bubble-tight);
 }
 
-/* Boxes the agent writes into its reply are one step off the bubble they sit in. */
+/* Boxes the agent writes into its reply are one step off the bubble they sit in.  智能体写进回复里的盒子，比它所在的气泡再偏一档。 */
 .turn .code,
 .turn .table-wrap,
 .turn .artifact,
@@ -799,7 +821,9 @@ body {
 }
 
 /* The time belongs to the group, so it is under the last line. A line still being sent or one that
-   failed always says so. */
+   failed always says so.
+
+   时间属于这一组，所以放在最后一行的下面。仍在发送的、或者失败了的一行，总会这么说明。 */
 .turn:not(.last):not(.pending) .meta {
   display: none;
 }
@@ -809,7 +833,10 @@ body {
 }
 
 /* Copy the message: out of sight until a pointer is over it or the keyboard has reached it, and
-   not at all on a touch screen, where the text can be selected where it is. */
+   not at all on a touch screen, where the text can be selected where it is.
+
+   复制消息：看不见，直到鼠标指针停在上面、或者键盘移到了它那里，在触屏上完全不显示，因为在那里可以直接
+   选中文字。 */
 .meta .copy-turn {
   margin-left: 0.25rem;
   padding: 0.125rem 0.25rem;
@@ -865,6 +892,7 @@ body {
 }
 
 /* ---- what the agent wrote (Markdown), set like a document ------------------------------------- */
+/* ---- 智能体写的内容（Markdown），排成文档的样子 ---- */
 .body p {
   margin: 0.65em 0;
 }
@@ -923,7 +951,7 @@ body {
 }
 
 .body li.task > p:first-child {
-  display: inline; /* so the box and the first line of text share a line */
+  display: inline; /* so the box and the first line of text share a line / 这样盒子和第一行文字在同一行上 */
 }
 
 .body li.task.open::before {
@@ -1070,7 +1098,7 @@ body {
 }
 
 .body td.al-right {
-  white-space: nowrap; /* a right-aligned column is numbers and times: do not break "3h 10m" */
+  white-space: nowrap; /* a right-aligned column is numbers and times: do not break "3h 10m" / 右对齐的一列是数字和时间：不要把 "3h 10m" 拆开 */
 }
 
 .al-center {
@@ -1083,6 +1111,7 @@ body {
 }
 
 /* ---- pictures and files ------------------------------------------------------------------------ */
+/* ---- 图片和文件 ---- */
 .pictures {
   display: grid;
   gap: 3px;
@@ -1118,7 +1147,7 @@ body {
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: auto 4 / 3; /* room is kept while it loads, then the picture's own shape wins */
+  aspect-ratio: auto 4 / 3; /* room is kept while it loads, then the picture's own shape wins / 加载时先留出空间，然后图片自己的形状说了算 */
   max-height: 20rem;
   object-fit: cover;
 }
@@ -1153,6 +1182,7 @@ body {
 }
 
 /* ---- a request for a yes ------------------------------------------------------------------------ */
+/* ---- 一个请求“可以”的卡片 ---- */
 .approval {
   margin: 0.9rem 0 0.25rem;
   padding: 1.1rem 1.15rem;
@@ -1334,6 +1364,7 @@ body {
 }
 
 /* ---- the agent is working ------------------------------------------------------------------------ */
+/* ---- 智能体正在工作 ---- */
 .working {
   align-self: flex-start;
   display: inline-flex;
@@ -1444,7 +1475,7 @@ body {
   box-shadow: var(--shadow-2), 0 0 0 1.5px color-mix(in srgb, var(--accent) 38%, transparent);
 }
 
-/* A visitor to a project reads it. The box rests, and its words say why. */
+/* A visitor to a project reads it. The box rests, and its words say why.  项目的访客可以读它。输入框静止着，它里面的字说明原因。 */
 .row.readonly {
   box-shadow: none;
   background: transparent;
@@ -1465,7 +1496,7 @@ body {
   grid-column: 2;
   grid-row: 1;
   width: 100%;
-  min-height: 2.5rem; /* one line, even before the script has measured it */
+  min-height: 2.5rem; /* one line, even before the script has measured it / 一行，即使脚本还没来得及测量 */
   max-height: 10.5rem;
   /* The box is 44px to hit, and the row is no taller than before: the extra 2px above and below is
      padding that the negative margin gives back, so it sits inside the row's own padding.
@@ -1475,7 +1506,7 @@ body {
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  font-size: max(1rem, 16px); /* below 16px iOS zooms the page when the field is focused */
+  font-size: max(1rem, 16px); /* below 16px iOS zooms the page when the field is focused / 低于 16px 时，iOS 会在输入框获得焦点时缩放页面 */
   line-height: 1.45;
   resize: none;
 }
@@ -1744,6 +1775,7 @@ body {
 }
 
 /* ---- sheets and pictures -------------------------------------------------------------------------- */
+/* ---- 面板和图片 ---- */
 dialog {
   color: var(--ink);
 }
@@ -1995,6 +2027,7 @@ dialog.closing::backdrop {
 }
 
 /* ---- the sign-in page ------------------------------------------------------------------------------ */
+/* ---- 登录页面 ---- */
 .pair {
   position: relative;
   display: flex;
@@ -2019,7 +2052,7 @@ dialog.closing::backdrop {
 .pair > :nth-child(n + 7) { animation-delay: 240ms; }
 
 .pair::before {
-  /* a soft glow behind the mark, the only decoration on the page */
+  /* a soft glow behind the mark, the only decoration on the page / 标记后面一团柔和的光，是页面上唯一的装饰 */
   content: "";
   position: absolute;
   inset: -4rem -2rem auto;
@@ -2228,6 +2261,7 @@ dialog.closing::backdrop {
 }
 
 /* ---- a narrow screen: the same page with less air ----------------------------------------------------- */
+/* ---- 窄屏：同一个页面，留白更少 ---- */
 @media (max-width: 600px) {
   .chat {
     --avatar: 1.75rem;

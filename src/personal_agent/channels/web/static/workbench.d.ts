@@ -1,4 +1,8 @@
-/** V3 HTTP boundaries. Secrets are ephemeral responses, never persistent browser state. */
+/**
+ * V3 HTTP boundaries. Secrets are ephemeral responses, never persistent browser state.
+ *
+ * V3 HTTP 边界。秘密是临时的响应，绝不是浏览器里的持久状态。
+ */
 export type Role = "owner" | "member" | "viewer";
 export interface Principal { id: string; display_name: string; is_admin: boolean; authz_version?: number; }
 export interface Space { id: string; name: string; kind: "personal" | "project"; }

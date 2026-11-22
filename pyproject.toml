@@ -7,20 +7,26 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 dependencies = [
     # Engine. 0.x API still moves: pin the minor, upgrade only through the eval suite.
+    # 引擎。0.x 的 API 还在变：固定到次版本，只通过评测套件来升级。
     "openai-agents>=0.24,<0.25",
     "openai>=3,<4",
     # The egress gate (security/ssrf.py) plugs into httpcore's network-backend interface and
     # rebuilds httpx's connection pool, so both are pinned: an upgrade must pass tests/test_ssrf.py.
+    # 出口关卡（security/ssrf.py）接在 httpcore 的网络后端接口上，并重建 httpx 的连接池，所以两者都固定版本：
+    # 升级必须通过 tests/test_ssrf.py。
     "httpx[socks]>=0.28.1,<0.29",   # [socks]: Telegram is often reached through a SOCKS proxy
     "httpcore>=1.0.9,<1.1",
     # DingTalk Stream uses the async client; explicit even when the model SDK also needs it.
+    # 钉钉 Stream 用异步客户端；即使模型 SDK 也需要它，这里也明确写出来。
     "websockets>=16.1.1,<17",
     # Web channel (starlette is already a transitive dependency of the SDK). python-multipart is
     # what starlette's request.form() needs for the page's message and picture uploads.
+    # Web 渠道（starlette 已经是 SDK 的传递依赖）。python-multipart 是 starlette 的 request.form() 处理页面消息和图片上传所需要的。
     "starlette>=1.3.1",
     "uvicorn>=0.30",
     "python-multipart>=0.0.20",
     # CLI (typer brings rich), scheduling, config, skills, onboarding QR.
+    # 命令行（typer 带来 rich）、定时、配置、技能、引导用的二维码。
     "typer>=0.12",
     "click>=8.1",
     "croniter>=6",
@@ -69,6 +75,8 @@ packages = ["src/personal_agent"]
 # other people's projects (see its README): study material, whose `.env.example` files used to
 # end up in the archive because `.gitignore` re-includes that name and hatch lets it win over an
 # `exclude`.
+# 列出属于这个项目的东西，而不是列出不属于它的东西。`references/` 里放的是别人项目的克隆（见它的 README）：是学习材料，
+# 它们的 `.env.example` 文件，过去会进到压缩包里，因为 `.gitignore` 重新包含了这个名字，而 hatch 让它压过了 `exclude`。
 include = ["/src", "/tests", "/docs", "/scripts", "/examples/muse", "/examples/grok", "/frontend", "/package.json", "/package-lock.json", "/tsconfig.json", "/README.md", "/README.zh-CN.md", "/README.zh-TW.md", "/README.ja.md", "/CHANGELOG.md", "/uv.lock", "/.env.example", "/Dockerfile", "/.dockerignore", "/railway.toml"]
 
 [tool.pytest.ini_options]
@@ -79,6 +87,7 @@ addopts = "-ra"
 filterwarnings = [
     "ignore::DeprecationWarning:websockets.*",
     # Something opened and never closed (a database, a file, a socket) is a bug, not noise.
+    # 打开了却从没关闭的东西（数据库、文件、套接字）是 bug，不是噪音。
     "error::ResourceWarning",
     "error::pytest.PytestUnraisableExceptionWarning",
 ]
@@ -100,6 +109,7 @@ ignore = [
     "SIM105",
 ]
 # What the owner reads is Chinese, and Chinese is written with these marks (not their ASCII look-alikes).
+# 主人读的是中文，中文就用这些标点来写（而不是它们长得像的 ASCII 字符）。
 allowed-confusables = ["，", "：", "；", "（", "）", "！", "？"]
 
 [tool.ruff.lint.per-file-ignores]

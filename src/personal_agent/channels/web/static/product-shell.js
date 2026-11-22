@@ -1,5 +1,7 @@
 // One navigation for the assistant and its tools. Only a layout preference is persisted;
 // account, space, credentials and unfinished work remain in their existing owners.
+// 给助手和它的工具用的同一套导航。只持久化布局偏好；账号、空间、凭据和未完成的工作，仍然留在它们原
+// 来的持有者那里。
 export const PRODUCT_PAGES = Object.freeze([
   { id: "chat", label: "对话", path: "/", icon: "chat" },
   { id: "tasks", label: "任务", path: "/workspace?tab=tasks", icon: "tasks" },
@@ -29,6 +31,8 @@ const PATHS = {
 // The icon's Q, cut in two so the pieces can move on their own: the arc, and the leaf that is its
 // tail. Decorative in every context. A state ("idle", "busy", "attention", "offline") lets the
 // same mark show how the assistant is doing.
+// 图标里的 Q，切成两半，让这两块可以各自动：圆弧，和作为它尾巴的那片叶子。在任何场合都只是装饰。一
+// 个状态（"idle"、"busy"、"attention"、"offline"）让同一个标记显示助手的情况。
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MARK_PARTS = [
   ["mark-orbit", "M354 258C379 216 361 164 317 139C264 109 184 125 143 181C99 242 116 319 170 355C203 378 245 385 279 370C287 366 285 359 277 361C242 370 207 355 183 332C145 295 145 238 175 198C203 161 254 149 295 166C330 181 348 217 343 251C342 260 349 266 354 258Z"],
@@ -79,7 +83,7 @@ export function createProductShell({ document: doc = globalThis.document, conten
     desktopOpen = view.localStorage?.getItem("pa-navigation") !== "collapsed";
     const theme = view.localStorage?.getItem("pa-theme");
     if (["auto", "light", "dark"].includes(theme)) doc.documentElement.dataset.theme = theme;
-  } catch { /* Layout still works when browser storage is unavailable. */ }
+  } catch { /* Layout still works when browser storage is unavailable. / 浏览器存储不可用时，布局照样能用。 */ }
   let open = !narrow && desktopOpen;
   const element = node("div", "", "product-layout");
   const drawer = node("aside", "", "product-drawer");
@@ -153,10 +157,11 @@ export function createProductShell({ document: doc = globalThis.document, conten
     const wasOpen = open; open = Boolean(value);
     if (!narrow) {
       desktopOpen = open;
-      try { view.localStorage?.setItem("pa-navigation", open ? "expanded" : "collapsed"); } catch { /* Optional preference. */ }
+      try { view.localStorage?.setItem("pa-navigation", open ? "expanded" : "collapsed"); } catch { /* Optional preference. / 可选的偏好。 */ }
     }
     paint();
     // A finger that dragged the drawer open or shut needs no focus ring to find its way back.
+    // 一根手指把抽屉拖开或拖合之后，不需要焦点环来找回路。
     if (byTouch) return;
     if (open && !wasOpen) close.focus();
     else if (wasOpen && !open && restore) toggle.focus();
@@ -198,6 +203,8 @@ export function createProductShell({ document: doc = globalThis.document, conten
   // On a phone the drawer follows the finger: a horizontal drag anywhere (clear of horizontal
   // scrollers and fields, and of the screen edge the browser keeps for going back) pulls it open,
   // and a drag toward the edge pushes it shut. The release decides by position and speed.
+  // 在手机上，抽屉跟着手指走：在任何地方的一次横向拖动（避开横向滚动区和输入框，也避开浏览器留给“返
+  // 回”的屏幕边缘）会把它拉开，朝边缘的拖动会把它推合。松手时由位置和速度决定。
   const swipe = { id: null, x: 0, y: 0, t: 0, lastX: 0, lastT: 0, speed: 0, mode: "idle", width: 320 };
   const style = (name, value) => { if (value === null) element.style?.removeProperty?.(name); else element.style?.setProperty?.(name, String(value)); };
   function resetSwipe() {

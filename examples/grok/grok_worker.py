@@ -3,6 +3,11 @@
 
 Credentials require a verified environment injection mechanism. This is not a Grok Vault
 API and does not export secrets. Use one --home for Routine wakes and scheduled polls.
+
+持久的 Grok Bot 工作者命令行；任务的执行和权限，仍然归现有的 Bot 所有。
+
+凭据需要一个经过验证的环境变量注入机制。这不是 Grok Vault 的 API，也不会导出秘密。定时唤醒和计划轮询，
+请共用同一个 --home。
 """
 
 from __future__ import annotations
@@ -19,7 +24,10 @@ core = None
 
 
 class AdapterError(RuntimeError):
-    """Presentable error without credentials, remote response bodies or request headers."""
+    """Presentable error without credentials, remote response bodies or request headers.
+
+    可以直接展示的错误，不含凭据、远程响应体或请求头。
+    """
 
 
 def load_core(path=None, expected_sha256=None):
@@ -83,7 +91,10 @@ def profile(home):
 
 
 class OfflineClient:
-    """Only the non-secret binding is needed for locked local status."""
+    """Only the non-secret binding is needed for locked local status.
+
+    被锁定的本地状态，只需要不含秘密的绑定信息。
+    """
 
     def __init__(self, value):
         self.origin = core.control_origin(value["url"])
@@ -97,7 +108,10 @@ class OfflineClient:
 
 
 class CheckedClient:
-    """Validate worker acknowledgements before the shared bridge clears its outbox."""
+    """Validate worker acknowledgements before the shared bridge clears its outbox.
+
+    在共享的桥清空它的发件箱之前，先校验工作者的确认回执。
+    """
 
     def __init__(self, client):
         self.client = client
@@ -106,6 +120,7 @@ class CheckedClient:
 
     def request(self, method, action, payload=None):
         if action == "claim":
+            # 准入之前，重新检查当前的提供方声明。
             self.request(
                 "GET", "status"
             )  # Re-check the current provider declaration before admission.

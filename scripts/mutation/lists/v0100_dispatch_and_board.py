@@ -34,6 +34,7 @@ T_BOARD = ["tests/test_threads.py"]
 
 M = [
     # ---- the model and the effort for the tasks Qixu dispatches ------------------------------------
+    # ---- Qixu 派发的任务所用的模型和强度 ----
     (
         "model: the model Qixu asks Codex for is gpt-6.1-sol",
         CODEX,
@@ -79,6 +80,7 @@ M = [
         T_HOST,
     ),
     # ---- who is given a model, and who is left alone ---------------------------------------------
+    # ---- 谁被指定了模型，谁不管 ----
     (
         "own setting: no flag means the model Qixu chose",
         HOST,
@@ -115,6 +117,7 @@ M = [
         T_HOST,
     ),
     # ---- a result may be words ---------------------------------------------------------------------
+    # ---- 结果可以只是文字 ----
     (
         "words: a lone manifest that says nothing changed is not sent as a result",
         HOST,
@@ -158,6 +161,7 @@ M = [
         T_ACCEPTANCE,
     ),
     # ---- the task board in the chat says what the Tasks page says --------------------------------
+    # ---- 聊天里的任务看板，说的和任务页说的一致 ----
     (
         "board: a status card carries the same 'where it stands' as the Tasks page",
         ASSISTANT,

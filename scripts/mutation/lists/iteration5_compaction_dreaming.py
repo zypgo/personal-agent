@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/iteration5_compaction_dreaming.py
 Format and meaning: scripts/mutation/run.py.
+
+迭代 5 的变异：压缩、`search_history`、做梦、做梦的预算上限和记忆撤销。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/iteration5_compaction_dreaming.py
+格式和含义：scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -30,6 +35,7 @@ TM = ["tests/test_dreaming.py", "tests/test_memory_store.py"]
 
 M = [
     # ---- dreaming: when ------------------------------------------------------------------
+    # ---- 做梦：什么时候 ----
     (
         "dr tick: the hour itself is too early",
         DR,
@@ -103,6 +109,7 @@ M = [
         TD,
     ),
     # ---- dreaming: what is read ---------------------------------------------------------
+    # ---- 做梦：读什么 ----
     (
         "dr new_items: cursor row counted",
         DR,
@@ -175,6 +182,7 @@ M = [
         TD,
     ),
     # ---- dreaming: after ----------------------------------------------------------------
+    # ---- 做梦：之后 ----
     (
         "dr finished: completed only",
         DR,
@@ -232,6 +240,7 @@ M = [
         TD,
     ),
     # ---- dreaming: review ---------------------------------------------------------------
+    # ---- 做梦：审阅 ----
     (
         "dr review: limit is inclusive",
         DR,
@@ -269,6 +278,8 @@ M = [
     ),
     # `_complete` also calls revert_run (for a pass that failed without tripping the review), and it comes
     # first in the file: the anchor names the line after, so it is the review's own revert that is removed.
+    # `_complete` 也会调用 revert_run（用于一次失败了、但没有触发审阅的整理），而且它在文件里排在前
+    # 面：锚点指明的是后面那一行，所以被去掉的是审阅自己的那个 revert。
     (
         "dr review: no revert",
         DR,
@@ -300,6 +311,7 @@ M = [
         TD,
     ),
     # ---- runner and friends --------------------------------------------------------------
+    # ---- 运行器和相关部分 ----
     (
         "ru dream: no cost cap",
         RU,
@@ -359,8 +371,8 @@ M = [
     (
         "wo dead dream: nothing counted",
         WO,
-        "            elif is_dream(event):\n                Dreamer(app).gave_up()",
-        "            elif is_dream(event):\n                pass",
+        "                Dreamer(app).gave_up()  # tidying memory is not worth a message until it goes on",
+        "                pass",
         TD,
     ),
     (
@@ -636,8 +648,8 @@ M = [
     (
         "cp compact: spent budget not respected",
         CP,
-        "        except BudgetExceeded:\n            return None  # the run's own model call is where a spent budget is dealt with",
-        "        except BudgetExceeded:\n            pass",
+        "            return None  # the run's own model call is where a spent budget is dealt with",
+        "            pass",
         TC,
     ),
     (
@@ -888,6 +900,7 @@ M = [
         TS,
     ),
     # The same INSERT line is in the insert trigger and, after the 'delete' line, in the update trigger.
+    # 同样的 INSERT 那一行，在插入触发器里有，在 'delete' 那一行之后，更新触发器里也有。
     (
         "db index: new rows not indexed",
         DB,

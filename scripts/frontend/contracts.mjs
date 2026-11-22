@@ -1,5 +1,7 @@
 // Check both contract transitions: runtime Pydantic/FastAPI -> OpenAPI -> TypeScript. The normal
 // build uses only the checked-in schema; verification additionally needs the project's Python env.
+// 检查两道契约转换：运行时的 Pydantic/FastAPI -> OpenAPI -> TypeScript。正常的构建只用已提交的
+// schema；验证则额外需要项目的 Python 环境。
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

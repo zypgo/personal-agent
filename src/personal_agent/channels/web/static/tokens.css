@@ -6,7 +6,15 @@
    for the next step and for every link. Surfaces are told apart by tone, not by lines; type is
    regular and medium, with one semibold for the thing that matters; shadows only belong to what
    floats; and movement is short, with a slow sway where something is alive. Type is the
-   system's own. */
+   system's own.
+
+   设计 token，以及每个页面共用的基础：一套调色板、一套字阶、一套材质和一套动效曲线。页面在上面加组件；
+   它们不自己发明数值。
+
+   这一切背后的规则是分量：页面自己应该几乎不带分量。颜色就是图标的那三种（深森林绿、暖奶油色、一片叶子
+   的绿），强调色是唯一的色相，用于下一步和每一个链接。面靠色调区分，不靠线条；字体是常规和中等两档，再
+   加一档半粗体给要紧的东西；阴影只属于浮起来的东西；动效很短，有生命的地方才有缓慢的摇摆。字体用系统自
+   己的。 */
 
 :root {
   color-scheme: light dark;
@@ -24,24 +32,27 @@
   --scrim: rgb(10 22 17 / 0.34);
 
   /* ---- colour with a job -------------------------------------------------------------------- */
-  --accent: #2c5545; /* the next step, and every link */
+  /* ---- 有用途的颜色 ---- */
+  --accent: #2c5545; /* the next step, and every link / 下一步，和每一个链接 */
   --accent-strong: #21463a;
-  --accent-soft: #e5edd5; /* the accent let down to a tint: your own words, the place you are in */
+  --accent-soft: #e5edd5; /* the accent let down to a tint: your own words, the place you are in / 把强调色降成一层淡色：你自己的话、你所在的位置 */
   --accent-ink: #fff6df;
-  --leaf: #68923f; /* growth: the leaf in the mark, progress, small good news */
+  --leaf: #68923f; /* growth: the leaf in the mark, progress, small good news / 生长：标记里的叶子、进度、小小的好消息 */
   --ok: #3d7a3a;
-  --ok-soft: #eef4e3; /* small good news as a tint, with its own text colour on top */
+  --ok-soft: #eef4e3; /* small good news as a tint, with its own text colour on top / 作为淡色的小好消息，上面压着它自己的文字颜色 */
   --danger: #b23a2b;
   --danger-soft: #f8e6e1;
   --warn: #8a5a00;
   --warn-bg: #f4e6bc;
 
   /* ---- the mark and its glow; glows stay small, a wash over a whole page shows bands ------- */
+  /* ---- 标记和它的光晕；光晕要小，铺满整个页面的一片光会显出色带 ---- */
   --mark-ink: #1f3d32;
   --mark-leaf: var(--leaf);
   --halo: rgb(125 170 75 / 0.34);
 
   /* ---- the app icon as a tile (sign-in, the first moment): dark in both themes -------------- */
+  /* ---- 作为磁贴的应用图标（登录、第一眼）：两种主题下都是深色 ---- */
   --tile-from: #304a40;
   --tile-via: #1b322d;
   --tile-to: #132622;
@@ -83,11 +94,12 @@
 
 :root {
   /* ---- type: the system's own faces; PingFang SC carries Chinese. Three weights, no more ---- */
+  /* ---- 字体：系统自己的字体；苹方 SC 负责中文。三档字重，不再多 ---- */
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --w-regular: 400;
-  --w-medium: 500; /* labels, buttons, names */
-  --w-strong: 600; /* a title, and the one word in a row that matters */
+  --w-medium: 500; /* labels, buttons, names / 标签、按钮、名字 */
+  --w-strong: 600; /* a title, and the one word in a row that matters / 一个标题，和一行里要紧的那一个词 */
   --fs-caption: 0.75rem;
   --fs-footnote: 0.8125rem;
   --fs-subhead: 0.9375rem;
@@ -106,11 +118,13 @@
   --r-pill: 999px;
 
   /* ---- controls: every button is a pill of this height, every field this rounded ------------ */
+  /* ---- 控件：每个按钮都是这个高度的药丸形，每个输入框都是这么圆 ---- */
   --control-h: 2.75rem;
   --control-h-small: 2.25rem;
   --control-pad: 1.15rem;
 
   /* ---- depth: cards rest on the page without a shadow; only what floats has one ------------- */
+  /* ---- 层次：卡片落在页面上，没有阴影；只有浮起来的东西才有 ---- */
   --shadow-1: 0 1px 2px rgb(12 30 22 / 0.05);
   --shadow-2: 0 1px 2px rgb(12 30 22 / 0.04), 0 10px 28px -14px rgb(12 30 22 / 0.2);
   --shadow-3: 0 16px 48px -16px rgb(12 30 22 / 0.34);
@@ -121,11 +135,12 @@
   --glass-blur: saturate(1.4) blur(20px);
 
   /* ---- motion: things arrive softly and settle; nothing here is slower than half a second --- */
+  /* ---- 动效：东西轻柔地到来，然后停稳；这里没有任何东西慢过半秒 ---- */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-sway: cubic-bezier(0.45, 0.05, 0.55, 0.95); /* for things that rock back and forth */
+  --ease-sway: cubic-bezier(0.45, 0.05, 0.55, 0.95); /* for things that rock back and forth / 给来回摇摆的东西用 */
   --spring: cubic-bezier(0.34, 1.32, 0.64, 1);
-  --spring-leaf: cubic-bezier(0.34, 1.56, 0.64, 1); /* only for a leaf unfurling */
+  --spring-leaf: cubic-bezier(0.34, 1.56, 0.64, 1); /* only for a leaf unfurling / 只给舒展的叶子用 */
   --t-fast: 140ms;
   --t-base: 240ms;
   --t-slow: 420ms;
@@ -140,7 +155,7 @@
 
 @supports (transition-timing-function: linear(0, 1)) {
   :root {
-    /* a damped spring with a hair of overshoot, and a livelier one for a leaf unfurling */
+    /* a damped spring with a hair of overshoot, and a livelier one for a leaf unfurling / 一个阻尼弹簧，有一丝过冲，另一个更活泼，给舒展的叶子用 */
     --spring: linear(0, 0.036, 0.125, 0.243, 0.371, 0.499, 0.617, 0.721, 0.808, 0.879, 0.934, 0.974, 1.003, 1.022, 1.033, 1.038, 1.038, 1.036, 1.032, 1.028, 1.023, 1.018, 1.014, 1.01, 1.007, 1.004, 1);
     --spring-leaf: linear(0, 0.095, 0.315, 0.576, 0.816, 1.001, 1.119, 1.172, 1.176, 1.147, 1.103, 1.057, 1.017, 0.989, 0.973, 0.968, 0.97, 0.977, 0.985, 0.993, 0.999, 1.003, 1.005, 1.006, 1.005, 1.004, 1);
   }
@@ -154,7 +169,9 @@
 }
 
 /* Corners that curve the way Apple's do, where the browser can draw them. Only rounded
-   rectangles get them: circles and capsules stay perfectly round. */
+   rectangles get them: circles and capsules stay perfectly round.
+
+   像苹果那样弯的圆角，在浏览器能画出来的地方。只有圆角矩形才有：圆形和胶囊形保持正圆。 */
 @supports (corner-shape: squircle) {
   .squircle,
   dialog,
@@ -270,7 +287,7 @@ pre,
   border: 0;
 }
 
-/* Things that can be pressed give a little under the finger. */
+/* Things that can be pressed give a little under the finger.  能按的东西，在手指下面会陷下去一点。 */
 @media (hover: none), (pointer: coarse) {
   .pressable:active {
     transform: scale(0.97);
@@ -282,6 +299,7 @@ pre,
 }
 
 /* ---- moving between pages: the page crossfades, the chrome stays put -------------------------- */
+/* ---- 页面之间的切换：页面交叉淡入淡出，外框保持不动 ---- */
 @media (prefers-reduced-motion: no-preference) {
   @view-transition {
     navigation: auto;
@@ -307,6 +325,7 @@ pre,
 }
 
 /* ---- one way to arrive: a short rise out of nothing, used by everything that appears ---------- */
+/* ---- 一种到来的方式：从无到有的一小段上升，凡是出现的东西都用它 ---- */
 @keyframes arrive {
   from {
     opacity: 0;
@@ -315,6 +334,7 @@ pre,
 }
 
 /* ---- disclosure rows everywhere share one quiet chevron instead of the browser's triangle ---- */
+/* ---- 各处的展开行，共用一个安静的小箭头，而不是浏览器自带的三角 ---- */
 .inline-compose > summary,
 .task-editor > summary,
 .task-logs > summary,

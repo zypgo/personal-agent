@@ -2,6 +2,11 @@
 
 Run: uv run python scripts/mutation/run.py scripts/mutation/lists/v09_knowledge_threads.py
 Format and meaning: scripts/mutation/run.py.
+
+0.9.0 的变异：知识库、任务线索、回复的节奏。
+
+运行：uv run python scripts/mutation/run.py scripts/mutation/lists/v09_knowledge_threads.py 格式和含
+义：scripts/mutation/run.py。
 """
 
 # ruff: noqa
@@ -27,6 +32,7 @@ TD = ["tests/test_redact.py"]
 
 M = [
     # ---- what a path may name ------------------------------------------------------------
+    # ---- 一个路径可以指什么 ----
     (
         "vs path: a name can climb out of the folder",
         VS,
@@ -56,6 +62,7 @@ M = [
         TV,
     ),
     # ---- what the assistant may see ------------------------------------------------------
+    # ---- 助手可以看到什么 ----
     (
         "vs read: a folder the owner shut can be read",
         VS,
@@ -99,6 +106,7 @@ M = [
         TT,
     ),
     # ---- what the assistant may write ----------------------------------------------------
+    # ---- 助手可以写什么 ----
     (
         "vs write: the assistant writes in any folder",
         VS,
@@ -177,6 +185,7 @@ M = [
         TV,
     ),
     # ---- not losing what the owner wrote -------------------------------------------------
+    # ---- 不丢掉主人写的东西 ----
     (
         "vs rewrite: it needs no revision",
         VS,
@@ -227,6 +236,7 @@ M = [
         TV,
     ),
     # ---- what an agent handed in ---------------------------------------------------------
+    # ---- 一个 agent 交上来的东西 ----
     (
         "vs capture: saving twice saves twice",
         VS,
@@ -242,6 +252,7 @@ M = [
         TV,
     ),
     # ---- history and undo ----------------------------------------------------------------
+    # ---- 历史和撤销 ----
     (
         "vs restore: a new note is 'restored' to nothing",
         VS,
@@ -271,6 +282,7 @@ M = [
         TV,
     ),
     # ---- the line between "needs you" and noise --------------------------------------------
+    # ---- “需要你”和噪音之间的界线 ----
     (
         "na patrol: a restart counts as time the agent was quiet",
         NA,
@@ -349,6 +361,7 @@ M = [
         TK,
     ),
     # ---- the keeper -----------------------------------------------------------------------
+    # ---- 保管者 ----
     (
         "th tick: a wake-up is not noticed",
         TH,
@@ -420,6 +433,7 @@ M = [
         TK,
     ),
     # ---- the pace of a reply --------------------------------------------------------------
+    # ---- 一次回复的节奏 ----
     (
         "pa chatty: the switch for bubbles does nothing",
         PA,
@@ -491,6 +505,7 @@ M = [
         TP,
     ),
     # ---- found by the review of 0.9.0 ----------------------------------------------------
+    # ---- 0.9.0 的审查发现的问题 ----
     (
         "vi exclude: only the folder at the top is left out",
         VI,

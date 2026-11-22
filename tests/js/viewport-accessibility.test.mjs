@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 
 // Exercise the page's real visual-viewport handler. Browser zoom also reduces
 // visualViewport.height; it must not be mistaken for the software keyboard.
+// 运行页面真实的可视视口处理函数。浏览器缩放也会降低 visualViewport.height；不能把它误当成软键盘。
 const source = readFileSync(new URL("../../src/personal_agent/channels/web/static/app.js", import.meta.url), "utf8");
 const start = source.indexOf("function watchViewport() {");
 const end = source.indexOf("\nfunction setBadge(", start);

@@ -30,6 +30,7 @@ test("a turn already known is not new", () => {
   store.addTurns([turn(1), turn(2)]);
   const again = store.addTurns([turn(2, { text: "changed" }), turn(3)]);
   assert.deepEqual(again.map((t) => t.id), [3]);
+  // 轮次一旦写下就不会变
   assert.equal(store.turns.get(2).text, "turn 2"); // turns never change once written
   assert.deepEqual(store.addTurns([]), []);
 });
@@ -100,9 +101,11 @@ test("an approval carried by a turn fills a gap but never overrides newer word",
   store.addTurns([turn(1, { approvals: [approval(7)] })]);
   assert.equal(store.approvals.get(7).status, "pending");
   store.setApprovals([approval(7, "approved")]);
+  // 一份更旧的快照
   store.addTurns([turn(2, { approvals: [approval(7, "pending")] })]); // an older snapshot
   assert.equal(store.approvals.get(7).status, "approved");
   assert.equal(store.approval(approval(7)).status, "approved");
+  // 未知：快照本身
   assert.equal(store.approval(approval(99)).id, 99); // unknown: the snapshot itself
 });
 
@@ -121,6 +124,7 @@ test("working carries its tool only while working", () => {
 });
 
 // ---- messages on their way ---------------------------------------------------------------------
+// ---- 正在路上的消息 ----
 const send = (store, clientId, text, extra = {}) =>
   store.addPending({ clientId, text, at: 1, ...extra });
 
@@ -158,6 +162,7 @@ test("when the stream delivers the message before the reply does, there is still
   assert.equal(store.matchIncoming(incoming).clientId, "c1");
   assert.deepEqual(store.pending, []);
   assert.deepEqual(store.addTurns([incoming]).map((t) => t.id), [1]);
+  // 回复来晚了：没有什么新东西
   assert.deepEqual(store.settle("c1", incoming), []); // the reply arrives late: nothing new
   assert.deepEqual(store.timeline.map((e) => e.key), ["t1"]);
 });
