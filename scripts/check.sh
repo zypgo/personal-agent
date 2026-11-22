@@ -23,6 +23,9 @@ case "${1:-}" in
     # What is declared has to be what is tested: some behaviour of asyncio and the standard
     # library differs between 3.11 and 3.13, and the default environment only has one of them.
     version="${2:-3.11}"
+    # That environment sits in the system temp folder. Once, after some days, it was damaged (the
+    # import of `agents` failed with "'NoneType' object has no attribute 'partition'"; the cause
+    # was not confirmed): delete the folder named below and run this again.
     printf '\n== tests on python %s\n' "$version"
     UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/personal-agent-venv-py$version" \
       HYPOTHESIS_PROFILE=ci \

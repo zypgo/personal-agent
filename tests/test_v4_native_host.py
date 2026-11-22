@@ -868,6 +868,29 @@ async def test_host_actual_http_executes_once_and_recovers_only_report(tmp_path)
         assert len(server["claims"]) == 1
 
 
+async def test_a_host_in_a_plain_directory_takes_task_after_task_and_leaves_the_directory_alone(
+    tmp_path,
+):
+    with worker_server() as (url, server):
+        server["fresh_attempts"] = True
+        home = configured(tmp_path, url)
+        directory = project(tmp_path)
+        host = AgentHost(
+            WorkerBridge(home),
+            provider(tmp_path, "codex_ok"),
+            provider_name="codex",
+            cwd=directory,
+            allow_direct_workdir=True,
+        )
+        for _ in range(3):
+            server["result"] = None
+            assert (await host.run_once())["state"] == "result_reported"
+            assert server["result"]["status"] == "succeeded"
+        assert len(server["claims"]) == 3
+        # Not even the folder every task's input files go in is left in the person's directory.
+        assert list(directory.iterdir()) == []
+
+
 async def test_unknown_host_execution_cannot_be_restarted_or_given_new_nonce(tmp_path):
     with worker_server() as (url, server):
         home = configured(tmp_path, url)

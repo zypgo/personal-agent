@@ -164,7 +164,6 @@ def _reserved(cwd: Path) -> None:
 def validate_source(source: Path, *, allow_directory: bool = False) -> dict[str, Any]:
     """Call before claiming work; prepare repeats the check before native startup."""
     source = _directory(source)
-    _reserved(source)
     code, inside = _git(
         source, ["rev-parse", "--is-inside-work-tree"], max_bytes=128, allow_failure=True
     )
@@ -184,6 +183,9 @@ def validate_source(source: Path, *, allow_directory: bool = False) -> dict[str,
             "base_commit": None,
             "git_common_dir": None,
         }
+    # Only a Git source needs this path kept free: results are read from the checkout, and the
+    # input files must not be mistaken for them. A plain directory gets its inputs elsewhere.
+    _reserved(source)
     if inside.strip() != b"true":
         raise WorktreeError(
             "Use a Git working checkout, not a bare repository or metadata directory."
@@ -313,9 +315,17 @@ def prepare(
             raise WorktreeError(
                 "The source changed while preparing its worktree; the new worktree was retained."
             )
+        input_dir = cwd / RESERVED_INPUTS / attempt_id
     else:
         target = Path(source_info["source"])
         cwd = target
+        # A directory the person works in is not ours to leave things in: the input files wait in
+        # the profile, as every other record of the attempt does. (Left in the directory they
+        # held up every later task, and the directory could be one's whole home folder.)
+        inputs = profile / "inputs"
+        inputs.mkdir(mode=0o700, exist_ok=True)
+        _directory(inputs, private=True)
+        input_dir = inputs / attempt_id
     snapshot = {
         **source_info,
         "attempt_id": attempt_id,
@@ -323,7 +333,7 @@ def prepare(
         "worktree_root": str(target),
         "cwd": str(cwd),
         "descriptor_path": str(descriptor),
-        "input_dir": str(cwd / RESERVED_INPUTS / attempt_id),
+        "input_dir": str(input_dir),
     }
     _write(descriptor, _json_bytes(snapshot))
     return snapshot

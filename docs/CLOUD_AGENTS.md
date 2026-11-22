@@ -235,7 +235,9 @@ pa agents --home /path/outside-git/cursor-worker host \
 
 Git 项目默认要求源工作区是干净的（包括未跟踪的文件），并在每个 attempt 各自的 detached worktree 里运行，固定并记录基线 commit。Host 不会自动 commit、stash、merge 或 push 你的源仓库。完成后，它把有界的 `git diff --binary` 补丁、新文件包和 SHA-256 清单封存起来，作为候选结果的附件上报；输入目录 `.pa-inputs` 不在输出补丁里。之后再有修改，也不会替换已经封存的回执内容。
 
-非 Git 目录必须显式加 `--allow-direct-workdir`；这种模式直接修改你指定的目录，没有隔离的 worktree，也没有 Git 差异作为证明。请给它一个明确可写的工作副本。领取前会核对登记的 `agent.kind` 和 `--provider` 一致。
+非 Git 目录必须显式加 `--allow-direct-workdir`；这种模式直接修改你指定的目录，没有隔离的 worktree，也没有 Git 差异作为证明，交回来的只有一段文字。请给它一个明确可写的工作副本。任务带来的输入文件，放在 Host 的状态目录里（`<--home>/hosts/<provider>/inputs/`），不往你的目录里放东西，所以同一个目录可以一个接一个地接任务。（0.9.4 和更早的版本，会在你的目录里留一个 `.pa-inputs`，下一个任务就被拒绝了。老版本留下的，现在不碍事，可以删掉。）领取前会核对登记的 `agent.kind` 和 `--provider` 一致。
+
+想让 Codex 在整个主目录里干活，工作目录就给主目录：`--cwd ~ --allow-direct-workdir`。这时，Host 的状态目录（`--home`）必须放在主目录**外面**，比如 `/Users/Shared/.qixu/codex-xxxx`（权限 0700），不然领取之前就会被拒绝：状态目录里有连接凭据，不能放在原生程序能写的目录里。
 
 | Provider | 用的控制接口 | 目前的限制 |
 | --- | --- | --- |

@@ -43,6 +43,7 @@ def worker_server():
         "artifact": None,
         "slow": False,
         "stopped": False,
+        "fresh_attempts": False,
         "kind": "codex",
         "requester_id": "owner",
         "token": TOKEN,
@@ -91,11 +92,16 @@ def worker_server():
             elif action == "status":
                 answer = {"agent": {"id": "agent_a", "kind": state["kind"]}, "attempts": []}
             elif action == "claim":
+                # Every worker gets `attempt_a`, unless a test asks for a Host that takes task
+                # after task: then each new worker gets a task and an attempt of its own.
+                suffix = "a"
+                if state["fresh_attempts"] and body["worker_id"] not in state["claims"]:
+                    suffix = f"a{len(state['claims'])}" if state["claims"] else "a"
                 attempt = state["claims"].setdefault(
                     body["worker_id"],
                     {
-                        "attempt_id": "attempt_a",
-                        "task_id": "task_a",
+                        "attempt_id": f"attempt_{suffix}",
+                        "task_id": f"task_{suffix}",
                         "generation": 1,
                         "lease_token": "opaque-claim-identity",
                         "lease_expires_at": 9999999999,

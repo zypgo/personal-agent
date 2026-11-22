@@ -255,6 +255,37 @@ def test_non_git_mode_is_explicit_and_does_not_claim_change_isolation(tmp_path: 
     assert not manifest["isolated_working_files"] and manifest["base_commit"] is None
 
 
+def test_direct_mode_keeps_its_inputs_in_the_profile_and_leaves_the_directory_as_it_was(
+    tmp_path: Path,
+) -> None:
+    source, profile = tmp_path / "directory", tmp_path / "profile"
+    source.mkdir()
+    profile.mkdir(mode=0o700)
+    snapshot = prepare(source, profile, "attempt-1", allow_directory=True)
+    inputs = Path(snapshot["input_dir"])
+    assert inputs == profile / "inputs" / "attempt-1"
+    assert (profile / "inputs").stat().st_mode & 0o077 == 0
+    # The bridge makes this folder for every task, whether it has files or not.
+    inputs.mkdir(parents=True)
+    (inputs / "dependency.txt").write_text("data")
+    assert list(source.iterdir()) == []
+    # So the next task is not held up by what the last one left.
+    assert validate_source(source, allow_directory=True)["mode"] == "directory"
+    second = prepare(source, profile, "attempt-2", allow_directory=True)
+    assert Path(second["input_dir"]) == profile / "inputs" / "attempt-2"
+
+
+def test_a_plain_directory_an_older_version_left_inputs_in_can_still_be_used(
+    tmp_path: Path,
+) -> None:
+    source, profile = tmp_path / "directory", tmp_path / "profile"
+    source.mkdir()
+    profile.mkdir(mode=0o700)
+    (source / ".pa-inputs").mkdir()
+    assert validate_source(source, allow_directory=True)["mode"] == "directory"
+    assert prepare(source, profile, "attempt-1", allow_directory=True)["mode"] == "directory"
+
+
 def test_checkout_hooks_and_smudge_commands_do_not_run(
     repository: tuple[Path, Path], tmp_path: Path
 ) -> None:
