@@ -608,7 +608,7 @@ class WebhookRoute(_Section):
     scheme: Literal["github", "gitlab", "standard", "generic"]
     """How the sender proves it is them. Fixed per route, never guessed from the request:
     github (X-Hub-Signature-256), gitlab (X-Gitlab-Token), standard (the Standard Webhooks /
-    Svix headers) or generic (X-Webhook-Timestamp + X-Webhook-Signature, see the README)."""
+    Svix headers) or generic (X-Webhook-Timestamp + X-Webhook-Signature, see docs/CLI.md)."""
     secret_env: str
     """Name of the `.env` entry holding the shared secret. Never the secret itself."""
     prompt: str = Field("", max_length=4000)

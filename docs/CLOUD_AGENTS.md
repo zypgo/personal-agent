@@ -239,6 +239,29 @@ Git 项目默认要求源工作区是干净的（包括未跟踪的文件），�
 
 想让 Codex 在整个主目录里干活，工作目录就给主目录：`--cwd ~ --allow-direct-workdir`。这时，Host 的状态目录（`--home`）必须放在主目录**外面**，比如 `/Users/Shared/.qixu/codex-xxxx`（权限 0700），不然领取之前就会被拒绝：状态目录里有连接凭据，不能放在原生程序能写的目录里。
 
+### 栖序给 Codex 派活，用哪个模型
+
+只有栖序派出的任务，才会指定模型：`gpt-6.1-sol`，推理强度 `high`。做法是在这一次的线程和这一轮里带上 `model` 和 `effort`（Codex app-server 本来就支持每次请求带上它们），不改你的 `~/.codex/config.toml`，也不改 Codex 应用里的设置。所以你自己打开的 Codex，用什么模型就还是什么模型，照旧。别的 provider（Cursor、栖序自己的执行端）一律不指定，用它们自己的设置。
+
+想换，在 `host` 那一行加上：
+
+```bash
+pa agents --home /path/outside-git/codex-worker host \
+  --provider codex --cwd /path/to/project --model gpt-6.1-sol --effort high   # 这就是默认值
+```
+
+- `--model default`、`--effort default`：这一项不指定，交给 Codex 自己的设置。
+- 名字只接受普通的名字（字母、数字，以及 `.` `_` `:` `/` `@` `-`），别的写法在启动时就会被拒绝。
+- 用在 `--provider cursor` 或 `--provider personal_agent` 上，会直接报错，不会悄悄忽略。
+
+### 任务的成果可以只是一段话
+
+任务不一定要交回文件。Host 对原生程序的要求是：做完用一段话回答，用任务写的语言，简短说明依据（读了什么、跑了什么）；文字回答本身就是完整的结果，只有任务明确要文件时才创建或修改文件。
+
+- Host 总会在本地封存一份改动清单作记录。它单独存在时，只说明“没有改任何文件”，不算成果，所以不会作为附件上报；真的改了文件，补丁、新文件和清单才一起交回。
+- 负责人没写验收标准时，默认的验收标准是“用文字把要的结果写清楚，并说明依据；只有任务明确要文件时才附文件”。助理拟计划时也被告知：别的 Agent 的成果可以只是文字，验收标准写成“这段回答里要有什么”，真要产出文件（文档、表格、代码改动）才要文件。
+- 网页的任务面板里，文字成果按 Markdown 排好，可以一键复制。
+
 | Provider | 用的控制接口 | 目前的限制 |
 | --- | --- | --- |
 | Codex | `codex app-server --listen stdio://`；线程、turn、审批、终态事件、interrupt | 崩溃后不自动 resume，也不重放 prompt |

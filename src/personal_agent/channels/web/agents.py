@@ -23,6 +23,7 @@ from personal_agent.channels.web.collaboration import V3Api, answer, body
 from personal_agent.collaboration.models import AccessDenied, IdentityError
 from personal_agent.orchestration.artifacts import store_files
 from personal_agent.orchestration.models import (
+    DEFAULT_ACCEPTANCE,
     OrchestrationAccessDenied,
     OrchestrationConflict,
     OrchestrationError,
@@ -225,7 +226,7 @@ class AgentApi:
         steps = [step.model_dump() for step in data.steps]
         for step in steps:
             if not step["acceptance"].strip():
-                step["acceptance"] = "Return the requested result with supporting evidence."
+                step["acceptance"] = DEFAULT_ACCEPTANCE
         result = store.create_task(
             session.principal_id,
             request_id=data.client_request_id,

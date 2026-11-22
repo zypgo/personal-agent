@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FakeElement, elements, find } from "./fake_dom.mjs";
+import { FakeElement, FakeText, elements, find } from "./fake_dom.mjs";
 import { createAssistantCards } from "../../src/personal_agent/channels/web/static/assistant.js";
 
 class Element extends FakeElement {
@@ -20,7 +20,8 @@ const plan = () => ({ id: "plan-a", kind: "agent_plan", title: "整理研究", s
 const proposal = () => ({ id: "ac-a", kind: "workspace_action", title: "创建项目", status: "proposed", data: { action: "create_space", target_id: "", draft: { name: "读书" } }, actions: [{ id: "open" }, { id: "dismiss" }] });
 function setup(card = plan()) {
   const state = { cards: [card], read: null, write: null }, calls = [];
-  const document = { createElement: tag => new Element(tag), hidden: false };
+  // The board has icon buttons (drawn as svg) and sets results as Markdown (text nodes, fragments).
+  const document = { createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), createTextNode: text => new FakeText(text), createDocumentFragment: () => new FakeElement("#fragment", 11), hidden: false };
   const ui = createAssistantCards({ document, pollMs: 0, api: async (path, options = {}) => {
     calls.push({ path, options });
     if (path === "/api/assistant/cards") return state.read ? await state.read() : { cards: clone(state.cards) };

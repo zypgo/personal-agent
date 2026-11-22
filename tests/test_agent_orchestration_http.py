@@ -11,6 +11,7 @@ from mcp.types import LATEST_PROTOCOL_VERSION
 from starlette.testclient import TestClient
 
 from personal_agent.agent_adapters.cloud import WakeReceipt
+from personal_agent.orchestration.models import DEFAULT_ACCEPTANCE
 from personal_agent.orchestration.service import OrchestrationService
 from web_fake import Web
 
@@ -529,6 +530,37 @@ def test_project_visibility_and_worker_grants_are_independent(site):
             json={**body, "client_request_id": "owner-ungranted"},
         )
         assert ungranted.status_code == 403
+
+
+def test_a_step_with_no_acceptance_criteria_is_judged_by_a_written_answer(site, agents):
+    """Left blank or left out, the criteria ask for words and for files only if the job needs them.
+
+    A step with nothing written used to be judged by whatever the agent happened to hand back, and
+    the default that was there asked for files. A written answer is a complete result.
+    """
+    agent, _worker, _path = agents()
+    for key, step in (
+        ("left-out", {}),
+        ("blank", {"acceptance": "   "}),
+    ):
+        created = site.client.post(
+            "/api/v4/tasks",
+            headers=site.write,
+            json={
+                "client_request_id": key,
+                "title": "No criteria",
+                "steps": [
+                    {"id": "only", "agent_id": agent["agent"]["id"], "prompt": "Say hello", **step}
+                ],
+            },
+        )
+        assert created.status_code == 201, created.text
+        shown = site.client.get(f"/api/v4/tasks/{created.json()['task']['id']}").json()["task"]
+        assert shown["steps"][0]["acceptance"] == DEFAULT_ACCEPTANCE, key
+    assert "文字" in DEFAULT_ACCEPTANCE and "文件" in DEFAULT_ACCEPTANCE
+
+    written = create_task(site, [agent["agent"]["id"]], key="has-its-own")
+    assert written["steps"][0]["acceptance"] == "Provide a sourced result."
 
 
 def test_expired_run_requires_confirmed_stop_before_new_work(site, agents, clock):

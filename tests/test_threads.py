@@ -673,6 +673,21 @@ def test_task_views_carry_where_they_stand(app):
     assert view["thread"]["need"] == "accept" and view["thread"]["archived"] is False
 
 
+def test_the_status_cards_in_the_chat_say_where_a_task_stands_as_the_tasks_page_does(app):
+    desk = Desk(app)
+    desk.approve()
+    desk.claim()
+    desk.hand_in()
+    cards = action_cards(app, "owner")["cards"]
+    [status] = [c for c in cards if c["kind"] == "task_status"]
+    [page] = app.threads.decorate(app.orchestration.list_tasks("owner"))
+    assert status["data"]["task"]["thread"] == page["thread"]
+    assert status["data"]["task"]["thread"]["phase"] == "needs_you"
+    assert status["data"]["task"]["thread"]["label"] == "等你验收"
+    [result] = [c for c in cards if c["kind"] == "agent_result"]
+    assert "thread" not in result["data"]["task"], "only the status card is given it"
+
+
 def test_the_assistant_is_told_what_is_open_and_what_each_question_is(app):
     desk = Desk(app)
     desk.approve()

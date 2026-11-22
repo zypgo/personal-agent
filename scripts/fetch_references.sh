@@ -49,6 +49,7 @@ REFS=(
   "paseo|https://github.com/getpaseo/paseo.git|packages/server/src/server/agent/providers|Cursor as a plain ACP command (Apache-2.0): never calls authenticate, keeps the agent's own words for a refusal, finds the CLI on PATH or a configured command"
   "acpx|https://github.com/openclaw/acpx.git||Headless ACP client (MIT): -32000 plus the wording means sign in first; authenticate only with configured credentials"
   "pycursor-acp|https://github.com/Marcelo-Barella/pycursor-acp.git||Python library for Cursor ACP (MIT): the counter-example, authenticates unconditionally and approves every permission by itself"
+  "open-artifact|https://github.com/JimLiu/open-artifact.git|artifact-types/design artifact-types/design-system|Design and interaction craft rules (Apache-2.0, formerly baoyu-design): design system first, 44px targets, 4.5:1 contrast, real controls, no fake chrome, fluid layouts that collapse on a phone"
 )
 
 LOCK="references/SOURCES.lock"

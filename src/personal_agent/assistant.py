@@ -690,7 +690,17 @@ def action_cards(
             )
     if app.orchestration is not None:
         put_away = app.threads.archived_ids() if app.threads is not None else set()
-        for task in app.orchestration.list_tasks(actor_id)[:20]:
+        agent_tasks = app.orchestration.list_tasks(actor_id)[:20]
+        # The task board in the chat sorts tasks the way the Tasks page does, so its rows carry the
+        # same "where it stands" (phase, label, need). Copies, so the other cards stay as they were.
+        # 聊天里的任务面板和「任务」页用同一套说法分类，所以任务卡带上同样的 thread；
+        # 用副本，其他卡片里的任务保持原样。
+        standing = (
+            {view["id"]: view for view in app.threads.decorate([dict(t) for t in agent_tasks])}
+            if app.threads is not None
+            else {}
+        )
+        for task in agent_tasks:
             if task["id"] in put_away:
                 continue  # finished a while ago and put away: the Tasks page still has it
             if task["state"] == "planned":
@@ -754,7 +764,7 @@ def action_cards(
                         task["title"],
                         "协作任务的进度和结果。",
                         task["state"],
-                        {"task": task, "execution_kind": "agent"},
+                        {"task": standing.get(task["id"], task), "execution_kind": "agent"},
                         [],
                     )
                 )

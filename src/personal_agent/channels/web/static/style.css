@@ -30,14 +30,49 @@ body {
 }
 
 /* ---- the frame: log underneath, glass above and below ------------------------------------------ */
+/* Two columns: the chat, and beside it the task board. The board's column is closed (0) until the
+   page says the room is wide enough and the person has not folded it away; narrow, there is one
+   column and the board covers the chat from under the header when its tab is the one in front. */
 .chat {
   --bar-h: calc(3.5rem + var(--safe-top));
   --composer-h: 6.25rem;
+  --tasks-w: 22rem;
+  --avatar: 2rem;
+  --bubble-r: 1.25rem; /* a bubble's corner */
+  --bubble-tight: 0.375rem; /* the corner on the speaker's side, where bubbles of a group meet */
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 0;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   font-family: var(--font);
+  transition: grid-template-columns var(--t-slow) var(--ease-ios);
+}
+
+.chat[data-layout="docked"][data-tasks="open"] {
+  grid-template-columns: minmax(0, 1fr) var(--tasks-w);
+}
+
+.chat[data-layout="tabs"] {
+  display: block;
+}
+
+.chat-main {
+  position: relative;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+}
+
+/* The conversation and its composer, as one piece the tabs can put away. */
+.chat-view {
+  position: absolute;
+  inset: 0;
+}
+
+.chat[data-layout="tabs"][data-view="tasks"] .chat-view {
+  visibility: hidden;
 }
 
 .bar {
@@ -142,6 +177,7 @@ body {
 }
 
 .waiting {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 0.45rem;
@@ -167,8 +203,247 @@ body {
   animation: pulse 1.8s ease-in-out infinite;
 }
 
+/* The pill is drawn 36px tall; a finger needs 44px, so the part that answers a tap is taller.
+   胶囊画出来是 36px 高，手指需要 44px，所以能响应点击的范围更高。 */
+.waiting::after {
+  content: "";
+  position: absolute;
+  inset: -0.25rem 0;
+}
+
 .waiting:active {
   transform: scale(0.95);
+}
+
+/* ---- the way into the task board: a button in the header, or tabs under it ---------------------- */
+.tasks-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: var(--control-h-small);
+  padding: 0 0.7rem 0 0.6rem;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+  transition: background-color var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease-out);
+}
+
+.tasks-toggle::after {
+  content: "";
+  position: absolute;
+  inset: -0.25rem -0.125rem; /* a pointer needs more than the drawn button */
+}
+
+.tasks-toggle .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.tasks-toggle[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+}
+
+.tasks-toggle:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tasks-toggle:hover {
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+    color: var(--ink);
+  }
+}
+
+/* How many tasks are going. Quiet: what needs the person already has the header's capsule. */
+.tasks-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.35rem;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-size: 0.6875rem;
+  font-weight: var(--w-strong);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.chat-tabs {
+  grid-column: 1 / -1;
+  display: flex;
+  margin: 0.25rem -0.25rem -0.5rem;
+}
+
+.chat-tab {
+  position: relative;
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding: 0 0.75rem;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+  transition: color var(--t-fast);
+}
+
+.chat-tab[aria-selected="true"] {
+  color: var(--ink);
+}
+
+.chat-tab::after {
+  content: "";
+  position: absolute;
+  inset: auto 1.5rem 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleX(0.4);
+  transition: opacity var(--t-base) var(--ease-out), transform var(--t-base) var(--ease-out);
+}
+
+.chat-tab[aria-selected="true"]::after {
+  opacity: 1;
+  transform: none;
+}
+
+/* With room to spare the two tabs sit together in the middle instead of far apart. */
+@media (min-width: 600px) {
+  .chat-tabs {
+    justify-content: center;
+  }
+
+  .chat-tab {
+    flex: 0 0 8.5rem;
+  }
+}
+
+/* ---- the task board's frame ------------------------------------------------------------------------ */
+/* Told apart from the chat by tone alone. Its rows are lighter than it is, in either theme. */
+.tasks-panel {
+  --task-surface: var(--surface);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+@supports (color: light-dark(#000, #fff)) {
+  .tasks-panel {
+    --task-surface: light-dark(var(--surface), var(--surface-3));
+  }
+}
+
+/* Beside the chat the column is as wide as its open size from the first frame, so the board
+   does not rewrap while the column grows. */
+.chat[data-layout="docked"] .tasks-panel > * {
+  width: var(--tasks-w);
+}
+
+.tasks-panel-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: calc(3.5rem + var(--safe-top));
+  padding: var(--safe-top) calc(var(--safe-right) + 0.5rem) 0 1.25rem;
+}
+
+.tasks-panel-head h2 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--w-strong);
+}
+
+.tasks-panel-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.125rem;
+}
+
+/* Beside the chat the refresh is up in the head; the board's own row is for what it has to say. */
+.chat[data-layout="docked"] .task-board-bar .assistant-button {
+  display: none;
+}
+
+.chat[data-layout="docked"] .task-board-bar:not(:has(.task-status:not(:empty))) {
+  display: none;
+}
+
+.tasks-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0.25rem calc(var(--safe-right) + 0.875rem) 1.5rem 0.875rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+
+.tasks-panel-foot {
+  margin-top: 0.75rem;
+  padding: 0 0.25rem var(--safe-bottom);
+}
+
+.tasks-panel-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--accent);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-medium);
+  text-decoration: none;
+}
+
+.tasks-panel-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Narrow: the board is the other tab. It starts under the header and its rows slide beneath the
+   glass the way the conversation does. */
+.chat[data-layout="tabs"] .tasks-panel {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  background: var(--canvas);
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity var(--t-base) var(--ease-out), visibility 0s linear var(--t-base);
+}
+
+.chat[data-layout="tabs"][data-view="tasks"] .tasks-panel {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s;
+}
+
+.chat[data-layout="tabs"] .tasks-panel-head {
+  display: none;
+}
+
+.chat[data-layout="tabs"] .tasks-panel-body {
+  padding-top: calc(var(--bar-h) + 0.75rem);
+  padding-left: max(1rem, calc(var(--safe-left) + 1rem), calc((100% - var(--column)) / 2));
+  padding-right: max(1rem, calc(var(--safe-right) + 1rem), calc((100% - var(--column)) / 2));
 }
 
 /* ---- the buttons that sit on glass ------------------------------------------------------------ */
@@ -313,20 +588,31 @@ body {
 
 .day {
   align-self: center;
-  margin: 1.5rem 0 1rem;
-  color: var(--ink-3);
+  margin: 1.25rem 0 1rem;
+}
+
+.day span {
+  display: inline-block;
+  padding: 0.2rem 0.75rem;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
   font-size: var(--fs-caption);
   font-weight: var(--w-medium);
 }
 
-/* ---- turns ------------------------------------------------------------------------------------- */
+/* ---- turns: bubbles ------------------------------------------------------------------------------- */
+/* Lines from the same person, close together, are one group: the first carries a face and a name,
+   the last the time. Inside a group the bubbles sit nearly touching and their inner corners are
+   tight, so a stack reads as one speaker; between groups there is air.
+   Mine are on the right in the leaf tint. The agent's and other people's are on the left, on a
+   surface a little lighter than the page, with a hairline so they hold their edge in both themes. */
 .turn {
-  margin: 0 0 1.25rem;
+  margin: 0 0 0.1875rem;
 }
 
-/* A continuation sits close to what it continues. */
-.turn.agent:not(:has(> .speaker)) {
-  margin-top: -0.5rem;
+.turn.last {
+  margin-bottom: 1.125rem;
 }
 
 .turn.fresh {
@@ -346,26 +632,104 @@ body {
   margin-bottom: 0;
 }
 
-.turn.agent .body {
-  font-size: var(--fs-chat);
-  line-height: 1.7;
-  overflow-wrap: anywhere;
+/* the left: the agent and the other people in a project */
+.turn.agent,
+.turn.other {
+  display: grid;
+  grid-template-columns: var(--avatar) minmax(0, 1fr);
+  grid-template-areas:
+    "avatar speaker"
+    "avatar body"
+    "avatar meta";
+  column-gap: 0.625rem;
+  align-items: start;
+}
+
+.turn .avatar {
+  grid-area: avatar;
+  display: grid;
+  place-items: center;
+  width: var(--avatar);
+  height: var(--avatar);
+  margin-top: 0.0625rem;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 0.5px var(--hairline-strong);
+}
+
+.turn .avatar .product-mark {
+  --mark-size: 1.375rem;
+}
+
+/* someone else's face: their initial. A few quiet tints, and the name is always beside it. */
+.turn .avatar.person {
+  background: var(--accent-soft);
+  box-shadow: none;
+  color: var(--accent);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-strong);
+  line-height: 1;
+}
+
+.turn .avatar.person[data-tone="1"] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.turn .avatar.person[data-tone="2"] {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.turn .avatar.person[data-tone="3"] {
+  background: var(--surface-3);
+  color: var(--ink-2);
 }
 
 .speaker {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-bottom: 0.4rem;
-  color: var(--ink-3);
+  grid-area: speaker;
+  margin: 0.125rem 0 0.3rem 0.125rem;
+  color: var(--ink-2);
   font-size: var(--fs-footnote);
   font-weight: var(--w-medium);
+  line-height: 1.3;
 }
 
-.speaker .product-mark {
-  --mark-size: 1.125rem;
+.turn.agent .body,
+.turn.other .body {
+  grid-area: body;
+  justify-self: start;
+  min-width: 0;
+  max-width: min(100%, 42rem);
+  padding: 0.7rem 1rem;
+  border-radius: var(--bubble-r) var(--bubble-r) var(--bubble-r) var(--bubble-tight);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 0.5px var(--hairline-strong), var(--shadow-1);
+  color: var(--ink);
+  font-size: var(--fs-chat);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
 }
 
+.turn.agent:not(.first) .body,
+.turn.other:not(.first) .body {
+  border-top-left-radius: var(--bubble-tight);
+}
+
+/* someone else in the project: a quieter bubble than the agent's, so the agent still stands out */
+.turn.other .body {
+  background: var(--surface-2);
+  box-shadow: none;
+  line-height: 1.55;
+}
+
+.turn.agent .meta,
+.turn.other .meta {
+  grid-area: meta;
+  margin-left: 0.125rem;
+}
+
+/* the right: me */
 .turn.mine {
   display: flex;
   flex-direction: column;
@@ -373,32 +737,37 @@ body {
 }
 
 .turn.mine .body {
-  max-width: min(84%, 34rem);
-  padding: 0.6rem 0.95rem;
-  border-radius: 1.3rem 1.3rem 0.4rem 1.3rem;
+  max-width: min(82%, 34rem);
+  padding: 0.6rem 1rem;
+  border-radius: var(--bubble-r) var(--bubble-r) var(--bubble-tight) var(--bubble-r);
   background: var(--accent-soft);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 16%, transparent);
   color: var(--ink);
   font-size: var(--fs-chat);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
 
-/* Someone else in the project: on the left, where the others are, in a quieter bubble than mine. */
-.turn.other {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+.turn.mine:not(.first) .body {
+  border-top-right-radius: var(--bubble-tight);
 }
 
-.turn.other .body {
-  max-width: min(84%, 34rem);
-  padding: 0.6rem 0.95rem;
-  border-radius: 1.3rem 1.3rem 1.3rem 0.4rem;
+/* Boxes the agent writes into its reply are one step off the bubble they sit in. */
+.turn .code,
+.turn .table-wrap,
+.turn .artifact,
+.turn .approval {
   background: var(--surface-2);
-  color: var(--ink);
-  font-size: var(--fs-chat);
-  line-height: 1.55;
-  overflow-wrap: anywhere;
+  box-shadow: none;
+}
+
+.turn .code-bar,
+.turn .body th {
+  background: var(--surface-3);
+}
+
+.turn.mine .body a {
+  color: inherit;
 }
 
 .words {
@@ -429,8 +798,38 @@ body {
   justify-content: flex-end;
 }
 
+/* The time belongs to the group, so it is under the last line. A line still being sent or one that
+   failed always says so. */
+.turn:not(.last):not(.pending) .meta {
+  display: none;
+}
+
 .meta .tag::before {
   content: "· ";
+}
+
+/* Copy the message: out of sight until a pointer is over it or the keyboard has reached it, and
+   not at all on a touch screen, where the text can be selected where it is. */
+.meta .copy-turn {
+  margin-left: 0.25rem;
+  padding: 0.125rem 0.25rem;
+  color: var(--accent);
+  font-size: 0.6875rem;
+  text-decoration: none;
+  opacity: 0;
+  transition: opacity var(--t-fast);
+}
+
+.turn:hover .copy-turn,
+.turn:focus-within .copy-turn,
+.copy-turn:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .meta .copy-turn {
+    display: none;
+  }
 }
 
 .meta.error {
@@ -1068,8 +1467,11 @@ body {
   width: 100%;
   min-height: 2.5rem; /* one line, even before the script has measured it */
   max-height: 10.5rem;
-  margin: 0;
-  padding: 0.55rem 0.25rem;
+  /* The box is 44px to hit, and the row is no taller than before: the extra 2px above and below is
+     padding that the negative margin gives back, so it sits inside the row's own padding.
+     输入框有 44px 可点，行没有变高：上下多出的 2px 是内边距，由负外边距抵消，落在行自己的内边距里。 */
+  margin: -0.125rem 0;
+  padding: calc(0.55rem + 0.125rem) 0.25rem;
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
@@ -1827,9 +2229,28 @@ dialog.closing::backdrop {
 
 /* ---- a narrow screen: the same page with less air ----------------------------------------------------- */
 @media (max-width: 600px) {
-  .turn.mine .body,
+  .chat {
+    --avatar: 1.75rem;
+    --bubble-r: 1.125rem;
+  }
+
+  .turn.agent,
+  .turn.other {
+    column-gap: 0.5rem;
+  }
+
+  .turn .avatar .product-mark {
+    --mark-size: 1.2rem;
+  }
+
+  .turn.agent .body,
   .turn.other .body {
+    padding: 0.65rem 0.9rem;
+  }
+
+  .turn.mine .body {
     max-width: 88%;
+    padding: 0.55rem 0.9rem;
   }
 }
 

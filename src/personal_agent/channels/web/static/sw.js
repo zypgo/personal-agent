@@ -17,6 +17,7 @@ const SHELL = [
   "/static/vault.js",
   "/static/assistant.js",
   "/static/assistant.css",
+  "/static/chat-layout.js",
   "/static/product-shell.js",
   "/static/product-shell.css",
   "/static/sheet.js",

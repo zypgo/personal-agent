@@ -33,7 +33,7 @@ WHERE_TO_PUT_IT = {
     "github": "the webhook's Secret field (Settings > Webhooks), with content type application/json",
     "gitlab": "the webhook's Secret token field (this scheme is weaker: prefer a `standard` signer)",
     "standard": "the signing secret of any sender that follows the Standard Webhooks / Svix headers",
-    "generic": "your own script: X-Webhook-Timestamp and X-Webhook-Signature (see the README)",
+    "generic": "your own script: X-Webhook-Timestamp and X-Webhook-Signature (see docs/CLI.md)",
 }
 SAMPLE_BODY = {"action": "test", "note": "sent by `pa webhooks send`"}
 

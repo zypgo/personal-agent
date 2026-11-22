@@ -510,9 +510,415 @@
   font-family: var(--mono);
 }
 
-/* ---- the card list sits in the log, below the conversation -------------------------------------- */
+/* ---- the cards that wait for a decision sit in the log, below the conversation --------------------- */
 .chat .assistant-inbox {
   padding-top: 0.5rem;
+}
+
+.assistant-inbox-heading h2::before {
+  content: "";
+  display: inline-block;
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-right: 0.55rem;
+  border-radius: 50%;
+  background: var(--leaf);
+  vertical-align: 0.12em;
+  animation: pulse 1.8s ease-in-out infinite;
+}
+
+.assistant-card {
+  box-shadow: inset 0 0 0 0.5px var(--hairline-strong), var(--shadow-1);
+}
+
+.assistant-card.flash {
+  animation: flash 1.6s ease;
+}
+
+.assistant-card:focus {
+  outline: none;
+}
+
+.assistant-card:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  outline-offset: 2px;
+}
+
+.assistant-button.icon {
+  width: 2.5rem;
+  min-height: 2.5rem;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-2);
+}
+
+.assistant-button.ghost {
+  background: transparent;
+  color: var(--accent);
+}
+
+.assistant-button.small {
+  min-height: 2.25rem;
+  padding: 0.3rem 0.85rem;
+  font-size: var(--fs-footnote);
+}
+
+/* Drawn at 40px or 36px, answering a tap at 48px or 44px: the part that takes the tap is larger than
+   the button, so nothing around it moves.
+   画出来是 40px 或 36px，响应点击的范围是 48px 或 44px：能点的范围比按钮大，周围的东西不用挪位置。 */
+.assistant-button.icon,
+.assistant-button.small {
+  position: relative;
+}
+
+.assistant-button.icon::after {
+  content: "";
+  position: absolute;
+  inset: -0.25rem;
+}
+
+.assistant-button.small::after {
+  content: "";
+  position: absolute;
+  inset: -0.25rem 0;
+}
+
+/* ---- the task board: what needs you, what is going, what is over ---------------------------------- */
+.task-board {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+  font-family: var(--font);
+}
+
+.task-board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: -0.75rem;
+}
+
+.task-board-bar .task-status {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.task-board-bar .assistant-button {
+  margin-left: auto;
+}
+
+.task-section-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.5rem 0.25rem;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-medium);
+}
+
+.task-count {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tasks that are over fold away: the title is the control. */
+details.task-section > summary {
+  min-height: 2.75rem;
+  margin: 0 0 0.25rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+details.task-section > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.task-section > summary::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-left: 0.15rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-0.12rem) rotate(45deg);
+  transition: transform var(--t-base) var(--ease-out);
+}
+
+details.task-section[open] > summary::after {
+  transform: translateY(0.1rem) rotate(-135deg);
+}
+
+.task-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task-row {
+  min-width: 0;
+  animation: card-in var(--t-slow) var(--ease-out) both;
+}
+
+/* a task, and what needs the person, are rows of the same shape */
+.task-item,
+.task-need {
+  display: block;
+  width: 100%;
+  border-radius: var(--r-m);
+  background: var(--task-surface, var(--surface));
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+  color: var(--ink);
+}
+
+.task-head,
+.task-need {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  min-height: 3.5rem;
+  padding: 0.8rem 0.9rem;
+  text-align: start;
+}
+
+.task-need {
+  align-items: center;
+  border: 0;
+  background: var(--accent-soft);
+  box-shadow: none;
+  font: inherit;
+  transition: transform var(--t-fast) var(--ease-out), background-color var(--t-fast);
+}
+
+.task-need:active {
+  transform: scale(0.98);
+}
+
+.task-head {
+  list-style: none;
+  cursor: pointer;
+}
+
+.task-head::-webkit-details-marker {
+  display: none;
+}
+
+.task-item.flat .task-head {
+  cursor: default;
+}
+
+/* the dot says where a task stands; the words beside it say it too, for those who cannot tell colours */
+.task-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.45rem;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+
+.task-need .task-dot {
+  margin-top: 0;
+  background: var(--accent);
+}
+
+.task-row[data-phase="running"] .task-dot,
+.task-row[data-phase="needs_you"] .task-dot {
+  background: var(--leaf);
+  animation: pulse 1.8s ease-in-out infinite;
+}
+
+.task-row[data-phase="done"] .task-dot {
+  background: var(--ok);
+}
+
+.task-row[data-phase="closed"][data-state="failed"] .task-dot,
+.task-row[data-phase="closed"][data-state="rejected"] .task-dot {
+  background: var(--danger);
+}
+
+.task-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.task-title {
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.task-sub {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.4rem;
+  color: var(--ink-2); /* --ink-3 is under 4.5:1 on the darker row of the dark theme */
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.task-sub > * + *::before {
+  content: "·";
+  margin-right: 0.4rem;
+}
+
+.task-state {
+  color: var(--ink);
+  font-weight: var(--w-medium);
+}
+
+/* A task that is waiting for the person says so in the accent colour, as well as in words. */
+.task-row[data-phase="needs_you"] .task-state {
+  color: var(--accent);
+}
+
+.task-progress {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.task-go {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.1rem;
+  color: var(--accent);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-medium);
+}
+
+.task-go .product-icon,
+.task-head > .product-icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--ink-3);
+}
+
+.task-go .product-icon {
+  color: inherit;
+}
+
+.task-head > .product-icon {
+  margin-top: 0.1rem;
+  transition: transform var(--t-base) var(--ease-out);
+}
+
+.task-item[open] > .task-head > .product-icon {
+  transform: rotate(90deg);
+}
+
+.task-body {
+  padding: 0 0.9rem 0.9rem 2.15rem;
+  overflow-wrap: anywhere;
+}
+
+.task-step {
+  padding: 0.7rem 0 0.1rem;
+  border-top: 0.5px solid var(--hairline);
+}
+
+.task-step:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.task-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  margin: 0 0 0.4rem;
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+}
+
+.task-step-state {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--w-regular);
+}
+
+.task-body .assistant-result {
+  margin: 0.25rem 0 0.4rem;
+  font-size: var(--fs-subhead);
+  line-height: 1.6;
+}
+
+.assistant-result > :first-child {
+  margin-top: 0;
+}
+
+.assistant-result > :last-child {
+  margin-bottom: 0;
+}
+
+.task-body .assistant-button {
+  margin: 0.25rem 0.5rem 0.25rem 0;
+}
+
+.task-body .assistant-disclosure {
+  margin: 0.4rem 0;
+}
+
+.task-body .assistant-command {
+  margin: 0.4rem 0;
+}
+
+/* boxes the result writes are one step off the row they sit in */
+.task-body .code,
+.task-body .table-wrap {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.task-body .code-bar,
+.task-body th {
+  background: var(--surface-3);
+}
+
+.task-empty {
+  padding: 2rem 1rem;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.task-empty strong {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+}
+
+.task-empty p {
+  max-width: 17rem;
+  margin: 0.4rem auto 0;
+  font-size: var(--fs-footnote);
+  line-height: 1.6;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .task-item:not(.flat):hover {
+    background: color-mix(in srgb, var(--task-surface, var(--surface)) 90%, var(--ink));
+  }
+
+  .task-need:hover {
+    background: color-mix(in srgb, var(--accent-soft) 88%, var(--accent));
+  }
 }
 
 .chat-empty .assistant-welcome {

@@ -51,6 +51,22 @@ export function expiresIn(expiresAt, nowSeconds) {
   return `${Math.round(left / 86400)} 天`;
 }
 
+/**
+ * How long ago something happened, as a person would say it: "刚刚", "5 分钟前", "3 小时前",
+ * "2 天前". Anything older than a month (or a time that has not come yet) gets no label at all.
+ * 一件事过去多久，按人说话的方式：「刚刚」「5 分钟前」「3 小时前」「2 天前」；
+ * 超过一个月或还没到的时间不给标签。
+ */
+export function agoLabel(seconds, nowSeconds) {
+  if (!Number.isFinite(seconds) || !Number.isFinite(nowSeconds)) return "";
+  const passed = nowSeconds - seconds;
+  if (passed < -60 || passed > 86400 * 30) return "";
+  if (passed < 60) return "刚刚";
+  if (passed < 3600) return `${Math.floor(passed / 60)} 分钟前`;
+  if (passed < 86400) return `${Math.floor(passed / 3600)} 小时前`;
+  return `${Math.floor(passed / 86400)} 天前`;
+}
+
 /** The product's name, as the pages show it. */
 export const PRODUCT_NAME = "栖序";
 

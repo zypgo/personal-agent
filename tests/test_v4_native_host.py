@@ -21,12 +21,19 @@ from personal_agent.agent_adapters.bridge import BridgeError, WorkerBridge
 from personal_agent.agent_adapters.codex import (
     APPROVAL_ANSWERS,
     COMMAND_APPROVAL,
+    DISPATCH_EFFORT,
+    DISPATCH_MODEL,
     FILE_APPROVAL,
     CodexProvider,
     approval_text,
 )
 from personal_agent.agent_adapters.cursor import CursorProvider, needs_sign_in, not_started
-from personal_agent.agent_adapters.host import AgentHost, exclusive_lock
+from personal_agent.agent_adapters.host import (
+    AgentHost,
+    _worth_sending,
+    exclusive_lock,
+    provider_for,
+)
 from personal_agent.agent_adapters.host_protocol import NativeCallbacks, NativeRequest
 from personal_agent.agent_adapters.native_process import (
     NativeProcess,
@@ -500,6 +507,24 @@ def host_command(tmp_path, *options):
     )
 
 
+def test_the_host_command_takes_the_flags_for_codex_alone(tmp_path):
+    program = tmp_path / "agent"
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    result = host_command(
+        tmp_path, "--provider", "cursor", "--executable", str(program), "--model", DISPATCH_MODEL
+    )
+    assert result.exit_code == 1
+    assert "only apply to codex" in result.output
+    result = host_command(
+        tmp_path, "--provider", "codex", "--executable", str(program), "--effort", "very high"
+    )
+    assert result.exit_code == 1
+    assert "--effort takes a plain name" in result.output
+    # Both stopped before touching the connection, so no task could have been claimed.
+    assert not (tmp_path / "home").exists()
+
+
 @pytest.mark.parametrize("provider_name,program", [("codex", "codex"), ("cursor", "agent")])
 def test_the_host_says_at_once_when_the_program_cannot_be_found(
     tmp_path, monkeypatch, provider_name, program
@@ -669,6 +694,118 @@ async def test_codex_wire_requests_match_cli_generated_official_schemas(tmp_path
                 ).read_text()
             )
             jsonschema.validate(item["result"], schema)
+
+
+def wire_requests(tmp_path):
+    lines = (tmp_path / "wire.jsonl").read_text().splitlines()
+    return {
+        item["method"]: item["params"]
+        for item in map(json.loads, lines)
+        if item.get("method") in {"thread/start", "turn/start"}
+    }
+
+
+def check_against_official_schema(method, params):
+    name = {"thread/start": "ThreadStartParams", "turn/start": "TurnStartParams"}[method]
+    schema = json.loads((FIXTURE.parent / "codex_schema" / f"{name}.json").read_text())
+    jsonschema.validate(params, schema)
+
+
+async def test_a_dispatched_codex_task_names_its_model_and_effort_with_its_own_requests(tmp_path):
+    cb, _, _ = callbacks(decision="允许")
+    command = (sys.executable, str(FIXTURE), "codex_permission", str(tmp_path / "wire.jsonl"))
+    await CodexProvider(command, model="gpt-6.1-sol", effort="high").run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    sent = wire_requests(tmp_path)
+    assert sent["thread/start"]["model"] == "gpt-6.1-sol"
+    assert sent["turn/start"]["model"] == "gpt-6.1-sol"
+    assert sent["turn/start"]["effort"] == "high"
+    for method, params in sent.items():
+        check_against_official_schema(method, params)
+
+
+async def test_a_codex_provider_that_is_given_nothing_names_nothing(tmp_path):
+    cb, _, _ = callbacks(decision="允许")
+    await provider(tmp_path, "codex_permission").run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    for params in wire_requests(tmp_path).values():
+        assert "model" not in params
+        assert "effort" not in params
+
+
+def test_only_codex_gets_a_model_and_an_effort_and_only_when_dispatching():
+    assert (DISPATCH_MODEL, DISPATCH_EFFORT) == ("gpt-6.1-sol", "high")
+    ours = provider_for("codex")
+    assert (ours.model, ours.effort) == (DISPATCH_MODEL, DISPATCH_EFFORT)
+    # "default" hands the choice back to Codex; anything else is passed on as written.
+    own = provider_for("codex", model="Default", effort="default")
+    assert (own.model, own.effort) == (None, None)
+    other = provider_for("codex", model="gpt-6.2-sol", effort="xhigh")
+    assert (other.model, other.effort) == ("gpt-6.2-sol", "xhigh")
+    for bad in ("", "gpt 6", "x;y", "-model", "a" * 65):
+        with pytest.raises(BridgeError):
+            provider_for("codex", model=bad)
+        with pytest.raises(BridgeError):
+            provider_for("codex", effort=bad)
+    for name in ("cursor", "personal_agent"):
+        assert not hasattr(provider_for(name), "model")
+        for flags in ({"model": DISPATCH_MODEL}, {"effort": DISPATCH_EFFORT}):
+            with pytest.raises(BridgeError, match="only apply to codex"):
+                provider_for(name, **flags)
+
+
+# A stand-in for `codex app-server` whose turn ends as "failed", with whatever `error` it is given:
+# what Codex says about why (a model at capacity, a refused request) is the first thing to look at.
+FAILING_CODEX = """
+import json, sys
+
+error = json.loads(sys.argv[1])
+
+
+def send(value):
+    print(json.dumps(value), flush=True)
+
+
+for raw in sys.stdin:
+    message = json.loads(raw)
+    method, identity = message.get("method"), message.get("id")
+    if method == "initialize":
+        send({"id": identity, "result": {"userAgent": "fake-test"}})
+    elif method == "thread/start":
+        send({"id": identity, "result": {"thread": {"id": "thread_a"}}})
+    elif method == "turn/start":
+        turn = {"id": "turn_a", "status": "inProgress", "items": []}
+        send({"id": identity, "result": {"turn": turn}})
+        turn = {"id": "turn_a", "status": "failed", "items": [], "error": error}
+        send({"method": "turn/completed", "params": {"threadId": "thread_a", "turn": turn}})
+"""
+FAILED = "Native turn reported failure. Inspect its native session for details."
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        ({"message": "  The model is at capacity.  "}, " Codex said: The model is at capacity."),
+        ({"message": "x" * 900}, " Codex said: " + "x" * 500),
+        ({"message": "   "}, ""),
+        ({"code": 5}, ""),
+        (None, ""),
+        ("not an object", ""),
+    ],
+)
+async def test_a_failed_codex_turn_says_what_codex_said_when_it_said_anything(
+    tmp_path, error, said
+):
+    program = tmp_path / "failing_codex.py"
+    program.write_text(FAILING_CODEX, encoding="utf-8")
+    cb, _, _ = callbacks()
+    result = await CodexProvider((sys.executable, str(program), json.dumps(error))).run(
+        NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
+    )
+    assert result.status == "failed"
+    assert result.text == FAILED + said
 
 
 @pytest.mark.parametrize("mode", ["codex_eof", "cursor_eof"])
@@ -1107,6 +1244,59 @@ async def test_git_host_returns_patch_and_keeps_original_worktree_clean(tmp_path
         assert {"changes.patch", "changes.json", "new-files.tar"} <= names
         journal = json.loads(host.journal_path.read_text())
         assert journal["worktree"]["base_commit"] == git("rev-parse", "HEAD").strip()
+
+
+def test_a_manifest_on_its_own_is_not_a_result():
+    assert _worth_sending([]) == []
+    assert _worth_sending([Path("changes.json")]) == []
+    sealed = [Path("changes.patch"), Path("new-files.tar"), Path("changes.json")]
+    assert _worth_sending(sealed) == sealed
+
+
+async def test_a_written_answer_goes_back_without_any_file_and_says_so_in_the_prompt(tmp_path):
+    with worker_server() as (url, server):
+        home = configured(tmp_path, url)
+        host = AgentHost(
+            WorkerBridge(home),
+            provider(tmp_path, "codex_ok"),
+            provider_name="codex",
+            cwd=project(tmp_path),
+            allow_direct_workdir=True,
+        )
+        assert (await host.run_once())["state"] == "result_reported"
+        assert server["result"]["status"] == "succeeded"
+        assert server["result"]["text"]
+        assert not server["result"].get("artifacts")
+    prompt = wire_requests(tmp_path)["turn/start"]["input"][0]["text"]
+    assert "A written answer is a complete result" in prompt
+    assert "candidate result with evidence" not in prompt
+
+
+async def test_a_git_task_that_changed_nothing_returns_text_and_keeps_its_manifest(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    for args in (
+        ["init", "--quiet"],
+        ["config", "user.email", "fixture@example.test"],
+        ["config", "user.name", "Test fixture"],
+    ):
+        await asyncio.to_thread(
+            subprocess.run, ["git", "-C", str(source), *args], check=True, timeout=10
+        )
+    (source / "base.txt").write_text("original\n")
+    for args in (["add", "base.txt"], ["commit", "--quiet", "-m", "fixture"]):
+        await asyncio.to_thread(
+            subprocess.run, ["git", "-C", str(source), *args], check=True, timeout=10
+        )
+    with worker_server() as (url, server):
+        home = configured(tmp_path, url)
+        host = AgentHost(
+            WorkerBridge(home), provider(tmp_path, "codex_ok"), provider_name="codex", cwd=source
+        )
+        assert (await host.run_once())["state"] == "result_reported"
+        assert not server["result"].get("artifacts")
+        # The record stays on this computer for review even though nothing was sent.
+        assert (host.profile_dir / "results" / "attempt_a" / "changes.json").is_file()
 
 
 async def test_dirty_git_source_is_rejected_without_claiming(tmp_path):

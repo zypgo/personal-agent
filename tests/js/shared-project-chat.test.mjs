@@ -80,7 +80,7 @@ function chat({ search = "", respond = async () => ({}), whoami = async () => ac
     renderLog = () => {};
     scrollToBottom = () => {};
     globalThis.page = {
-      lostAccess, recheckAccess, showLeft, start, welcomeJoin, applyRole, loadAssistantSpaces, loadPeople, turnNode, turnSignature, onTurn, deliver, submit, decide, addFiles,
+      lostAccess, recheckAccess, showLeft, start, welcomeJoin, applyRole, loadAssistantSpaces, loadPeople, turnNode, turnSignature, speakerOf, sameGroup, avatarFor, onTurn, deliver, submit, decide, addFiles,
       get ui() { return ui; }, get live() { return live; }, get pending() { return store.pending; }, get unread() { return unread; },
       attach() {
         session = { agent: "产品研究", principal_id: "me", features: { images: true, voice: true, max_images: 2, max_image_bytes: 8000000, max_voice_bytes: 10000000, voice_seconds: 60 } };
@@ -284,15 +284,15 @@ test("without an invitation there is no welcome and the address is left alone", 
 test("what other people in the project said is on their side with their name, and what I said is on mine", async () => {
   const c = chat({ respond: async path => path === "/api/v3/members" ? { members } : {} });
   c.page.attach(); await c.page.loadPeople();
-  const theirs = c.page.turnNode(said(1, "bob", "大家好"), null);
+  const theirs = c.page.turnNode(said(1, "bob", "大家好"), true, true);
   assert.match(theirs.className, /\bother\b/);
   assert.doesNotMatch(theirs.className, /\bmine\b/);
   assert.match(toHtml(theirs), /小红/);
   assert.match(toHtml(theirs), /大家好/);
-  const mine = c.page.turnNode(said(2, "me", "收到"), said(1, "bob"));
+  const mine = c.page.turnNode(said(2, "me", "收到"), true, true);
   assert.match(mine.className, /\bmine\b/);
   assert.doesNotMatch(toHtml(mine), /小明/, "nobody is shown their own name");
-  const answer = c.page.turnNode(reply(3), said(2, "me"));
+  const answer = c.page.turnNode(reply(3), true, true);
   assert.match(answer.className, /\bagent\b/);
   assert.match(toHtml(answer), /产品研究/, "the assistant is named by the project it works in");
 });
@@ -300,7 +300,7 @@ test("what other people in the project said is on their side with their name, an
 test("the instance owner, who has not given themselves a name, is 负责人 to everyone else and not Owner", async () => {
   const c = chat({ respond: async path => path === "/api/v3/members" ? { members: [{ principal_id: "owner", display_name: "Owner", role: "owner" }, members[0]] } : {} });
   c.page.attach(); await c.page.loadPeople();
-  const html = toHtml(c.page.turnNode(said(1, "owner", "我来安排"), null));
+  const html = toHtml(c.page.turnNode(said(1, "owner", "我来安排"), true, true));
   assert.match(html, /负责人/);
   assert.doesNotMatch(html, /Owner/);
 });
@@ -309,15 +309,47 @@ test("a person is named when they start talking, and again after someone else di
   const c = chat({ respond: async path => path === "/api/v3/members" ? { members } : {} });
   c.page.attach(); await c.page.loadPeople();
   const first = said(1, "bob", "第一句"), second = said(2, "bob", "第二句"), mine = said(3, "me", "我说"), again = said(4, "bob", "我又说");
-  assert.match(toHtml(c.page.turnNode(first, null)), /小红/);
-  assert.doesNotMatch(toHtml(c.page.turnNode(second, first)), /小红/);
-  assert.match(toHtml(c.page.turnNode(again, mine)), /小红/);
+  const line = [first, second, mine, again], voices = line.map(turn => c.page.speakerOf({ turn }));
+  // The first line of a group has a face and a name; the lines after it in the same group do not.
+  const drawn = line.map((turn, at) => {
+    const starts = !c.page.sameGroup(voices[at - 1], voices[at]), ends = !c.page.sameGroup(voices[at], voices[at + 1]);
+    return toHtml(c.page.turnNode(turn, starts, ends));
+  });
+  assert.match(drawn[0], /小红/);
+  assert.doesNotMatch(drawn[1], /小红/);
+  assert.match(drawn[3], /小红/);
+});
+
+test("lines from the same person that are close together are one group; anything else starts a new one", () => {
+  const c = chat(); c.page.attach();
+  const bob = c.page.speakerOf({ turn: said(1, "bob", "a") }), bobSoon = c.page.speakerOf({ turn: { ...said(2, "bob", "b"), at: 1_700_000_100 } });
+  const bobLater = c.page.speakerOf({ turn: { ...said(3, "bob", "c"), at: 1_700_000_900 } });
+  const mine = c.page.speakerOf({ turn: said(4, "me", "d") }), agent = c.page.speakerOf({ turn: reply(5) });
+  const pending = c.page.speakerOf({ pending: { at: 1_700_000_000 } });
+  assert.equal(bob.side, "other"); assert.equal(mine.side, "mine"); assert.equal(agent.side, "agent"); assert.equal(pending.side, "mine");
+  assert.equal(c.page.sameGroup(bob, bobSoon), true, "five minutes or less apart");
+  assert.equal(c.page.sameGroup(bob, bobLater), false, "a long silence is a new group");
+  assert.equal(c.page.sameGroup(bob, mine), false, "someone else speaking is a new group");
+  assert.equal(c.page.sameGroup(mine, agent), false, "the agent answering is a new group");
+  assert.equal(c.page.sameGroup(mine, pending), true, "a line still on its way joins what I just said");
+  assert.equal(c.page.sameGroup(null, mine), false); assert.equal(c.page.sameGroup(mine, undefined), false);
+});
+
+test("a face is the agent's mark, or someone's initial on a tint that never changes for the same name", () => {
+  const c = chat(); c.page.attach();
+  const mark = c.page.avatarFor("");
+  assert.equal(mark.getAttribute("aria-hidden"), "true");
+  const small = c.page.avatarFor("小红"), again = c.page.avatarFor("小红");
+  assert.equal(small.textContent, "小");
+  assert.equal(small.dataset.tone, again.dataset.tone);
+  assert.equal(c.page.avatarFor("alice").textContent, "A", "a Latin initial is capitalised");
+  assert.match(small.className, /\bperson\b/);
 });
 
 test("a message with nobody recorded is the person looking at it, as it always was", () => {
   const c = chat(); c.page.attach();
-  assert.match(c.page.turnNode(said(1, ""), null).className, /\bmine\b/);
-  assert.match(c.page.turnNode({ ...said(2, "me"), channel: "telegram" }, null).className, /\bmine\b/);
+  assert.match(c.page.turnNode(said(1, ""), true, true).className, /\bmine\b/);
+  assert.match(c.page.turnNode({ ...said(2, "me"), channel: "telegram" }, true, true).className, /\bmine\b/);
 });
 
 test("someone who is not on the list is called 项目成员 until the list catches up, and the log is drawn again when it does", async () => {
@@ -325,12 +357,13 @@ test("someone who is not on the list is called 项目成员 until the list catch
   const c = chat({ respond: async path => path === "/api/v3/members" ? { members: listing } : {} });
   c.page.attach(); await c.page.loadPeople();
   const turn = said(1, "bob", "我是新来的");
-  assert.match(toHtml(c.page.turnNode(turn, null)), /项目成员/);
-  const before = c.page.turnSignature(turn, null), mineBefore = c.page.turnSignature(said(2, "me"), turn);
+  assert.match(toHtml(c.page.turnNode(turn, true, true)), /项目成员/);
+  const before = c.page.turnSignature(turn, true, true), mineBefore = c.page.turnSignature(said(2, "me"), true, true);
   listing = members; await c.page.loadPeople();
-  assert.match(toHtml(c.page.turnNode(turn, null)), /小红/);
-  assert.notEqual(c.page.turnSignature(turn, null), before, "a line that names someone is redrawn when the names change");
-  assert.equal(c.page.turnSignature(said(2, "me"), turn), mineBefore, "a line that names no one is left alone");
+  assert.match(toHtml(c.page.turnNode(turn, true, true)), /小红/);
+  assert.notEqual(c.page.turnSignature(turn, true, true), before, "a line that names someone is redrawn when the names change");
+  assert.equal(c.page.turnSignature(said(2, "me"), true, true), mineBefore, "a line that names no one is left alone");
+  assert.notEqual(c.page.turnSignature(turn, true, false), c.page.turnSignature(turn, true, true), "a line is redrawn when it stops being the last of its group");
 });
 
 test("a message from someone who joined after the page opened fetches the member list once", async () => {

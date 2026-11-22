@@ -19,7 +19,12 @@ MENTION = re.compile(r"\bpa ((?:[a-z][a-z-]*)(?: [a-z][a-z-]*)?)")
 
 
 def mentions() -> dict[str, set[str]]:
-    files = [*(ROOT / "src").rglob("*.py"), ROOT / "README.md", *(ROOT / "docs").glob("*.md")]
+    files = [
+        *(ROOT / "src").rglob("*.py"),
+        *ROOT.glob("README*.md"),  # one per language
+        ROOT / "CHANGELOG.md",
+        *(ROOT / "docs").glob("*.md"),
+    ]
     found: dict[str, set[str]] = {}
     for file in files:
         for match in MENTION.finditer(file.read_text(encoding="utf-8", errors="replace")):

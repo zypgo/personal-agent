@@ -1,10 +1,24 @@
-// Cards in the chat. They show state kept by the server. The model can only propose a named
+// Cards for the assistant. They show state kept by the server. The model can only propose a named
 // action; the buttons and forms here are what carry it out.
+// 助理的卡片。状态由服务器保存；模型只能提出一个具名操作，真正执行的是这里的按钮和表单。
+//
+// Two places show them. The chat keeps only the cards that wait for a decision (approve, accept,
+// answer, fill in). Progress, results and history live in the task board, which the page docks
+// beside the chat or puts behind a tab.
+// 两个位置：对话里只放需要你做决定的卡片（批准、验收、回答、填写）；进展、成果和历史放进任务面板，
+// 由页面停靠在对话旁边，窄屏则放到标签页里。
 import { buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
-import { AGENT_KINDS, statusLabel, wakeDescription, createDescription, secretReferences, currentAttempt, artifactPath } from "./orchestration.js";
+import { AGENT_KINDS, statusLabel, wakeDescription, createDescription, secretReferences, currentAttempt, artifactPath, threadOf } from "./orchestration.js";
 import { createAgentMark, createProductIcon } from "./product-shell.js";
+import { agoLabel } from "./format.js";
+import { renderMarkdown } from "./md.js";
 
 const CLOSED = new Set(["completed", "dismissed", "stale", "executing", "uncertain", "succeeded", "failed", "expired", "revoked", "cancelled", "cancel_requested", "cancelling", "accepted", "rejected", "stopped"]);
+// What each waiting card asks of the person, in the words the task board's list uses.
+// 每种等待中的卡片要你做什么，用任务面板列表里的说法。
+const NEED_LABEL = { execution_approval: "等你批准执行", agent_plan: "等你确认计划", agent_result: "等你验收", execution_question: "等你回答", agent_question: "等你回答", workspace_action: "等你填写" };
+const BOARD_SECTIONS = [["needs", "等你处理"], ["active", "进行中"], ["done", "已结束"]];
+const TASK_EMPTY = ["还没有任务", "在对话里说一件要办的事，进展和成果会出现在这里。"];
 const ROLES = [["member", "成员 · 交办任务、编辑笔记"], ["viewer", "访客 · 查看项目内容"], ["owner", "负责人 · 管理项目与成员"]];
 const txt = value => typeof value === "string" ? value : "";
 const lines = value => Array.isArray(value) ? value.join("\n") : txt(value);
@@ -137,18 +151,49 @@ export function createAssistantWelcome({ document: doc, onPrompt, now = () => ne
   return welcome;
 }
 
-export function createAssistantCards({ document: doc = globalThis.document, api, onChange = () => {}, onNotice = () => {}, onPrompt = () => {}, onContextChanged = () => {}, downloadArtifact, downloadConnection, pollMs = 12000 }) {
+export function createAssistantCards({ document: doc = globalThis.document, api, onChange = () => {}, onNotice = () => {}, onPrompt = () => {}, onContextChanged = () => {}, onShow = () => {}, downloadArtifact, downloadConnection, pollMs = 12000, now = () => Date.now() / 1000 }) {
   const node = (tag, text = "", className = "") => makeNode(doc, tag, text, className);
+  // The chat's own part: only the cards that wait for the person. Empty, it is not there at all.
+  // 对话里的部分：只有等着你的卡片；没有就整块不出现。
   const root = node("section", "", "assistant-inbox");
   root.setAttribute("id", "assistant-inbox");
-  root.setAttribute("aria-label", "助理待办与任务");
-  const heading = node("h2", "接下来要处理的事"), status = node("p", "正在查看待办…", "assistant-hint");
+  root.setAttribute("aria-label", "等你处理");
+  root.dataset.empty = "true";
+  const heading = node("h2", "等你处理"), status = node("p", "", "assistant-hint");
   status.setAttribute("role", "status");
-  const list = node("div", "", "assistant-card-list"), refreshButton = button("刷新", () => refresh());
+  const list = node("div", "", "assistant-card-list"), retryButton = button("重试", () => refresh());
+  retryButton.hidden = true;
   const header = node("div", "", "assistant-inbox-heading");
-  header.append(heading, refreshButton); root.append(header, status, list);
+  header.append(heading, retryButton); root.append(header, status, list);
+  // The task board: what the page puts beside the chat. A list of what needs the person, then
+  // the tasks that are going, then the ones that are over.
+  // 任务面板：页面把它放在对话旁边。先是等你处理的，再是进行中的，最后是已结束的。
+  const board = node("div", "", "task-board");
+  board.dataset.empty = "true"; board.dataset.loading = "true";
+  const boardStatus = node("p", "正在查看任务…", "assistant-hint task-status");
+  boardStatus.setAttribute("role", "status");
+  const refreshButton = iconButton("刷新任务", "refresh", () => refresh());
+  const boardBar = node("div", "", "task-board-bar");
+  boardBar.append(boardStatus, refreshButton);
+  const emptyNote = node("div", "", "task-empty");
+  emptyNote.append(node("strong", TASK_EMPTY[0]), node("p", TASK_EMPTY[1]));
+  board.append(boardBar);
+  const sections = {};
+  for (const [key, title] of BOARD_SECTIONS) {
+    // Tasks that are over pile up, so that section starts shut.
+    const folded = key === "done";
+    const section = node(folded ? "details" : "section", "", "task-section");
+    section.dataset.section = key; section.hidden = true;
+    const head = node(folded ? "summary" : "h3", "", "task-section-title"), count = node("span", "", "task-count");
+    head.append(node("span", title), count);
+    const items = node("ul", "", "task-list");
+    section.append(head, items); board.append(section);
+    sections[key] = { section, count, items };
+  }
+  board.append(emptyNote);
   const entries = new Map(), suppressed = new Set(), dialogs = new Set();
   const inFlight = new Set(), recheckAfter = new Map();
+  const needRows = new Map(), openTasks = new Set();
   let alive = true, reading = false, again = false, me = null, memberNames = null, principalId = "", timer = null, serial = 0;
 
   function button(label, callback, className = "") {
@@ -157,6 +202,26 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     if (callback) value.addEventListener("click", callback);
     return value;
   }
+  function iconButton(label, symbol, callback) {
+    const value = node("button", "", "assistant-button icon");
+    value.type = "button"; value.title = label; value.setAttribute("aria-label", label);
+    value.append(createProductIcon(doc, symbol));
+    if (callback) value.addEventListener("click", callback);
+    return value;
+  }
+  // Put `nodes` in `container` in this order, moving only what is out of place: replacing even
+  // identical nodes blurs a focused field in real browsers, so polling would eat what is typed.
+  // 把 nodes 按顺序放进 container，只动位置不对的：换掉相同的节点也会让输入框失焦。
+  function place(container, nodes) {
+    for (const [index, element] of nodes.entries()) {
+      const at = container.children[index];
+      if (at !== element) container.insertBefore(element, at || null);
+    }
+    const kept = new Set(nodes);
+    for (const element of [...container.children]) if (!kept.has(element)) element.remove();
+  }
+  const taskOf = card => card.data?.task || {};
+  const isTask = card => card.kind === "task_status";
   const message = (entry, text, error = false) => { entry.message.textContent = text; entry.message.className = `assistant-hint${error ? " assistant-error" : ""}`; };
   const current = entry => alive && entry.active && entries.get(entry.card.id) === entry;
   function lock(entry) {
@@ -220,38 +285,56 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       }
       const wanted = new Set(cards.map(card => card.id));
       for (const [id, entry] of entries) if (!wanted.has(id)) { disableEntry(entry); entries.delete(id); }
-      const nodes = [];
-      for (const card of cards) {
-        const signature = cardSignature(card); let entry = entries.get(card.id);
+      const nodeFor = card => {
+        // A task's "how long ago" is part of what it shows, so it is read again once a minute.
+        const signature = cardSignature(card) + (isTask(card) ? `|${Math.floor(now() / 60)}` : "");
+        let entry = entries.get(card.id);
         const reviewedAgain = recheckAfter.has(card.id) && turn > recheckAfter.get(card.id) && !inFlight.has(card.id);
         // Keep a form only while the server still advertises exactly the same operation.
         if (!entry || entry.signature !== signature || reviewedAgain) {
           if (entry) disableEntry(entry);
-          entry = { card, signature, active: true, busy: false, controls: [], privateControls: [], node: node("article", "", "assistant-card"), message: node("p", "", "assistant-hint") };
+          entry = { card, signature, active: true, busy: false, controls: [], privateControls: [], node: isTask(card) ? node("li", "", "task-row") : node("article", "", "assistant-card"), message: node("p", "", "assistant-hint") };
+          if (!isTask(card)) entry.node.tabIndex = -1; // so "go and handle it" can bring the person to it
           entries.set(card.id, entry); renderCard(entry);
           if (reviewedAgain) recheckAfter.delete(card.id);
           // Refresh recovery or a new signature cannot unlock a request still being sent.
           if (inFlight.has(card.id) || recheckAfter.has(card.id)) lock(entry);
         }
-        nodes.push(entry.node);
+        return entry.node;
+      };
+      // The chat gets the cards that wait for a decision, the board the tasks.
+      const chatCards = cards.filter(card => !isTask(card)), taskCards = cards.filter(isTask);
+      const chatNodes = chatCards.map(nodeFor);
+      const groups = { active: [], done: [] };
+      for (const card of taskCards) (["running", "needs_you"].includes(threadOf(taskOf(card)).phase) ? groups.active : groups.done).push(card);
+      // What waits for the person first, then the newest, so what just happened is near the top.
+      // 等着你的排最前，其余按最近更新排。
+      const waiting = card => threadOf(taskOf(card)).phase === "needs_you" ? 0 : 1;
+      for (const group of Object.values(groups)) group.sort((a, b) => waiting(a) - waiting(b) || (Number(taskOf(b).updated_at) || 0) - (Number(taskOf(a).updated_at) || 0));
+      const activeNodes = groups.active.map(nodeFor), doneNodes = groups.done.map(nodeFor);
+      const needy = chatCards.filter(card => (card.actions || []).length && !CLOSED.has(card.status));
+      const seenNeeds = new Set(needy.map(card => card.id));
+      for (const id of [...needRows.keys()]) if (!seenNeeds.has(id)) needRows.delete(id);
+      place(list, chatNodes);
+      place(sections.needs.items, needy.map(needRow));
+      place(sections.active.items, activeNodes);
+      place(sections.done.items, doneNodes);
+      const count = needy.length;
+      for (const [key, total] of [["needs", count], ["active", groups.active.length], ["done", groups.done.length]]) {
+        sections[key].section.hidden = total === 0; sections[key].count.textContent = String(total);
       }
-      // Replacing even identical nodes blurs a focused field in real browsers. Insert only
-      // changed positions, so polling preserves typing, selection and open disclosures.
-      for (const [index, element] of nodes.entries()) {
-        const at = list.children[index];
-        if (at !== element) list.insertBefore(element, at || null);
-      }
-      const kept = new Set(nodes);
-      for (const element of [...list.children]) if (!kept.has(element)) element.remove();
-      const count = cards.filter(card => (card.actions || []).length && !CLOSED.has(card.status)).length;
-      heading.textContent = count ? `${count} 件事等你处理` : "任务与进展";
-      root.dataset.empty = String(cards.length === 0);
-      status.textContent = cards.length ? "" : "暂无待处理的事";
-      onChange(count, { total: cards.length });
+      heading.textContent = count ? `${count} 件事等你处理` : "待处理事项";
+      root.dataset.empty = String(chatCards.length === 0);
+      status.textContent = ""; retryButton.hidden = true;
+      board.dataset.empty = String(count + taskCards.length === 0); board.dataset.loading = "false";
+      boardStatus.textContent = "";
+      emptyNote.hidden = count + taskCards.length > 0;
+      onChange(count, { total: chatCards.length, tasks: taskCards.length, active: groups.active.length, needs: count });
     } catch (error) {
       if (!alive || error?.name === "AbortError") return;
-      root.dataset.empty = "false";
-      status.textContent = "待办暂时无法更新，请稍后刷新。";
+      root.dataset.empty = "false"; board.dataset.loading = "false";
+      status.textContent = boardStatus.textContent = "待办暂时无法更新，请稍后重试。";
+      retryButton.hidden = false;
       // Keep the content to review, but never allow an action on an unverified stale view.
       for (const entry of entries.values()) { disableEntry(entry); entry.signature = ""; }
       onChange(0);
@@ -260,6 +343,45 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       if (alive) refreshButton.disabled = false;
       if (again && alive) { again = false; void refresh(); }
     }
+  }
+
+  // One line of the "needs you" list: what it is, what it wants of the person, and the way to
+  // the card in the chat. It carries no form: the card in the chat is the only place to decide.
+  // 「等你处理」列表里的一行：是什么、要你做什么，以及通往对话里那张卡片的路。这里没有表单：
+  // 做决定只在对话里那张卡片上。
+  function needRow(card) {
+    const signature = `${card.kind}|${card.title}|${card.status}`, known = needRows.get(card.id);
+    if (known && known.signature === signature) return known.node;
+    const item = node("li", "", "task-row"), go = node("button", "", "task-need");
+    go.type = "button"; go.dataset.kind = card.kind; go.dataset.card = card.id;
+    const dot = node("span", "", "task-dot"); dot.setAttribute("aria-hidden", "true");
+    const copy = node("span", "", "task-copy");
+    copy.append(node("strong", card.title || taskOf(card).title || "待处理事项", "task-title"), node("span", NEED_LABEL[card.kind] || "等你处理", "task-sub"));
+    const more = node("span", "去处理", "task-go"); more.setAttribute("aria-hidden", "true");
+    more.append(createProductIcon(doc, "chevron"));
+    go.append(dot, copy, more);
+    go.addEventListener("click", () => reveal(card.id));
+    item.append(go); needRows.set(card.id, { signature, node: item });
+    return item;
+  }
+
+  /** Bring the person to a card in the chat: show the chat, scroll to the card, put focus on it. */
+  function reveal(id) {
+    const entry = entries.get(id);
+    if (!alive || !entry || isTask(entry.card)) return false;
+    onShow("chat");
+    const go = () => {
+      if (!alive) return;
+      const calm = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+      entry.node.scrollIntoView?.({ block: "center", behavior: calm ? "auto" : "smooth" });
+      entry.node.focus?.({ preventScroll: true });
+      entry.node.classList.add("flash");
+      setTimeout(() => entry.node.classList.remove("flash"), 1600);
+    };
+    // The chat may have been behind a tab a moment ago: let it take its place first.
+    const view = doc.defaultView;
+    if (typeof view?.requestAnimationFrame === "function") view.requestAnimationFrame(go); else go();
+    return true;
   }
 
   async function nativeAction(entry, action, values = {}) {
@@ -299,9 +421,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
 
   function renderCard(entry) {
     const { card } = entry, data = card.data || {}, task = data.task || {};
+    if (isTask(card)) return renderTask(entry);
     entry.node.dataset.kind = card.kind;
-    entry.node.append(node("p", ({ execution_approval: "等待执行授权", agent_plan: "等待确认计划", agent_result: "等待验收成果", execution_question: "需要你补充", agent_question: "需要你补充", workspace_action: "助理拟好的操作", task_status: "任务进展" })[card.kind] || "待办", "assistant-eyebrow"), node("h3", card.title || task.title || "待处理事项"));
-    if (card.summary && !["execution_question", "agent_question", "task_status"].includes(card.kind)) entry.node.append(node("p", card.summary, "assistant-prewrap"));
+    entry.node.append(node("p", ({ execution_approval: "等待执行授权", agent_plan: "等待确认计划", agent_result: "等待验收成果", execution_question: "需要你补充", agent_question: "需要你补充", workspace_action: "助理拟好的操作" })[card.kind] || "待办", "assistant-eyebrow"), node("h3", card.title || task.title || "待处理事项"));
+    if (card.summary && !["execution_question", "agent_question"].includes(card.kind)) entry.node.append(node("p", card.summary, "assistant-prewrap"));
     if (card.kind === "workspace_action") {
       if (["executing", "uncertain"].includes(card.status) && !card.summary) entry.node.append(node("p", "这项操作已经提交，结果还没确认。", "assistant-impact"));
       if (can(card, "open")) {
@@ -325,7 +448,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       appendActions(entry, [actionButton(entry, "approve", "确认并派发", { className: "primary" }), actionButton(entry, "cancel", "取消这项计划")]);
     } else if (card.kind === "agent_result") {
       const step = data.step || {}, attempt = data.attempt || currentAttempt(step) || {}, result = step.result || attempt.result || {};
-      entry.node.append(node("h4", "验收标准"), node("p", step.acceptance || "未写验收标准。", "assistant-prewrap"), node("h4", "提交的成果"), node("p", typeof result === "string" ? result : result.text || result.summary || "已提交成果文件。", "assistant-prewrap"));
+      entry.node.append(node("h4", "验收标准"), node("p", step.acceptance || "未写验收标准。", "assistant-prewrap"), node("h4", "提交的成果"));
+      renderResult(entry.node, result);
       if (result.outcome === "failed") entry.node.append(node("p", "执行端报告没有完成。", "assistant-impact"));
       renderArtifacts(entry.node, result.artifacts || []);
       appendActions(entry, [actionButton(entry, "accept", "验收通过", { className: "primary" })]);
@@ -344,31 +468,93 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         form.append(answer.element, submit);
         form.addEventListener("submit", event => { event.preventDefault(); return nativeAction(entry, "answer", { answer: answer.read() }); }); entry.node.append(form);
       }
-    } else if (card.kind === "task_status") {
-      entry.node.append(node("p", statusLabel(task.state || card.status), "assistant-status"));
-      const detail = disclosure("查看进展与成果");
-      if (data.execution_kind === "agent") {
-        renderSteps(detail, task);
-        for (const [index, step] of (task.steps || []).entries()) {
-          const attempt = currentAttempt(step), result = step.result || attempt?.result;
-          const progress = attempt?.progress_text || step.progress_text;
-          if (progress) detail.append(node("p", `第 ${index + 1} 步进展：${progress}`, "assistant-prewrap"));
-          if (result) {
-            detail.append(node("h4", `第 ${index + 1} 步成果`), node("p", typeof result === "string" ? result : result.text || result.summary || "已提交文件。", "assistant-prewrap"));
-            renderArtifacts(detail, result.artifacts || []);
-          }
-        }
-      } else for (const [index, job] of (task.jobs || []).entries()) {
-        detail.append(node("h4", `第 ${index + 1} 步 · ${statusLabel(job.state)}`));
-        if (job.plan?.command) detail.append(node("pre", job.plan.command, "assistant-command"));
-        if (job.result?.stale_revision) detail.append(node("p", "这是之前版本的成果。", "assistant-hint"));
-        for (const text of [job.result?.stdout, job.result?.stderr, job.result?.error]) if (text) detail.append(node("pre", String(text), "assistant-command"));
-        renderArtifacts(detail, job.result?.artifacts || [], "execution");
-      }
-      if (detail.children.length > 1) entry.node.append(detail);
-      if (task.state === "uncertain") entry.node.append(node("p", "不确定有没有执行成功。", "assistant-impact"));
     }
     entry.node.append(entry.message);
+  }
+
+  /** How the person would say who is doing a task: "Codex", "Codex、Cursor", "Codex 等 3 位". */
+  function taskWho(task, kind) {
+    if (kind !== "agent") return "电脑任务";
+    const names = [...new Set((task.steps || []).map(step => step.agent_name || AGENT_KINDS[step.agent_kind]).filter(Boolean))];
+    return names.length > 2 ? `${names[0]} 等 ${names.length} 位` : names.join("、");
+  }
+
+  /** The last thing a running task said about itself, one line of it. */
+  function latestProgress(task) {
+    for (const step of [...(task.steps || [])].reverse()) {
+      const said = currentAttempt(step)?.progress_text || step.progress_text;
+      if (said && !["succeeded", "failed", "accepted", "rejected", "cancelled", "skipped"].includes(step.state)) return String(said).replace(/\s+/g, " ").trim();
+    }
+    return "";
+  }
+
+  /** A result in words: set like the rest of the conversation, and copyable in one press. */
+  function renderResult(parent, result) {
+    const text = typeof result === "string" ? result : txt(result?.text) || txt(result?.summary);
+    if (!text) {
+      parent.append(node("p", (result?.artifacts || []).length ? "已提交成果文件。" : "助手没有写说明。", "assistant-hint"));
+      return;
+    }
+    const body = node("div", "", "body assistant-result");
+    body.append(renderMarkdown(doc, text));
+    const copy = button("复制", async () => {
+      try { await globalThis.navigator.clipboard.writeText(text); copy.textContent = "已复制"; }
+      catch { copy.textContent = "复制失败"; }
+      setTimeout(() => { copy.textContent = "复制"; }, 1400);
+    }, "ghost small");
+    parent.append(body, copy);
+  }
+
+  /** A task on the board: one line while closed, the steps and what they handed back once opened. */
+  function renderTask(entry) {
+    const { card } = entry, data = card.data || {}, task = data.task || {}, kind = data.execution_kind;
+    const thread = threadOf(task), body = node("div", "", "task-body");
+    entry.node.dataset.kind = card.kind; entry.node.dataset.phase = thread.phase; entry.node.dataset.state = String(task.state || card.status || "");
+    if (kind === "agent") {
+      for (const [index, step] of (task.steps || []).entries()) {
+        const attempt = currentAttempt(step), result = step.result || attempt?.result, progress = attempt?.progress_text || step.progress_text;
+        const section = node("section", "", "task-step"), head = node("h4", "", "task-step-head");
+        head.append(node("span", `${index + 1}. ${step.agent_name || AGENT_KINDS[step.agent_kind] || "已连接的助手"}`));
+        if (step.state) head.append(node("span", statusLabel(step.state), "task-step-state"));
+        section.append(head);
+        if (step.depends_on?.length) section.append(node("p", `等待${step.depends_on.map(id => { const n = (task.steps || []).findIndex(item => item.id === id); return n < 0 ? "前序步骤" : `第 ${n + 1} 步`; }).join("、")}验收通过后继续。`, "assistant-hint"));
+        if (progress && !result) section.append(node("p", progress, "assistant-prewrap"));
+        if (result) { renderResult(section, result); renderArtifacts(section, result.artifacts || []); }
+        section.append(disclosure("交办内容与验收标准", node("p", step.prompt || "", "assistant-prewrap"), node("h5", "验收标准"), node("p", step.acceptance || "", "assistant-prewrap")));
+        body.append(section);
+      }
+    } else for (const [index, job] of (task.jobs || []).entries()) {
+      const section = node("section", "", "task-step"), head = node("h4", "", "task-step-head");
+      head.append(node("span", `第 ${index + 1} 步`), node("span", statusLabel(job.state), "task-step-state")); section.append(head);
+      if (job.plan?.command) section.append(node("pre", job.plan.command, "assistant-command"));
+      if (job.result?.stale_revision) section.append(node("p", "这是之前版本的成果。", "assistant-hint"));
+      for (const text of [job.result?.stdout, job.result?.stderr, job.result?.error]) if (text) section.append(node("pre", String(text), "assistant-command"));
+      renderArtifacts(section, job.result?.artifacts || [], "execution");
+      body.append(section);
+    }
+    if (task.state === "uncertain") body.prepend(node("p", "不确定有没有执行成功。", "assistant-impact"));
+    // With nothing inside there is nothing to open: the row is then just a line.
+    const open = body.children.length > 0;
+    const item = node(open ? "details" : "div", "", `task-item${open ? "" : " flat"}`), head = node(open ? "summary" : "div", "", "task-head");
+    const dot = node("span", "", "task-dot"); dot.setAttribute("aria-hidden", "true");
+    const copy = node("span", "", "task-copy");
+    const sub = node("span", "", "task-sub"), who = taskWho(task, kind), when = agoLabel(Number(task.updated_at), now());
+    sub.append(node("span", thread.label || statusLabel(task.state || card.status), "task-state"));
+    if (who) sub.append(node("span", who, "task-who"));
+    if (when) sub.append(node("span", when, "task-when"));
+    copy.append(node("strong", card.title || task.title || "任务", "task-title"), sub);
+    const progress = thread.phase === "running" ? latestProgress(task) : "";
+    if (progress) copy.append(node("span", progress, "task-progress"));
+    head.append(dot, copy);
+    if (open) {
+      head.append(createProductIcon(doc, "chevron"));
+      item.open = openTasks.has(card.id);
+      // A reread of the same task builds it again; the person's open and shut choices survive.
+      item.addEventListener("toggle", () => { if (item.open) openTasks.add(card.id); else openTasks.delete(card.id); });
+    }
+    item.append(head);
+    if (open) item.append(body);
+    entry.node.append(item);
   }
 
   function appendActions(entry, controls) {
@@ -734,13 +920,18 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
 
   if (pollMs > 0) timer = setInterval(() => { if (!doc.hidden) void refresh(); }, pollMs);
   function destroy() {
-    alive = false; serial += 1; clearInterval(timer); entries.forEach(disableEntry); entries.clear(); suppressed.clear(); inFlight.clear(); recheckAfter.clear(); me = null; memberNames = null; principalId = "";
+    alive = false; serial += 1; clearInterval(timer); entries.forEach(disableEntry); entries.clear(); suppressed.clear(); inFlight.clear(); recheckAfter.clear(); needRows.clear(); openTasks.clear(); me = null; memberNames = null; principalId = "";
     for (const dialog of [...dialogs]) dialog.clearPrivate();
-    list.replaceChildren(); onChange(0);
+    list.replaceChildren(); for (const { items } of Object.values(sections)) items.replaceChildren();
+    onChange(0);
   }
-  return {
-    element: root, refresh,
-    focus: () => root.scrollIntoView?.({ block: "start", behavior: globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth" }),
-    destroy,
-  };
+  // Deep links ("/#assistant-inbox") and "go and see": the waiting cards when there are some,
+  // otherwise the board.
+  // 深链接（「/#assistant-inbox」）和「去看看」：有等你处理的卡片就去卡片，否则去任务面板。
+  function focus() {
+    if (root.dataset.empty === "true") return onShow("tasks");
+    onShow("chat");
+    root.scrollIntoView?.({ block: "start", behavior: globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth" });
+  }
+  return { element: root, tasks: { element: board }, refresh, reveal, focus, destroy };
 }

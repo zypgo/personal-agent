@@ -157,6 +157,164 @@ def seed(app: App, bulk: int = 0) -> None:
     ask(app, "git -C ~/notes push origin main", "我想把你的笔记推送上去，可以吗？")
 
 
+def seed_tasks(app: App) -> None:
+    """Tasks in every state the page shows: a plan to confirm, one working, one asking, one handed
+    back, one done, and a computer task waiting for a yes (once per home; synthetic text only)."""
+    store = app.orchestration
+    if store is None or store.list_agents("owner"):
+        return
+    deadline = app.clock.now() + 6 * 3600
+    codex = store.create_agent("owner", name="家里的 Codex", kind="codex", availability="online")
+    cursor = store.create_agent("owner", name="Cursor", kind="cursor", availability="online")
+    muse = store.create_agent("owner", name="资料员", kind="muse", availability="online")
+
+    def step(
+        agent: dict[str, Any],
+        sid: str,
+        prompt: str,
+        acceptance: str,
+        after: list[str] | None = None,
+    ):
+        return {
+            "id": sid,
+            "agent_id": agent["agent"]["id"],
+            "prompt": prompt,
+            "acceptance": acceptance,
+            "depends_on": after or [],
+        }
+
+    def start(request_id: str, title: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        task = store.create_task(
+            "owner", request_id=request_id, title=title, steps=steps, deadline_at=deadline
+        )
+        return task
+
+    def take(task: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
+        store.approve_task(
+            task["id"], "owner", revision=task["revision"], plan_hash=task["plan_hash"]
+        )
+        attempt = store.claim(agent["agent"]["id"], f"demo-{task['id']}", task_id=task["id"])
+        return attempt["attempt"]
+
+    def hand_back(attempt: dict[str, Any], agent: dict[str, Any], text: str) -> None:
+        store.report_result(
+            attempt["attempt_id"],
+            agent["agent"]["id"],
+            generation=attempt["generation"],
+            lease_token=attempt["lease_token"],
+            outcome="succeeded",
+            text=text,
+            artifacts=[],
+        )
+
+    done = start(
+        "demo-done",
+        "归档 10 月账单",
+        [step(muse, "s1", "把 10 月的账单按类别归档，写一句总结。", "每一类有合计，总数对得上")],
+    )
+    attempt = take(done, muse)
+    hand_back(
+        attempt,
+        muse,
+        "10 月共 23 张账单，合计 €1,284.60。\n\n- 房租 €720\n- 交通 €96.40\n- 其余 €468.20",
+    )
+    fresh = store.get_task(done["id"], "owner")
+    store.accept_result(
+        done["id"],
+        "s1",
+        "owner",
+        attempt_id=attempt["attempt_id"],
+        revision=fresh["revision"],
+        plan_hash=fresh["plan_hash"],
+    )
+
+    working = start(
+        "demo-working",
+        "核对场地合同里的订金条款",
+        [
+            step(
+                codex,
+                "s1",
+                "读 ~/contracts/venue.pdf，找出订金金额、期限和退还条件。",
+                "三项都有出处",
+            )
+        ],
+    )
+    attempt = take(working, codex)
+    store.heartbeat(
+        attempt["attempt_id"],
+        codex["agent"]["id"],
+        generation=attempt["generation"],
+        lease_token=attempt["lease_token"],
+    )
+    store.report_event(
+        attempt["attempt_id"],
+        codex["agent"]["id"],
+        generation=attempt["generation"],
+        lease_token=attempt["lease_token"],
+        sequence=1,
+        event_type="progress",
+        data={"text": "合同共 9 页，已读到第 5 页，订金条款在第 3 页。"},
+    )
+
+    asking = start(
+        "demo-asking",
+        "排一下去波尔图的火车",
+        [step(muse, "s1", "查 11 月底里斯本到波尔图的直达火车，给出两个班次。", "有时刻和票价")],
+    )
+    attempt = take(asking, muse)
+    store.ask_question(
+        attempt["attempt_id"],
+        muse["agent"]["id"],
+        generation=attempt["generation"],
+        lease_token=attempt["lease_token"],
+        question_id="q1",
+        text="你想周五去，还是周六去？",
+        choices=["周五", "周六"],
+    )
+
+    handed = start(
+        "demo-handed",
+        "给 Rua Augusta 附近的牙医排个序",
+        [
+            step(
+                cursor,
+                "s1",
+                "按评价和步行距离，列出 Rua Augusta 112 附近的三家牙医。",
+                "三家，各一句理由",
+            )
+        ],
+    )
+    attempt = take(handed, cursor)
+    hand_back(
+        attempt,
+        cursor,
+        "按步行距离排：\n\n1. **Clínica Baixa**，步行 4 分钟，评价 4.8\n2. **Dr. Sousa**，步行 7 分钟，评价 4.6\n3. **Sorriso Chiado**，步行 11 分钟，评价 4.7\n\n如果只看评价，第三家并不差，但要多走一段路。",
+    )
+
+    start(
+        "demo-plan",
+        "整理本周的会议纪要",
+        [
+            step(
+                codex,
+                "s1",
+                "读 ~/notes/meetings 下本周的 Markdown，写一页摘要。",
+                "一页以内，列出决定和待办",
+            ),
+            step(cursor, "s2", "检查摘要里的错别字和日期。", "改动用列表写出", after=["s1"]),
+        ],
+    )
+
+    if app.jobs is not None:
+        app.jobs.create_task(
+            title="备份笔记目录",
+            command="rsync -a ~/notes /Volumes/backup/notes",
+            actor_id="owner",
+            request_id="demo-backup",
+        )
+
+
 def ask(app: App, command: str, text: str = "要运行这个吗？") -> None:
     """Put an action in front of the owner, the way a paused run does."""
     [approval] = app.approvals.create(
@@ -173,6 +331,7 @@ def ask(app: App, command: str, text: str = "要运行这个吗？") -> None:
 
 async def serve(app: App, bulk: int = 0) -> None:
     seed(app, bulk)
+    seed_tasks(app)
     web = WebChannel(app)
     daemon = Daemon(app, {"web": web}, services=[web])
     loop = asyncio.get_running_loop()

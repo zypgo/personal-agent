@@ -18,6 +18,8 @@ const PATHS = {
   agents: "M9 15l6-6M8 10l-2 2a4 4 0 0 0 6 6l2-2M10 8l2-2a4 4 0 0 1 6 6l-2 2",
   spaces: "M3 7V5h7l2 2h9v13H3z",
   devices: "M3 4h14v11H3zM8 15v5M5 20h6M18 9h4v12h-7v-4",
+  chevron: "M9 6l6 6-6 6",
+  refresh: "M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8M21 3v5h-5",
   settings: "M4 8h9M17 8h3M4 16h3M11 16h9M15 5v6M9 13v6",
   remind: "M6 17h12l-1.5-2v-4a4.5 4.5 0 0 0-9 0v4zM10 20a2 2 0 0 0 4 0",
   collect: "M4 14l2-8h12l2 8M4 14v5h16v-5M4 14h5l1 2h4l1-2h5",

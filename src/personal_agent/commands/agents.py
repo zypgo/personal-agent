@@ -234,6 +234,20 @@ def host(
         bool,
         typer.Option(help="Accept tasks from other members when the agent is marked as shared."),
     ] = False,
+    model: Annotated[
+        str | None,
+        typer.Option(
+            help="Codex only: the model for the tasks Qixu dispatches (default gpt-6.1-sol; "
+            "'default' leaves it to Codex). Codex's own settings are never changed."
+        ),
+    ] = None,
+    effort: Annotated[
+        str | None,
+        typer.Option(
+            help="Codex only: the reasoning effort for those tasks (default high; "
+            "'default' leaves it to Codex)."
+        ),
+    ] = None,
 ) -> None:
     """Run approved tasks on this computer (macOS or Linux)."""
     import asyncio
@@ -252,12 +266,17 @@ def host(
             err=True,
         )
         raise typer.Exit(1)
+    try:
+        native = provider_for(provider, executable, model=model, effort=effort)
+    except BridgeError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
 
     async def run() -> None:
         worker = WorkerBridge(ctx.obj)
         runner = AgentHost(
             worker,
-            provider_for(provider, executable),
+            native,
             provider_name=provider,
             cwd=cwd,
             allow_direct_workdir=allow_direct_workdir,

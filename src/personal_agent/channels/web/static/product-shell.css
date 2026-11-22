@@ -420,6 +420,7 @@ body.product-menu-open {
   /* Horizontal drags belong to the drawer; vertical drags and pinching stay with the page. */
   .product-main,
   .log,
+  .tasks-panel-body,
   .shell,
   .product-drawer,
   .product-drawer-overlay {

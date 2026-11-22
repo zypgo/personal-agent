@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  agoLabel,
   bytesLabel,
   clip,
   clockTime,
@@ -117,4 +118,22 @@ test("the tab is titled with the product; the agent's own name goes first and un
   assert.equal(pageTitle("栖序"), "栖序"); // an agent named after the product is not said twice
   assert.equal(pageTitle("Sam", 3), "(3) Sam · 栖序");
   assert.equal(pageTitle("", 2), "(2) 栖序");
+});
+
+test("how long ago is said in a person's words and only for what is recent", () => {
+  const now = 1_000_000;
+  assert.equal(agoLabel(now - 5, now), "刚刚");
+  assert.equal(agoLabel(now - 59, now), "刚刚");
+  assert.equal(agoLabel(now - 60, now), "1 分钟前");
+  assert.equal(agoLabel(now - 59 * 60, now), "59 分钟前");
+  assert.equal(agoLabel(now - 3600, now), "1 小时前");
+  assert.equal(agoLabel(now - 86399, now), "23 小时前");
+  assert.equal(agoLabel(now - 86400 * 3, now), "3 天前");
+  assert.equal(agoLabel(now - 86400 * 30, now), "30 天前");
+  // Too old to matter, from the future, or not a time at all: nothing is better than a wrong word.
+  assert.equal(agoLabel(now - 86400 * 31, now), "");
+  assert.equal(agoLabel(now + 3600, now), "");
+  assert.equal(agoLabel(now + 30, now), "刚刚"); // a clock a few seconds ahead is not a mistake
+  for (const odd of [undefined, null, NaN, Infinity, "soon"]) assert.equal(agoLabel(odd, now), "");
+  assert.equal(agoLabel(now, NaN), "");
 });

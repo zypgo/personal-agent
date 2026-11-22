@@ -285,6 +285,7 @@ def test_the_page_is_made_of_exactly_the_expected_files(assets):
         "assistant.css",
         "assistant.js",
         "audio-metadata.js",
+        "chat-layout.js",
         "format.js",
         "icon-192.png",
         "icon-512.png",

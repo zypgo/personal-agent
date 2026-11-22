@@ -8,6 +8,7 @@
 
 import { Live, api, artifactBlob, scopedArtifactBlob, agentSetupBlob, scopedURL, invalidateRequests, setRequestContext, onAccessLost, whoAmI } from "./api.js";
 import { createAssistantCards, createAssistantWelcome } from "./assistant.js";
+import { createChatLayout } from "./chat-layout.js";
 import { createAgentMark, createProductShell } from "./product-shell.js";
 import { activityLabel, connectionLabel, toolLabel, toolProgress } from "./activity.js";
 import { audioDuration } from "./audio-metadata.js";
@@ -307,6 +308,7 @@ function teardownChat() {
   invalidateRequests();
   ui?.shell?.destroy();
   ui?.cards?.destroy();
+  ui?.layout?.destroy();
   ui?.composer?.destroy();
   ui?.resizeObserver?.disconnect();
   ui?.frameObserver?.disconnect();
@@ -431,7 +433,15 @@ function buildChat() {
       }
       void loadAssistantSpaces();
     },
-    onChange: (count, detail) => { if (ui) { ui.cardCount = count; ui.cardTotal = detail?.total || 0; renderChatLayout(); renderStatus(); } },
+    // `count` is what waits for this person; `detail.total` is what the chat itself shows of it.
+    // A failed read has no detail: the board keeps what it last showed.
+    onChange: (count, detail) => {
+      if (!ui) return;
+      ui.cardCount = count; ui.cardTotal = detail?.total || 0;
+      if (detail) ui.layout?.update(detail);
+      renderChatLayout(); renderStatus();
+    },
+    onShow: (place) => ui?.layout?.show(place),
     onNotice: (message, error = false) => toast(message, { error }),
     downloadConnection: async (agentId, kind) => {
       const view = ui, blob = await agentSetupBlob(agentId, kind);
@@ -466,7 +476,14 @@ function buildChat() {
     ui.resizeObserver.observe(ui.log);
   }
   const header = h("header", { class: "bar" }, h("div", { class: "who" }, mark, h("div", { class: "who-copy" }, name, h("span", { class: "chat-presence" }, lamp, state))), h("div", { class: "bar-actions" }, waiting, menu));
-  ui.page = h("div", { class: "chat" }, header, banner, update, h("div", { class: "stage" }, log, jump), toasts, ui.composer.element);
+  // The conversation and its composer are one thing the tabs switch away from; the header, the
+  // notices and the toasts stay. The task board sits beside all of it, or behind the second tab.
+  const conversation = h("div", { class: "chat-view" }, h("div", { class: "stage" }, log, jump), ui.composer.element);
+  const column = h("div", { class: "chat-main" }, header, banner, update, conversation, toasts);
+  ui.layout = createChatLayout({ document, main: column, chat: conversation, board: ui.cards.tasks.element, href: scopedURL("/workspace?tab=tasks"), onRefresh: () => ui?.cards?.refresh() });
+  header.querySelector(".bar-actions").insertBefore(ui.layout.toggle, menu);
+  header.append(ui.layout.tabs);
+  ui.page = ui.layout.element;
   // The header and the composer float over the log, which leaves room for exactly their height:
   // as a note appears, a second line is typed or the phone's safe area changes, the room follows.
   if (typeof ResizeObserver === "function") {
@@ -667,27 +684,41 @@ async function loadEarlier() {
   }
 }
 
+// ---- who is speaking: lines from the same person, close together, make one group ------------------
+const GROUP_SECONDS = 300;
+const timeOf = (entry) => (entry.turn ? entry.turn.at : entry.pending.at);
+/** Whose line this is: mine, someone else in the project, or the agent's. */
+function speakerOf(entry) {
+  if (entry.pending) return { side: "mine", who: "", at: entry.pending.at };
+  const turn = entry.turn, other = fromOther(turn);
+  return { side: turn.direction !== "in" ? "agent" : other ? "other" : "mine", who: other ? saidBy(turn) : "", at: turn.at };
+}
+const sameGroup = (a, b) => Boolean(a && b) && a.side === b.side && a.who === b.who && Math.abs(b.at - a.at) < GROUP_SECONDS;
+
 function renderLog() {
   if (!ui) return;
   const wanted = [];
   const seen = new Set();
   let lastDay = null;
-  let previous = null;
-  for (const entry of store.timeline) {
-    const at = entry.turn ? entry.turn.at : entry.pending.at;
+  const line = store.timeline, voices = line.map(speakerOf);
+  for (const [index, entry] of line.entries()) {
+    const at = timeOf(entry);
     const day = dayKey(at);
     if (day !== lastDay) {
       wanted.push(cached(`d${day}`, day, () => daySeparator(at)));
       seen.add(`d${day}`);
       lastDay = day;
-      previous = null;
     }
+    // A new day, a new speaker or a long silence starts a new group. Its first line carries the
+    // face and the name, its last line the time and the tail of the bubble.
+    const before = index > 0 && dayKey(timeOf(line[index - 1])) === day ? voices[index - 1] : null;
+    const after = index + 1 < line.length && dayKey(timeOf(line[index + 1])) === day ? voices[index + 1] : null;
+    const first = !sameGroup(before, voices[index]), last = !sameGroup(voices[index], after);
     const node = entry.turn
-      ? cached(entry.key, turnSignature(entry.turn, previous), () => turnNode(entry.turn, previous))
-      : cached(entry.key, pendingSignature(entry.pending), () => pendingNode(entry.pending));
+      ? cached(entry.key, turnSignature(entry.turn, first, last), () => turnNode(entry.turn, first, last))
+      : cached(entry.key, pendingSignature(entry.pending, first, last), () => pendingNode(entry.pending, first, last));
     wanted.push(node);
     seen.add(entry.key);
-    previous = entry.turn ?? null;
   }
   for (const draft of store.drafts.values()) {
     if (!draft.text) continue;
@@ -743,11 +774,21 @@ function draftView(key, draft) {
 }
 
 function draftNode(fresh) {
-  return h("article", { class: `turn agent streaming${fresh ? " fresh" : ""}`, "aria-busy": "true" },
-    h("div", { class: "speaker" }, createAgentMark(document, "", "busy"), session.agent),
+  return h("article", { class: `turn agent first last streaming${fresh ? " fresh" : ""}`, "aria-busy": "true" },
+    h("span", { class: "avatar", "aria-hidden": "true" }, createAgentMark(document, "", "busy")),
+    h("div", { class: "speaker", text: session.agent }),
     h("div", { class: "body" }),
     h("div", { class: "meta" }, h("span", { class: "tag" })),
   );
+}
+
+// A face for someone else in the project: their initial on one of a few quiet tints, the same
+// tint every time for the same name. The name is always beside it, so the tint carries nothing.
+const avatarTone = (name) => [...name].reduce((sum, ch) => (sum * 31 + ch.codePointAt(0)) % 4, 0);
+function avatarFor(name) {
+  if (!name) return h("span", { class: "avatar", "aria-hidden": "true" }, createAgentMark(document));
+  const initial = (Array.from(name.trim())[0] || "?").toUpperCase();
+  return h("span", { class: "avatar person", "aria-hidden": "true", dataset: { tone: String(avatarTone(name)) }, text: initial });
 }
 
 const approvalState = (turn) => (turn.approvals ?? []).map((a) => `${a.id}:${store.approval(a).status}`).join(",");
@@ -755,18 +796,22 @@ const approvalState = (turn) => (turn.approvals ?? []).map((a) => `${a.id}:${sto
 // message; one with nobody recorded is, as it always was, the person looking.
 const saidBy = (turn) => (turn.direction === "in" ? turn.meta?.principal_id || "" : "");
 const fromOther = (turn) => { const who = saidBy(turn); return Boolean(who) && who !== session?.principal_id; };
-const turnSignature = (turn, previous) =>
-  `${turn.id}|${previous?.direction ?? "-"}|${previous ? saidBy(previous) : ""}|${approvalState(turn)}|${fromOther(turn) ? peopleSeen : ""}`;
-const pendingSignature = (p) => `${p.state}|${p.error ?? ""}`;
+const groupMarks = (first, last) => `${first ? "f" : ""}${last ? "l" : ""}`;
+const turnSignature = (turn, first, last) =>
+  `${turn.id}|${groupMarks(first, last)}|${approvalState(turn)}|${fromOther(turn) ? peopleSeen : ""}`;
+const pendingSignature = (p, first, last) => `${p.state}|${p.error ?? ""}|${groupMarks(first, last)}`;
 
-function turnNode(turn, previous) {
+function turnNode(turn, first, last) {
   const inbound = turn.direction === "in", other = fromOther(turn), mine = inbound && !other;
   // What I send already made its entrance as a pending bubble; only the answer arrives anew.
   const fresh = !mine && entrance(`t${turn.id}`);
-  const node = h("article", { class: `turn ${mine ? "mine" : other ? "other" : "agent"}${fresh ? " fresh" : ""}`, dataset: { id: String(turn.id), kind: turn.kind } });
-  if (!inbound && (!previous || previous.direction === "in")) node.append(h("div", { class: "speaker" }, createAgentMark(document), session.agent));
-  // A person other than me is named when they start to speak, and again after someone else did.
-  if (other && (!previous || saidBy(previous) !== saidBy(turn))) node.append(h("div", { class: "speaker" }, people.get(saidBy(turn)) || "项目成员"));
+  const side = mine ? "mine" : other ? "other" : "agent";
+  const node = h("article", { class: `turn ${side}${first ? " first" : ""}${last ? " last" : ""}${fresh ? " fresh" : ""}`, dataset: { id: String(turn.id), kind: turn.kind } });
+  // The first line of a group of the agent's, or of one other person's, carries a face and a name.
+  if (!mine && first) {
+    const who = other ? people.get(saidBy(turn)) || "项目成员" : session.agent;
+    node.append(avatarFor(other ? who : ""), h("div", { class: "speaker", text: who }));
+  }
   const body = h("div", { class: "body" });
   const pictures = (turn.meta?.attachments ?? []).filter((a) => a.kind === "image" && /^[0-9a-f]{64}$/.test(a.id));
   if (pictures.length) body.append(h("div", { class: `pictures n${Math.min(pictures.length, 4)}` }, pictures.map((a) => pictureNode(a.id))));
@@ -835,12 +880,17 @@ function metaLine(turn) {
   if (turn.channel !== "web") bits.push(turn.direction === "in" ? `via ${turn.channel}` : `sent to ${turn.channel}`);
   if (turn.meta?.voice) bits.push("voice");
   if (turn.meta?.forwarded) bits.push("forwarded");
-  return h("div", { class: "meta" }, bits.map((bit, i) => h("span", { text: bit, class: i === 0 ? "time" : "tag" })));
+  const line = h("div", { class: "meta" }, bits.map((bit, i) => h("span", { text: bit, class: i === 0 ? "time" : "tag" })));
+  // Copy the whole message: it shows when a pointer is over the line, or the keyboard is in it.
+  if (turn.text && !(turn.kind === "approval_request" && (turn.approvals ?? []).length)) {
+    line.append(h("button", { type: "button", class: "link copy-turn", text: "复制", "aria-label": "复制这条消息", dataset: { copyTurn: String(turn.id) } }));
+  }
+  return line;
 }
 
-function pendingNode(p) {
+function pendingNode(p, first, last) {
   const words = p.voice ? "Voice message · transcribing…" : p.text;
-  const node = h("article", { class: `turn mine pending ${p.state}${entrance(`p${p.clientId}`) ? " fresh" : ""}`, dataset: { client: p.clientId } });
+  const node = h("article", { class: `turn mine pending ${p.state}${first ? " first" : ""}${last ? " last" : ""}${entrance(`p${p.clientId}`) ? " fresh" : ""}`, dataset: { client: p.clientId } });
   const body = h("div", { class: "body" });
   if (p.files.length) {
     body.append(
@@ -940,6 +990,7 @@ async function decide(approval, decision, card, note = "") {
 function showFirstWaiting() {
   const first = store.waiting[0];
   if (!first) return ui?.cards?.focus();
+  ui.layout?.show("chat"); // the card is in the conversation, which may be behind the other tab
   const card = ui.log.querySelector(`[data-approval="${first.id}"]`);
   if (!card) return;
   card.scrollIntoView({ block: "center", behavior: reducedMotion() ? "auto" : "smooth" });
@@ -960,6 +1011,12 @@ function onLogClick(event) {
   if (copy) {
     const code = copy.closest(".code")?.querySelector("pre code");
     if (code) copyText(code.textContent, copy);
+    return;
+  }
+  const whole = event.target.closest("[data-copy-turn]");
+  if (whole) {
+    const said = store.turns.get(Number(whole.dataset.copyTurn));
+    if (said?.text) copyText(said.text, whole);
     return;
   }
   const picture = event.target.closest("[data-media]");

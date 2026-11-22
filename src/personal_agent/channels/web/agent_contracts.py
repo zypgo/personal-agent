@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from personal_agent.channels.web.contracts import RequestModel
+from personal_agent.orchestration.models import DEFAULT_ACCEPTANCE
 
 Identifier = Annotated[str, Field(min_length=1, max_length=128)]
 AgentKind = Literal["grok", "muse", "personal_agent", "codex", "cursor"]
@@ -28,9 +29,7 @@ class StepInput(RequestModel):
     agent_id: Identifier
     prompt: Annotated[str, Field(min_length=1, max_length=16000)]
     depends_on: Annotated[list[str], Field(max_length=16)] = Field(default_factory=list)
-    acceptance: Annotated[str, Field(max_length=4000)] = (
-        "Return the requested result with supporting evidence."
-    )
+    acceptance: Annotated[str, Field(max_length=4000)] = DEFAULT_ACCEPTANCE
     required: bool = True
 
 

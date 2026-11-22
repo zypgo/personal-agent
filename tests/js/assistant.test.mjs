@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
+import { FakeElement, FakeText, elements, find, toHtml } from "./fake_dom.mjs";
 import { createAssistantCards, createAssistantWelcome, greeting, nativeCardRequest, workspaceRequest } from "../../src/personal_agent/channels/web/static/assistant.js";
 
 class Element extends FakeElement {
@@ -16,6 +16,14 @@ class Element extends FakeElement {
     if (this.parentElement) { this.parentElement.children = this.parentElement.children.filter(child => child !== this); this.parentElement = null; }
   }
   focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  get classList() {
+    const names = () => this.className.split(" ").filter(Boolean);
+    return {
+      add: name => { if (!names().includes(name)) this.className = [...names(), name].join(" "); },
+      remove: name => { this.className = names().filter(item => item !== name).join(" "); },
+      contains: name => names().includes(name),
+    };
+  }
   showModal() { this.open = true; }
   close() { if (!this.open) return; this.open = false; this.listeners.get("close")?.(); }
   reportValidity() { return true; }
@@ -30,6 +38,9 @@ const documentFixture = () => {
     return element;
   };
   doc.createElementNS = (_namespace, tag) => doc.createElement(tag);
+  // Results are set as Markdown, which builds text nodes and fragments.
+  doc.createTextNode = text => new FakeText(text);
+  doc.createDocumentFragment = () => new FakeElement("#fragment", 11);
   doc.body = doc.createElement("body"); return doc;
 };
 const button = (root, label) => find(root, "button").find(item => item.textContent === label);
@@ -43,8 +54,8 @@ const proposal = (action = "create_space", draft = { name: "读书项目" }, tar
 const agents = [{ id: "agent-a", name: "研究助手", kind: "grok", state: "active", owner_id: "alice", allowed_actor_ids: [], shared_environment: true, wake_mode: "manual", secret_env: {} }, { id: "agent-b", name: "整理助手", kind: "muse", state: "active", owner_id: "alice", shared_environment: true, wake_mode: "manual" }];
 const connectionFixture = () => ({ agent_id: "agent-a", mcp_url: "https://example.invalid/mcp?space=current", openapi_url: "https://example.invalid/worker/openapi.json?space=current", openapi_download_path: "/api/v4/agents/agent-a/openapi.json", bridge_url: "https://example.invalid/api/v4/bridge.py", instructions: "<script>not executable</script> Claim first; report a result." });
 
-function setup({ cards = [], respond, admin = false, role = "owner" } = {}) {
-  const document = documentFixture(), state = { cards: clone(cards) }, calls = [], notices = [], prompts = [], downloads = [], setupDownloads = [], contextChanges = [];
+function setup({ cards = [], respond, admin = false, role = "owner", now } = {}) {
+  const document = documentFixture(), state = { cards: clone(cards) }, calls = [], notices = [], prompts = [], downloads = [], setupDownloads = [], contextChanges = [], changes = [], shown = [];
   const api = async (path, options = {}) => {
     const call = { path, method: options.method || "GET", json: options.json }; calls.push(call);
     const override = respond?.(path, options, state); if (override !== undefined) return await override;
@@ -65,9 +76,9 @@ function setup({ cards = [], respond, admin = false, role = "owner" } = {}) {
     if (path.endsWith("/complete")) { state.cards = state.cards.filter(item => !path.includes(item.id)); return { ok: true }; }
     return { ok: true };
   };
-  const ui = createAssistantCards({ document, api, onNotice: (...args) => notices.push(args), onPrompt: prompt => prompts.push(prompt), onContextChanged: change => contextChanges.push(change), downloadArtifact: (...args) => downloads.push(args), downloadConnection: (...args) => setupDownloads.push(args), pollMs: 0 });
+  const ui = createAssistantCards({ document, api, onNotice: (...args) => notices.push(args), onPrompt: prompt => prompts.push(prompt), onContextChanged: change => contextChanges.push(change), onChange: (...args) => changes.push(args), onShow: view => shown.push(view), downloadArtifact: (...args) => downloads.push(args), downloadConnection: (...args) => setupDownloads.push(args), pollMs: 0, ...(now ? { now } : {}) });
   document.body.append(ui.element);
-  return { ui, document, state, calls, notices, prompts, downloads, setupDownloads, contextChanges };
+  return { ui, document, state, calls, notices, prompts, downloads, setupDownloads, contextChanges, changes, shown };
 }
 
 test("welcome shortcuts prepare messages without sending or creating work", async () => {
@@ -385,3 +396,186 @@ test("failed refresh disables the previous view until server state is verified a
   fail = true; await s.ui.refresh(); await click(old); assert.equal(s.calls.filter(item => item.method === "POST").length, 0);
   fail = false; await s.ui.refresh(); assert.notEqual(button(s.ui.element, "确认并派发"), old);
 });
+
+// ---- the task board: where the page keeps tasks, so the chat keeps only what waits for a decision ----
+
+const agentTask = (id, over = {}) => ({ id, title: `任务 ${id}`, revision: 2, plan_hash: "a".repeat(64), state: "running", visibility: "private", updated_at: 999_700, steps: [{ id: `${id}-s1`, agent_id: "agent-a", agent_name: "家里的 Codex", agent_kind: "codex", prompt: "查一下", acceptance: "写明出处", depends_on: [], state: "running" }], ...over });
+const taskCard = (id, over = {}) => { const value = agentTask(id, over); return { id: `agent-task:${id}`, kind: "task_status", title: value.title, status: value.state, data: { execution_kind: "agent", task: value }, actions: [] }; };
+const section = (s, key) => elements(s.ui.tasks.element).find(item => item.dataset?.section === key);
+const titles = root => find(root, "strong").filter(item => item.className === "task-title").map(item => item.textContent);
+const taskRows = s => elements(s.ui.tasks.element).filter(item => item.tagName === "LI" && item.dataset.kind === "task_status");
+/** Hold back what the page schedules for later (a flash that fades, a label that resets), and run it on demand. */
+function heldTimers(t) {
+  const real = globalThis.setTimeout, queue = [];
+  globalThis.setTimeout = callback => queue.push(callback);
+  t.after(() => { globalThis.setTimeout = real; });
+  return { flush() { while (queue.length) queue.shift()(); } };
+}
+
+test("the chat keeps the cards that wait for a decision, and the tasks go to the board", async () => {
+  const s = setup({ cards: [planCard(), taskCard("run"), taskCard("ok", { state: "succeeded" })], now: () => 1_000_000 });
+  await s.ui.refresh();
+  assert.ok(button(s.ui.element, "确认并派发"), "the plan is decided in the chat");
+  assert.deepEqual(titles(s.ui.element), [], "no task row is left in the chat");
+  assert.equal(s.ui.element.dataset.empty, "false");
+  assert.deepEqual(titles(s.ui.tasks.element), ["整理研究", "任务 run", "任务 ok"], "a short list of what needs the person, then the tasks");
+  assert.equal(button(s.ui.tasks.element, "确认并派发"), undefined, "the board never carries a form: the decision is made in the chat");
+  assert.deepEqual(s.changes.at(-1), [1, { total: 1, tasks: 2, active: 1, needs: 1 }]);
+});
+
+test("with nothing in it the chat shows no inbox and the board says what it is for", async () => {
+  const s = setup({ cards: [] }); await s.ui.refresh();
+  assert.equal(s.ui.element.dataset.empty, "true");
+  const board = s.ui.tasks.element;
+  assert.equal(board.className, "task-board"); assert.equal(board.dataset.empty, "true"); assert.equal(board.dataset.loading, "false");
+  assert.match(toHtml(s.ui.tasks.element), /还没有任务/);
+  for (const key of ["needs", "active", "done"]) assert.equal(section(s, key).hidden, true);
+  assert.deepEqual(s.changes.at(-1), [0, { total: 0, tasks: 0, active: 0, needs: 0 }]);
+});
+
+test("tasks are told apart by phase, the newest first, with how long ago in the row", async () => {
+  const s = setup({ cards: [taskCard("old", { updated_at: 992_800 }), taskCard("new", { updated_at: 999_500 }), taskCard("ok", { state: "succeeded", updated_at: 900_000 }), taskCard("bad", { state: "failed", updated_at: 950_000 })], now: () => 1_000_000 });
+  await s.ui.refresh();
+  assert.deepEqual(titles(section(s, "active")), ["任务 new", "任务 old"]);
+  assert.deepEqual(titles(section(s, "done")), ["任务 bad", "任务 ok"]);
+  assert.equal(section(s, "needs").hidden, true);
+  assert.equal(section(s, "active").hidden, false);
+  assert.match(toHtml(section(s, "active")), /8 分钟前/); assert.match(toHtml(section(s, "active")), /2 小时前/);
+  assert.equal(section(s, "done").tagName, "DETAILS", "the tasks that are over fold away, as they pile up");
+  assert.notEqual(section(s, "done").open, true);
+  assert.equal(elements(section(s, "active")).find(item => item.className === "task-count").textContent, "2");
+  assert.deepEqual(s.changes.at(-1), [0, { total: 0, tasks: 4, active: 2, needs: 0 }]);
+});
+
+test("a task the server marks as needing the person counts as going, and comes before the others", async () => {
+  const waiting = taskCard("wait", { updated_at: 990_000, thread: { phase: "needs_you", label: "等你确认", need: "check", archived: false } });
+  const running = taskCard("busy", { updated_at: 999_000 });
+  const closed = taskCard("shut", { thread: { phase: "closed", label: "已取消", need: null, archived: false } });
+  const s = setup({ cards: [running, waiting, closed], now: () => 1_000_000 }); await s.ui.refresh();
+  assert.deepEqual(titles(section(s, "active")), ["任务 wait", "任务 busy"], "older, but it is waiting for the person");
+  assert.deepEqual(titles(section(s, "done")), ["任务 shut"]);
+  assert.match(toHtml(section(s, "active")), /等你确认/, "in the server's words, the same as the Tasks page");
+  assert.equal(taskRows(s)[0].dataset.phase, "needs_you");
+});
+
+test("each card that waits for the person is listed on the board with the way to it", async t => {
+  const timers = heldTimers(t);
+  const s = setup({ cards: [planCard(), taskCard("run")] }); await s.ui.refresh();
+  const row = find(s.ui.tasks.element, "button").find(item => item.className === "task-need");
+  assert.ok(row, "the needs-you list has a row"); assert.equal(row.dataset.kind, "agent_plan");
+  assert.match(row.textContent, /整理研究/); assert.match(row.textContent, /等你确认计划/); assert.match(row.textContent, /去处理/);
+  assert.equal(section(s, "needs").hidden, false);
+  await click(row);
+  assert.deepEqual(s.shown, ["chat"], "the page is asked to show the conversation");
+  const card = elements(s.ui.element).find(item => item.dataset?.kind === "agent_plan");
+  assert.equal(s.document.activeElement, card, "focus is on the card to decide");
+  assert.match(card.className, /flash/, "and it is pointed out for a moment");
+  timers.flush();
+  assert.doesNotMatch(card.className, /flash/);
+  assert.equal(s.ui.reveal("agent-task:run"), false, "a task has no card to go to"); assert.equal(s.ui.reveal("nothing"), false);
+});
+
+test("a card is dropped from the needs-you list once it is decided", async () => {
+  const s = setup({ cards: [planCard()] }); await s.ui.refresh();
+  assert.equal(find(s.ui.tasks.element, "button").filter(item => item.className === "task-need").length, 1);
+  s.state.cards = []; await s.ui.refresh();
+  assert.equal(find(s.ui.tasks.element, "button").filter(item => item.className === "task-need").length, 0);
+  assert.equal(section(s, "needs").hidden, true);
+  assert.equal(s.ui.reveal("plan-a"), false, "and cannot be gone to");
+});
+
+test("a task the person opened stays open while its progress is read again", async () => {
+  const s = setup({ cards: [taskCard("t1")], now: () => 1_000_000 }); await s.ui.refresh();
+  const details = () => find(s.ui.tasks.element, "details").find(item => item.className.startsWith("task-item"));
+  const first = details(); assert.ok(first, "a task with something inside can be opened");
+  first.open = true; first.listeners.get("toggle")();
+  s.state.cards[0].data.task.steps[0].progress_text = "读到第三章";
+  await s.ui.refresh();
+  const second = details();
+  assert.notEqual(second, first, "the row is built again with the new progress");
+  assert.equal(second.open, true);
+  assert.match(toHtml(second), /读到第三章/);
+  second.open = false; second.listeners.get("toggle")();
+  s.state.cards[0].data.task.steps[0].progress_text = "读到第四章"; await s.ui.refresh();
+  assert.equal(details().open, false, "shutting it is remembered as well");
+});
+
+test("the row of a running task says what it is doing; a task with nothing inside is just a line", async () => {
+  const running = taskCard("busy"); running.data.task.steps[0].progress_text = "  正在\n核对第 3 条  ";
+  const bare = taskCard("bare"); bare.data.task.steps = [];
+  const s = setup({ cards: [running, bare] }); await s.ui.refresh();
+  const progress = elements(s.ui.tasks.element).filter(item => item.className === "task-progress");
+  assert.deepEqual(progress.map(item => item.textContent), ["正在 核对第 3 条"], "one line, whitespace squeezed");
+  const flat = elements(s.ui.tasks.element).filter(item => item.className === "task-item flat");
+  assert.equal(flat.length, 1); assert.equal(find(flat[0], "details").length, 0);
+});
+
+test("a result in words is set as Markdown and copied in one press", async t => {
+  const timers = heldTimers(t);
+  const copied = [], original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async text => { copied.push(text); } } }, configurable: true });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "navigator", original); else delete globalThis.navigator; });
+  const done = taskCard("words", { state: "succeeded" }); done.data.task.steps[0].state = "accepted"; done.data.task.steps[0].result = { outcome: "succeeded", text: "**三家**都不错。" };
+  const s = setup({ cards: [done] }); await s.ui.refresh();
+  assert.ok(find(section(s, "done"), "strong").some(item => item.textContent === "三家"), "set as Markdown, not as raw asterisks");
+  assert.doesNotMatch(toHtml(section(s, "done")), /\*\*/);
+  const copy = button(section(s, "done"), "复制"); await click(copy);
+  assert.deepEqual(copied, ["**三家**都不错。"], "what is copied is the words as the assistant wrote them");
+  assert.equal(copy.textContent, "已复制");
+  timers.flush(); assert.equal(copy.textContent, "复制");
+});
+
+test("a result with no words says so, and a file-only result says that a file came", async () => {
+  const quiet = taskCard("quiet", { state: "succeeded" }); quiet.data.task.steps[0].result = { outcome: "succeeded" };
+  const filed = taskCard("filed", { state: "succeeded" }); filed.data.task.steps[0].result = { outcome: "succeeded", artifacts: [{ id: "artifact-1", name: "表.csv", size: 12 }] };
+  const s = setup({ cards: [quiet, filed] }); await s.ui.refresh();
+  assert.match(toHtml(section(s, "done")), /助手没有写说明/); assert.match(toHtml(section(s, "done")), /已提交成果文件/);
+  assert.equal(button(section(s, "done"), "复制"), undefined, "nothing to copy where there is nothing written");
+});
+
+test("the board is read again by hand and says so when it cannot be read", async () => {
+  let fail = false;
+  const s = setup({ cards: [planCard(), taskCard("t1")], respond: path => path === "/api/assistant/cards" && fail ? Promise.reject(new Error("offline")) : undefined });
+  await s.ui.refresh();
+  const reread = find(s.ui.tasks.element, "button").find(item => item.getAttribute("aria-label") === "刷新任务");
+  assert.ok(reread, "a refresh button is on the board");
+  const before = s.calls.filter(item => item.path === "/api/assistant/cards").length;
+  await click(reread); assert.equal(s.calls.filter(item => item.path === "/api/assistant/cards").length, before + 1);
+  fail = true; await s.ui.refresh();
+  const status = find(s.ui.tasks.element, "p").find(item => item.className.includes("task-status"));
+  assert.match(status.textContent, /暂时无法更新/);
+  assert.equal(s.changes.at(-1)[0], 0, "the page is told there is nothing it can count on");
+  const retry = button(s.ui.element, "重试"); assert.equal(retry.hidden, false);
+  fail = false; await click(retry);
+  assert.equal(status.textContent, ""); assert.equal(retry.hidden, true);
+  assert.deepEqual(titles(section(s, "active")), ["任务 t1"]);
+});
+
+test("polling leaves what did not change alone, and renews a task's age once a minute", async () => {
+  let clock = 1_000_020;
+  const s = setup({ cards: [planCard(), taskCard("t1", { updated_at: 1_000_000 })], now: () => clock });
+  await s.ui.refresh();
+  const need = find(s.ui.tasks.element, "button").find(item => item.className === "task-need").parentElement;
+  const card = elements(s.ui.element).find(item => item.dataset?.kind === "agent_plan"), [row] = taskRows(s);
+  clock += 30; await s.ui.refresh();
+  assert.equal(taskRows(s)[0], row, "the same minute: the same row");
+  assert.equal(elements(s.ui.element).find(item => item.dataset?.kind === "agent_plan"), card, "the card being read is not rebuilt");
+  assert.equal(find(s.ui.tasks.element, "button").find(item => item.className === "task-need").parentElement, need);
+  assert.match(toHtml(row), /刚刚/);
+  clock += 120; await s.ui.refresh();
+  assert.notEqual(taskRows(s)[0], row, "a new minute: the age is written again");
+  assert.match(toHtml(taskRows(s)[0]), /2 分钟前/);
+  assert.equal(elements(s.ui.element).find(item => item.dataset?.kind === "agent_plan"), card, "and still not the card");
+});
+
+test("the board shows who is doing a task and keeps old connection-less tasks readable", async () => {
+  const two = taskCard("two"); two.data.task.steps.push({ id: "two-s2", agent_id: "agent-b", agent_name: "Cursor", agent_kind: "cursor", prompt: "再查", acceptance: "有出处", depends_on: ["two-s1"], state: "planned" });
+  const three = taskCard("three"); three.data.task.steps = ["家里的 Codex", "Cursor", "资料员"].map((name, index) => ({ id: `three-s${index}`, agent_name: name, agent_kind: "codex", prompt: "做", acceptance: "好", depends_on: [], state: "planned" }));
+  const old = { id: "task:old", kind: "task_status", title: "备份目录", status: "running", data: { execution_kind: "execution", task: { id: "old", title: "备份目录", state: "running", updated_at: 999_990, jobs: [{ id: "j1", state: "running", plan: { command: "git push" } }] } }, actions: [] };
+  const s = setup({ cards: [two, three, old], now: () => 1_000_000 }); await s.ui.refresh();
+  const who = elements(s.ui.tasks.element).filter(item => item.className === "task-who").map(item => item.textContent);
+  assert.deepEqual(who.sort(), ["电脑任务", "家里的 Codex、Cursor", "家里的 Codex 等 3 位"].sort());
+  assert.match(toHtml(section(s, "active")), /git push/);
+  assert.match(toHtml(section(s, "active")), /等待第 1 步验收通过后继续/);
+});
+

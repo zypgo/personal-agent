@@ -18,6 +18,14 @@ from personal_agent.agent_adapters.native_process import NativeProcess
 
 MAX_TEXT = 240_000
 
+# The model and the reasoning effort Qixu asks Codex for when it dispatches a task. They travel with
+# that task's own requests only; Codex's configuration is never read or changed, so a Codex session
+# the person starts themselves keeps whatever they chose there.
+# 栖序派活时向 Codex 要的模型和推理强度。它们只随该任务自己的请求发出；
+# 不读取也不修改 Codex 的配置，所以你自己打开的 Codex 会话仍用你在那里选的设置。
+DISPATCH_MODEL = "gpt-6.1-sol"
+DISPATCH_EFFORT = "high"
+
 COMMAND_APPROVAL = "item/commandExecution/requestApproval"
 FILE_APPROVAL = "item/fileChange/requestApproval"
 
@@ -193,10 +201,25 @@ class CodexRPC:
 
 
 class CodexProvider:
+    """Runs one Codex turn per claimed task.
+
+    `model` and `effort` are sent with this task's own requests and nowhere else. Left as `None`,
+    nothing is named and Codex uses its own setting.
+
+    `model` 和 `effort` 只随这个任务自己的请求发出，不写入别处；为 `None` 时不指定，
+    由 Codex 用它自己的设置。
+    """
+
     def __init__(
-        self, command: Sequence[str] = ("codex", "app-server", "--listen", "stdio://")
+        self,
+        command: Sequence[str] = ("codex", "app-server", "--listen", "stdio://"),
+        *,
+        model: str | None = None,
+        effort: str | None = None,
     ) -> None:
         self.command = tuple(command)
+        self.model = model
+        self.effort = effort
 
     async def run(
         self, request: NativeRequest, callbacks: NativeCallbacks, cancel: asyncio.Event
@@ -296,6 +319,7 @@ class CodexProvider:
                     "approvalPolicy": "untrusted",
                     "approvalsReviewer": "user",
                     "sandbox": "workspace-write",
+                    **({"model": self.model} if self.model else {}),
                 },
             )
             session_id = str(started["thread"]["id"])
@@ -308,6 +332,8 @@ class CodexProvider:
                     "threadId": session_id,
                     "input": [{"type": "text", "text": request.prompt}],
                     "clientUserMessageId": request.run_id,
+                    **({"model": self.model} if self.model else {}),
+                    **({"effort": self.effort} if self.effort else {}),
                 },
             )
             turn_id = str(started_turn["turn"]["id"])
@@ -332,9 +358,16 @@ class CodexProvider:
                 elif status == "interrupted":
                     result = NativeResult("cancelled", text or "Native turn reported interrupted.")
                 elif status == "failed":
+                    error = turn.get("error")
+                    why = error.get("message") if isinstance(error, dict) else None
                     result = NativeResult(
                         "failed",
-                        "Native turn reported failure. Inspect its native session for details.",
+                        "Native turn reported failure. Inspect its native session for details."
+                        + (
+                            f" Codex said: {why.strip()[:500]}"
+                            if isinstance(why, str) and why.strip()
+                            else ""
+                        ),
                     )
                 await callbacks.state({"native_terminal": status})
         except BeforeTurnCancelled:
