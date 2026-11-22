@@ -221,70 +221,548 @@
   gap: 0.75rem;
 }
 
+/* ---- a decision card ----------------------------------------------------------------------------- */
+/* ---- 一张决定卡片 ---- */
 .assistant-card {
+  position: relative;
   min-width: 0;
-  padding: 1.15rem;
+  padding: 1.1rem 1.15rem 1.15rem;
   border-radius: var(--r-l);
   background: var(--surface);
-  box-shadow: var(--shadow-1);
+  box-shadow: inset 0 0 0 0.5px var(--hairline-strong), var(--shadow-1);
   overflow-wrap: anywhere;
   scroll-margin-top: calc(var(--bar-h, 4rem) + 0.5rem);
   animation: card-in var(--t-slow) var(--ease-out) both;
 }
 
-.assistant-card > .assistant-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  margin-bottom: 0.7rem;
-  padding: 0.2rem 0.65rem;
-  border-radius: var(--r-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--fs-caption);
-  font-weight: var(--w-medium);
-}
-
-.assistant-card > .assistant-eyebrow::before {
-  content: "";
-  width: 0.4rem;
-  height: 0.4rem;
-  border-radius: 50%;
-  background: currentColor;
+/* Nothing in a card or an opened task starts with the browser's own margins.  卡片和打开的任务里，没有任何东西带着浏览器自己的外边距。 */
+:where(.assistant-card, .task-view) :is(p, h3, h4, h5) {
+  margin: 0;
 }
 
 .assistant-card[aria-busy="true"] {
   cursor: progress;
 }
 
-.assistant-card[aria-busy="true"] > .assistant-eyebrow::before {
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.card-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--accent);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-medium);
+}
+
+.card-kind .product-icon {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+.assistant-card[aria-busy="true"] .card-kind .product-icon {
   animation: pulse 1.4s ease-in-out infinite;
 }
 
-.assistant-card h3 {
-  margin: 0 0 0.6rem;
+.card-when {
+  color: var(--ink-3);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-title {
   font-size: var(--fs-title3);
   font-weight: var(--w-strong);
   line-height: 1.4;
 }
 
-.assistant-card h4 {
-  margin: 1rem 0 0.4rem;
-  font-size: var(--fs-subhead);
-  font-weight: var(--w-medium);
-}
-
-.assistant-card h5 {
-  margin: 0.85rem 0 0.35rem;
-  color: var(--ink-3);
+.card-context {
+  margin-top: 0.2rem;
+  color: var(--ink-2);
   font-size: var(--fs-footnote);
-  font-weight: var(--w-medium);
+  line-height: 1.5;
 }
 
-.assistant-card p {
-  margin: 0.5rem 0 0.7rem;
+.card-summary {
+  margin-top: 0.5rem;
   font-size: var(--fs-subhead);
   line-height: 1.6;
+}
+
+.card-block {
+  margin-top: 0.95rem;
+}
+
+.card-label {
+  margin-bottom: 0.4rem;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--w-medium);
+  letter-spacing: 0.02em;
+}
+
+/* A line the person should not miss: a fact about what is about to happen, or a warning.  一行不该被错过的话：关于接下来会发生什么的事实，或者一条警告。 */
+.card-notice {
+  margin-top: 0.85rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.55;
+}
+
+.card-notice.warn {
+  background: var(--warn-bg);
+  color: var(--ink);
+}
+
+.card-note {
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.55;
+}
+
+.assistant-impact {
+  margin-top: 0.1rem;
+  font-size: var(--fs-footnote);
+  line-height: 1.55;
+}
+
+/* What the computer is about to run, in a box that can be copied.  电脑将要运行的东西，放在一个可以复制的盒子里。 */
+.command-box {
+  position: relative;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+}
+
+.command-box .assistant-command {
+  display: block;
+  max-height: 13rem;
+  margin: 0;
+  padding: 0.85rem 4.6rem 0.85rem 0.95rem;
+  overflow: auto;
+  background: transparent;
+  font-family: var(--mono);
+  line-height: 1.55;
+}
+
+.command-box > .assistant-button.small {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+}
+
+.fact-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fact-list li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.45rem;
+  max-width: 100%;
+  padding: 0.28rem 0.7rem;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+
+.fact-list b {
+  flex: none;
+  color: var(--ink);
+  font-weight: var(--w-medium);
+}
+
+.fact-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The steps of a plan, joined by a thin line.  一份计划的各个步骤，用一条细线连起来。 */
+.plan-steps {
+  display: grid;
+  gap: 0.9rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.6rem minmax(0, 1fr);
+  gap: 0.7rem;
+}
+
+.plan-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 1.85rem;
+  bottom: -0.7rem;
+  left: calc(0.8rem - 0.5px);
+  width: 1px;
+  background: var(--hairline-strong);
+}
+
+.plan-num {
+  display: grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-caption);
+  font-weight: var(--w-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-body {
+  min-width: 0;
+}
+
+.plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: baseline;
+  gap: 0.1rem 0.5rem;
+  min-height: 1.6rem;
+  font-size: var(--fs-subhead);
+  line-height: 1.5;
+}
+
+.plan-head strong {
+  font-weight: var(--w-medium);
+}
+
+.plan-kind,
+.plan-after {
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+}
+
+.plan-lines {
+  margin-top: 0.3rem;
+}
+
+.plan-line {
+  display: grid;
+  grid-template-columns: 2.1rem minmax(0, 1fr);
+  margin-top: 0.3rem;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.55;
+}
+
+.plan-line b {
+  color: var(--ink);
+  font-weight: var(--w-medium);
+}
+
+.plan-body .fold {
+  --fold-h: 5.25rem;
+}
+
+/* Long text folds, with a fade where it is cut, and opens in full.  长文字折起来，切断的地方渐隐，点开就是全文。 */
+.fold {
+  min-width: 0;
+}
+
+.fold[data-clamped="true"] > :first-child {
+  max-height: var(--fold-h, 9rem);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent);
+  mask-image: linear-gradient(to bottom, black 55%, transparent);
+}
+
+.fold-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.3rem;
+}
+
+.fold-bar > .fold-toggle {
+  margin-right: auto;
+}
+
+.fold-bar > :not(.fold-toggle) {
+  margin-left: auto;
+}
+
+.assistant-button.fold-toggle {
+  margin-left: -0.5rem;
+  padding-inline: 0.5rem;
+}
+
+.result .assistant-result {
+  font-size: var(--fs-subhead);
+  line-height: 1.6;
+}
+
+.assistant-result > :first-child {
+  margin-top: 0;
+}
+
+.assistant-result > :last-child {
+  margin-bottom: 0;
+}
+
+/* The files a result handed back.  一个成果交回的文件。 */
+.file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
+.assistant-button.file {
+  min-height: 2.25rem;
+  max-width: 100%;
+  gap: 0.4rem;
+  padding: 0.3rem 0.8rem;
+  font-size: var(--fs-footnote);
+}
+
+.assistant-button:not(.icon) .product-icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+
+/* A question, and the answers that can be tapped.  一个问题，和可以点选的回答。 */
+.question-text {
+  margin-top: 0.55rem;
+  font-size: var(--fs-subhead);
+  line-height: 1.6;
+}
+
+.answer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  margin-top: 0.95rem;
+}
+
+.answer-form > .assistant-button {
+  align-self: flex-end;
+}
+
+.choice-list {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 2.9rem;
+  margin: 0;
+  padding: 0.55rem 0.85rem;
+  border: 0;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-subhead);
+  line-height: 1.45;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color var(--t-fast), box-shadow var(--t-fast), transform var(--t-fast) var(--ease-out);
+}
+
+.choice:not(:disabled):active {
+  transform: scale(0.985);
+}
+
+.choice:disabled {
+  opacity: 0.55;
+}
+
+.choice:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.choice-key {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--w-medium);
+  font-variant-numeric: tabular-nums;
+  transition: background-color var(--t-fast), color var(--t-fast);
+}
+
+.choice-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.choice[aria-checked="true"] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.choice[aria-checked="true"] .choice-key {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* The foot of a card: the choices, or the one panel they turned into.  卡片的底部：几个选择，或者它们变成的那一个面板。 */
+.card-foot {
+  margin-top: 1.05rem;
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.card-panel {
+  padding: 0.9rem;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+  animation: panel-in var(--t-base) var(--ease-out) both;
+}
+
+.card-panel .assistant-field input,
+.card-panel .assistant-field textarea {
+  background: var(--surface);
+}
+
+.card-panel .card-note {
+  margin: 0 0 0.8rem;
+}
+
+/* The plain button is the colour of the panel it stands on: lift it one step.  普通按钮和它所在的面板同色：抬高一档。 */
+.card-panel .assistant-button:not(.primary, .danger, .reason) {
+  background: var(--surface);
+}
+
+.reject-form {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.reject-form .card-note {
+  margin: 0.2rem 0 0.2rem;
+}
+
+.reason-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.4rem;
+}
+
+.assistant-button.reason {
+  position: relative;
+  min-height: 2rem;
+  padding: 0.2rem 0.75rem;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 0.5px var(--hairline-strong);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+}
+
+/* Drawn small, taking a tap 0.5rem taller; the row gap is as large, so two rows never share a tap.
+   画得小，响应点击的范围高出 0.5rem；行距一样大，所以两行之间不会抢同一次点击。 */
+.assistant-button.reason::after {
+  content: "";
+  position: absolute;
+  inset: -0.25rem 0;
+}
+
+/* Once decided, a card says what was done and then makes way.  决定做完之后，卡片说一句做了什么，然后让开。 */
+.assistant-card[data-done="true"] {
+  max-height: 5rem;
+  padding-block: 0.85rem;
+  overflow: hidden;
+  background: var(--surface-2);
+  box-shadow: none;
+  animation: none;
+}
+
+.assistant-card[data-leaving="true"] {
+  animation: card-out var(--t-base) var(--ease-ios) both;
+}
+
+.card-receipt {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--ink-2);
+  font-size: var(--fs-subhead);
+  line-height: 1.5;
+}
+
+.card-receipt .product-icon {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--ok);
+  animation: receipt-pop var(--t-base) var(--spring) both;
+}
+
+@keyframes card-out {
+  to {
+    max-height: 0;
+    padding-block: 0;
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes receipt-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.4rem);
+  }
+}
+
+@keyframes pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.35rem);
+  }
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
 }
 
 .assistant-hint,
@@ -317,13 +795,6 @@
 .assistant-status {
   color: var(--accent);
   font-weight: var(--w-medium);
-}
-
-.assistant-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 1rem 0 0.15rem;
 }
 
 .assistant-button {
@@ -533,10 +1004,6 @@
   animation: pulse 1.8s ease-in-out infinite;
 }
 
-.assistant-card {
-  box-shadow: inset 0 0 0 0.5px var(--hairline-strong), var(--shadow-1);
-}
-
 .assistant-card.flash {
   animation: flash 1.6s ease;
 }
@@ -589,12 +1056,12 @@
   inset: -0.25rem 0;
 }
 
-/* ---- the task board: what needs you, what is going, what is over ---------------------------------- */
-/* ---- 任务看板：什么需要你、什么在进行、什么已经结束 ---- */
+/* ---- the task panel: what needs you, what is going, what is over --------------------------------- */
+/* ---- 任务面板：什么需要你、什么在进行、什么已经结束 ---- */
 .task-board {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  gap: 1rem;
   min-width: 0;
   font-family: var(--font);
 }
@@ -602,9 +1069,9 @@
 .task-board-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 0.5rem;
-  margin-bottom: -0.75rem;
+  min-height: 2.5rem;
+  margin-bottom: -0.25rem;
 }
 
 .task-board-bar .task-status {
@@ -613,8 +1080,64 @@
   margin: 0;
 }
 
-.task-board-bar .assistant-button {
+.task-board-bar > .assistant-button.icon {
   margin-left: auto;
+}
+
+.assistant-button.task-back {
+  gap: 0.1rem;
+  margin-left: -0.5rem;
+  padding: 0.3rem 0.8rem 0.3rem 0.35rem;
+  font-weight: var(--w-medium);
+}
+
+.task-back .product-icon {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+
+/* The two panes take turns: the list, and one task opened.  两个面轮流出现：列表，和打开的某一个任务。 */
+.task-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+  animation: pane-in var(--t-base) var(--ease-out) both;
+}
+
+/* The first read has not come back yet: three rows' worth of shimmer, not an empty panel.  第一次读取还没回来：给出三行的微光，而不是一个空面板。 */
+.task-skeleton {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.task-skeleton span {
+  display: block;
+  height: 3.75rem;
+  border-radius: var(--r-m);
+  background: linear-gradient(90deg, var(--task-surface, var(--surface)) 30%, var(--surface-3) 50%, var(--task-surface, var(--surface)) 70%);
+  background-size: 200% 100%;
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+  animation: shimmer 1.6s linear infinite;
+}
+
+.task-failure {
+  padding: 1.25rem 1rem;
+  border-radius: var(--r-m);
+  background: var(--danger-soft);
+  color: var(--ink);
+  text-align: center;
+}
+
+.task-failure strong {
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+}
+
+.task-failure p {
+  margin: 0.3rem 0 0.8rem;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
 }
 
 .task-section-title {
@@ -625,6 +1148,10 @@
   color: var(--ink-2);
   font-size: var(--fs-footnote);
   font-weight: var(--w-medium);
+}
+
+.task-section[data-section="needs"] .task-section-title {
+  color: var(--accent);
 }
 
 .task-count {
@@ -672,81 +1199,100 @@ details.task-section[open] > summary::after {
   animation: card-in var(--t-slow) var(--ease-out) both;
 }
 
-/* a task, and what needs the person, are rows of the same shape / 一个任务，和一件需要这个人处理的事，是形状相同的行 */
-.task-item,
-.task-need {
-  display: block;
-  width: 100%;
+/* One row: the way in on the left, and, when the task waits for the person, the way to its card on the right.  一行：左边是进入这个任务的路，任务在等这个人时，右边是通往它那张卡片的路。 */
+.task-item {
+  position: relative;
+  display: flex;
+  align-items: stretch;
   border-radius: var(--r-m);
   background: var(--task-surface, var(--surface));
   box-shadow: inset 0 0 0 0.5px var(--hairline);
   color: var(--ink);
 }
 
-.task-head,
-.task-need {
+.task-row[data-tone="needs"] .task-item {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.task-open {
   display: flex;
+  flex: 1;
   align-items: flex-start;
   gap: 0.75rem;
+  min-width: 0;
   min-height: 3.5rem;
+  margin: 0;
   padding: 0.8rem 0.9rem;
-  text-align: start;
-}
-
-.task-need {
-  align-items: center;
   border: 0;
-  background: var(--accent-soft);
-  box-shadow: none;
+  border-radius: var(--r-m);
+  background: transparent;
+  color: inherit;
   font: inherit;
-  transition: transform var(--t-fast) var(--ease-out), background-color var(--t-fast);
-}
-
-.task-need:active {
-  transform: scale(0.98);
-}
-
-.task-head {
-  list-style: none;
+  text-align: start;
   cursor: pointer;
+  transition: background-color var(--t-fast), transform var(--t-fast) var(--ease-out);
 }
 
-.task-head::-webkit-details-marker {
-  display: none;
+.task-open:active {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 
-.task-item.flat .task-head {
-  cursor: default;
+.task-open:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: -2px;
 }
 
-/* the dot says where a task stands; the words beside it say it too, for those who cannot tell colours / 圆点说明一个任务处在什么位置；旁边的文字也说了，给分不清颜色的人看 */
-.task-dot {
+.task-open > .product-icon {
   flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0.2rem -0.15rem 0 0;
+  color: var(--ink-3);
+}
+
+/* The sign at the head of a row. Its picture and the words beside it say the same thing.  一行开头的标记。它的图形和旁边的文字说的是同一件事。 */
+.task-glyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--ink-3);
+}
+
+.task-glyph .product-icon {
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
+.task-glyph[data-tone="needs"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.task-glyph[data-tone="good"] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.task-glyph[data-tone="bad"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.task-glyph[data-tone="live"] {
+  background: color-mix(in srgb, var(--leaf) 20%, transparent);
+}
+
+.task-glyph[data-tone="live"]::before {
+  content: "";
   width: 0.5rem;
   height: 0.5rem;
-  margin-top: 0.45rem;
   border-radius: 50%;
-  background: var(--ink-3);
-}
-
-.task-need .task-dot {
-  margin-top: 0;
-  background: var(--accent);
-}
-
-.task-row[data-phase="running"] .task-dot,
-.task-row[data-phase="needs_you"] .task-dot {
   background: var(--leaf);
   animation: pulse 1.8s ease-in-out infinite;
-}
-
-.task-row[data-phase="done"] .task-dot {
-  background: var(--ok);
-}
-
-.task-row[data-phase="closed"][data-state="failed"] .task-dot,
-.task-row[data-phase="closed"][data-state="rejected"] .task-dot {
-  background: var(--danger);
 }
 
 .task-copy {
@@ -755,27 +1301,44 @@ details.task-section[open] > summary::after {
   flex-direction: column;
   gap: 0.2rem;
   min-width: 0;
+  overflow: hidden; /* clips the dot a wrapped line leaves hanging at its start (see .task-sub) / 裁掉换行后挂在行首的圆点（见 .task-sub） */
 }
 
 .task-title {
+  display: -webkit-box;
+  overflow: hidden;
   font-size: var(--fs-subhead);
   font-weight: var(--w-medium);
   line-height: 1.4;
   overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .task-sub {
   display: flex;
   flex-wrap: wrap;
-  column-gap: 0.4rem;
+  margin-left: -0.9rem; /* the first item of every line keeps its dot out here, where .task-copy clips it / 每一行的第一项把它的圆点留在这里，被 .task-copy 裁掉 */
   color: var(--ink-2); /* --ink-3 is under 4.5:1 on the darker row of the dark theme / --ink-3 在深色主题较深的那一行上，对比度低于 4.5:1 */
   font-size: var(--fs-caption);
   line-height: 1.5;
 }
 
-.task-sub > * + *::before {
+/* Each item carries the dot before it, and a line that wraps hides the one it starts with, so no line ever begins or ends with a dot.
+   每一项把圆点带在自己前面；换行后，新一行开头的那一个被藏起来，所以任何一行都不会以圆点开头或结尾。 */
+.task-sub > * {
+  position: relative;
+  max-width: 100%;
+  padding-left: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-sub > *::before {
   content: "·";
-  margin-right: 0.4rem;
+  position: absolute;
+  left: 0.33rem;
 }
 
 .task-state {
@@ -783,9 +1346,15 @@ details.task-section[open] > summary::after {
   font-weight: var(--w-medium);
 }
 
-/* A task that is waiting for the person says so in the accent colour, as well as in words.  等着这个人处理的任务，既用强调色，也用文字来说明。 */
-.task-row[data-phase="needs_you"] .task-state {
+/* A task that waits for the person, or has failed, says so in colour as well as in words.  等着这个人处理、或者已经失败的任务，既用颜色，也用文字来说明。 */
+.task-row[data-tone="needs"] .task-state,
+.task-card[data-tone="needs"] .task-state {
   color: var(--accent);
+}
+
+.task-row[data-tone="bad"] .task-state,
+.task-card[data-tone="bad"] .task-state {
+  color: var(--danger);
 }
 
 .task-progress {
@@ -798,104 +1367,96 @@ details.task-section[open] > summary::after {
   -webkit-line-clamp: 2;
 }
 
+/* One small block per step, in the colour of how that step stands.  每个步骤一小块，颜色就是这一步现在的样子。 */
+.task-steps {
+  display: flex;
+  gap: 2px;
+  max-width: 9rem;
+  margin-top: 0.25rem;
+}
+
+.task-steps i {
+  display: block;
+  flex: 1;
+  height: 0.25rem;
+  border-radius: var(--r-pill);
+  background: var(--hairline-strong);
+}
+
+.task-steps i[data-tone="good"] {
+  background: var(--ok);
+}
+
+.task-steps i[data-tone="live"] {
+  background: var(--leaf);
+  animation: pulse 1.8s ease-in-out infinite;
+}
+
+.task-steps i[data-tone="needs"] {
+  background: var(--accent);
+}
+
+.task-steps i[data-tone="bad"] {
+  background: var(--danger);
+}
+
 .task-go {
+  /* The anchor of the larger tap area below: without it that area is the whole row.
+     下面那块更大的点击区域的定位依据：没有它，那块区域就成了整整一行。 */
+  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 0.1rem;
-  color: var(--accent);
+  align-self: center;
+  gap: 0.4rem;
+  min-height: 2rem;
+  margin: 0 0.6rem 0 0;
+  padding: 0 0.85rem;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
   font-size: var(--fs-footnote);
   font-weight: var(--w-medium);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform var(--t-fast) var(--ease-out), background-color var(--t-fast);
 }
 
-.task-go .product-icon,
-.task-head > .product-icon {
-  width: 1rem;
-  height: 1rem;
-  color: var(--ink-3);
+/* Drawn 32px tall, answering a tap about 44px tall.  画出来 32px 高，响应点击的范围大约 44px 高。 */
+.task-go:not(.task-go-label)::after {
+  content: "";
+  position: absolute;
+  inset: -0.45rem -0.2rem;
 }
 
-.task-go .product-icon {
-  color: inherit;
+.task-go:active {
+  transform: scale(0.95);
 }
 
-.task-head > .product-icon {
-  margin-top: 0.1rem;
-  transition: transform var(--t-base) var(--ease-out);
+.task-go:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  outline-offset: 2px;
 }
 
-.task-item[open] > .task-head > .product-icon {
-  transform: rotate(90deg);
-}
-
-.task-body {
-  padding: 0 0.9rem 0.9rem 2.15rem;
-  overflow-wrap: anywhere;
-}
-
-.task-step {
-  padding: 0.7rem 0 0.1rem;
-  border-top: 0.5px solid var(--hairline);
-}
-
-.task-step:first-child {
-  border-top: 0;
-  padding-top: 0;
-}
-
-.task-step-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.25rem 0.75rem;
-  margin: 0 0 0.4rem;
-  font-size: var(--fs-subhead);
-  font-weight: var(--w-medium);
-}
-
-.task-step-state {
-  color: var(--ink-2);
+.task-go-count {
+  display: grid;
+  place-items: center;
+  min-width: 1.15rem;
+  height: 1.15rem;
+  padding: 0 0.25rem;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--accent-ink) 25%, transparent);
   font-size: var(--fs-caption);
-  font-weight: var(--w-regular);
+  font-variant-numeric: tabular-nums;
 }
 
-.task-body .assistant-result {
-  margin: 0.25rem 0 0.4rem;
-  font-size: var(--fs-subhead);
-  line-height: 1.6;
-}
-
-.assistant-result > :first-child {
-  margin-top: 0;
-}
-
-.assistant-result > :last-child {
-  margin-bottom: 0;
-}
-
-.task-body .assistant-button {
-  margin: 0.25rem 0.5rem 0.25rem 0;
-}
-
-.task-body .assistant-disclosure {
-  margin: 0.4rem 0;
-}
-
-.task-body .assistant-command {
-  margin: 0.4rem 0;
-}
-
-/* boxes the result writes are one step off the row they sit in / 结果写出来的盒子，比它所在的行再偏一档 */
-.task-body .code,
-.task-body .table-wrap {
-  background: var(--surface-2);
-  box-shadow: none;
-}
-
-.task-body .code-bar,
-.task-body th {
-  background: var(--surface-3);
+/* On a row that is itself the way in, "go" is drawn as part of it and is not a second button.  一行本身就是入口时，「去处理」画成它的一部分，不是第二个按钮。 */
+.task-go-label {
+  margin: 0;
+  pointer-events: none;
 }
 
 .task-empty {
@@ -918,13 +1479,310 @@ details.task-section[open] > summary::after {
   line-height: 1.6;
 }
 
+/* ---- one task opened -------------------------------------------------------------------------- */
+/* ---- 打开的某一个任务 ---- */
+.task-view {
+  min-width: 0;
+  padding: 0.25rem 0.125rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.task-detail-title {
+  font-size: var(--fs-title3);
+  font-weight: var(--w-strong);
+  line-height: 1.4;
+  outline: none;
+}
+
+.task-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  margin-top: 0.55rem;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.5;
+}
+
+.task-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.12rem 0.65rem;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  font-weight: var(--w-medium);
+}
+
+.task-chip[data-tone="needs"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.task-chip[data-tone="good"] {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.task-chip[data-tone="bad"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.task-chip[data-tone="live"] {
+  background: var(--accent-soft);
+}
+
+.task-chip[data-tone="live"]::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: var(--leaf);
+  animation: pulse 1.8s ease-in-out infinite;
+}
+
+.task-detail-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+}
+
+.task-detail-progress .task-steps {
+  flex: 1;
+  max-width: 12rem;
+  margin-top: 0;
+}
+
+.task-detail-progress .task-steps i {
+  height: 0.3rem;
+}
+
+.task-detail-count {
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-view .card-notice {
+  background: var(--surface);
+}
+
+.task-view .card-notice.warn {
+  background: var(--warn-bg);
+}
+
+/* What waits for the person, with the way to it.  等着这个人的事，和通往它的路。 */
+.task-needs {
+  margin-top: 1rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--r-m);
+  background: var(--accent-soft);
+}
+
+.task-need-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  color: var(--ink);
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+}
+
+.task-need-line + .task-need-line {
+  margin-top: 0.4rem;
+}
+
+/* The steps, down a line: a step is a dot on it, and what it said and handed back is beside it.  各个步骤排在一条线上：一个步骤是线上的一个点，它说过的话、交回的东西在旁边。 */
+.tl {
+  margin: 1.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tl-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.75rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding-bottom: 1.25rem;
+}
+
+.tl-step:last-child {
+  padding-bottom: 0;
+}
+
+.tl-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 1.95rem;
+  bottom: 0.2rem;
+  left: calc(0.875rem - 0.5px);
+  width: 1px;
+  background: var(--hairline-strong);
+}
+
+.tl-dot {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--w-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.tl-dot .product-icon {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.tl-step[data-tone="good"] .tl-dot {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.tl-step[data-tone="needs"] .tl-dot {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tl-step[data-tone="live"] .tl-dot {
+  background: var(--accent-soft);
+  color: var(--ink);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--leaf) 45%, transparent);
+}
+
+.tl-step[data-tone="bad"] .tl-dot {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.tl-body {
+  min-width: 0;
+}
+
+.tl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 1.75rem;
+}
+
+.tl-name {
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+  line-height: 1.4;
+}
+
+.tl-state {
+  flex: none;
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+}
+
+.tl-state[data-tone="needs"] {
+  color: var(--accent);
+  font-weight: var(--w-medium);
+}
+
+.tl-state[data-tone="bad"] {
+  color: var(--danger);
+  font-weight: var(--w-medium);
+}
+
+.tl-sub {
+  margin-top: 0.1rem;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.5;
+}
+
+.tl-said {
+  margin-top: 0.45rem;
+  padding-left: 0.7rem;
+  border-left: 2px solid var(--hairline-strong);
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.55;
+}
+
+.tl-body .result {
+  margin-top: 0.55rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--r-m);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+}
+
+.tl-body .assistant-command {
+  margin: 0.55rem 0 0;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+}
+
+.tl-body .card-block {
+  margin-top: 0.7rem;
+}
+
+.tl-body .assistant-disclosure {
+  margin: 0.6rem 0 0;
+  padding-top: 0.15rem;
+}
+
+.tl-body .assistant-disclosure > summary {
+  min-height: 2.75rem;
+  padding: 0.65rem 0;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+}
+
+/* boxes the result writes are one step off the box they sit in / 结果写出来的盒子，比它所在的盒子再偏一档 */
+.result .code,
+.result .table-wrap {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.result .code-bar,
+.result th {
+  background: var(--surface-3);
+}
+
 @media (hover: hover) and (pointer: fine) {
-  .task-item:not(.flat):hover {
-    background: color-mix(in srgb, var(--task-surface, var(--surface)) 90%, var(--ink));
+  .task-open:hover {
+    background: color-mix(in srgb, var(--ink) 4%, transparent);
   }
 
-  .task-need:hover {
-    background: color-mix(in srgb, var(--accent-soft) 88%, var(--accent));
+  .task-go:hover {
+    background: var(--accent-strong);
+  }
+
+  .choice:not(:disabled):hover {
+    background: var(--surface-3);
+  }
+
+  .choice[aria-checked="true"]:hover {
+    background: var(--accent-soft);
+  }
+}
+
+@media (pointer: coarse) {
+  .task-go {
+    min-height: 2.5rem;
+  }
+
+  .assistant-button.reason {
+    min-height: 2.5rem;
   }
 }
 
@@ -1017,5 +1875,13 @@ details.task-section[open] > summary::after {
 
   .assistant-card {
     padding: 1rem;
+  }
+
+  .card-actions > .assistant-button {
+    flex: 1 1 auto;
+  }
+
+  .command-box .assistant-command {
+    padding-right: 4.1rem;
   }
 }

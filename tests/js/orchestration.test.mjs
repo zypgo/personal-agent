@@ -27,7 +27,7 @@ const taskFixture=()=>({
 });
 function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role="member",admin=false,respond,confirm=true,documentExtras={}}={}) {
   const ids=new Map();const get=id=>{if(!ids.has(id))ids.set(id,new Element("div"));return ids.get(id);};
-  const document={createElement:tag=>new Element(tag),getElementById:get,activeElement:null,...documentExtras};
+  const document={createElement:tag=>new Element(tag),createElementNS:(_namespace,tag)=>new Element(tag),getElementById:get,activeElement:null,...documentExtras};
   const context={epoch:0,space:"space-a",me:{principal:{id:principal,display_name:"Alice",is_admin:admin},role,spaces:[{id:"space-a",kind:"project"}]}};
   const calls=[],notices=[],secrets=[],downloads=[],opened=[];
   const api=async(path,options={})=>{
@@ -221,7 +221,7 @@ test("failed remote results cannot be accepted even when another task step is el
   task.steps[0]={...task.steps[0],state:"result_reported",attempt:{id:"attempt-a",result:{text:"Failure",artifacts:[],outcome:"failed"}}};
   const {ui,get}=setup({task});ui.renderTask(task);
   assert.equal(button(get("collaboration-detail"),"验收通过"),undefined);
-  assert.ok(button(get("collaboration-detail"),"拒绝此成果"));
+  assert.ok(button(get("collaboration-detail"),"确认不通过"));
 });
 
 test("stop confirmation needs the owner capability and names the current attempt",async()=>{
@@ -491,6 +491,8 @@ for(const reduced of [true,false])test(`opening an agent editor ${reduced ? "hon
 // ---- 每个任务都是一条线索：需要你的排在最前，已完成的可以收起来 ----
 const threaded=(id,state,thread={})=>({...taskFixture(),id,title:`任务 ${id}`,state,thread:{phase:"running",label:"进行中",need:null,archived:false,snoozed_until:null,note:null,...thread}});
 const row=(root,title)=>find(root,"button").find(el=>el.className.includes("task-card") && el.textContent.includes(title));
+// The titles on the rows, in the order the rows are in.  各行上的标题，按行的顺序。
+const titles=root=>find(root,"strong").filter(el=>el.className.split(" ").includes("task-title")).map(el=>el.textContent);
 
 test("tasks that need you come first and the filters count what they would show",()=>{
   const tasks=[
@@ -525,14 +527,14 @@ test("the list shows the thread's own words, and the filter bar switches what is
   const list=get("collaboration-list"),bar=get("thread-filter");
   assert.equal(bar.hidden,false);
   assert.deepEqual(find(bar,"button").map(el=>el.textContent),["全部","等你处理 1","已收起 1"]);
-  assert.deepEqual(find(list,"h3").map(el=>el.textContent),["任务 c","任务 a"]);
+  assert.deepEqual(titles(list),["任务 c","任务 a"]);
   assert.match(row(list,"任务 c").textContent,/等你验收/);assert.match(row(list,"任务 a").textContent,/进行中/);
   await click(button(bar,"已收起 1"));
-  assert.deepEqual(find(list,"h3").map(el=>el.textContent),["任务 d"]);
+  assert.deepEqual(titles(list),["任务 d"]);
   assert.match(row(list,"任务 d").textContent,/已收起/);
   assert.equal(button(bar,"已收起 1").className,"selected");assert.equal(button(bar,"已收起 1").getAttribute("aria-pressed"),"true");
   await click(button(bar,"全部"));
-  assert.deepEqual(find(list,"h3").map(el=>el.textContent),["任务 c","任务 a"]);
+  assert.deepEqual(titles(list),["任务 c","任务 a"]);
 });
 
 test("a filter with nothing left in it goes back to the full list",async()=>{
@@ -541,7 +543,7 @@ test("a filter with nothing left in it goes back to the full list",async()=>{
   await ui.loadTasks();await click(button(get("thread-filter"),"已收起 1"));
   tasks[1].thread.archived=false;tasks[1].thread.phase="done";
   await ui.loadTasks(true);
-  assert.deepEqual(find(get("collaboration-list"),"h3").map(el=>el.textContent),["任务 a","任务 d"]);
+  assert.deepEqual(titles(get("collaboration-list")),["任务 a","任务 d"]);
   assert.deepEqual(find(get("thread-filter"),"button").map(el=>el.textContent),["全部"]);
 });
 
@@ -596,4 +598,43 @@ test("the thread note opens in the knowledge base, and people who cannot manage 
   const viewer=setup({task:done,role:"viewer"});
   viewer.ui.renderTask(done);
   assert.equal(button(viewer.get("collaboration-detail"),"收起"),undefined);
+});
+
+// ---- the list and an opened task read the way the chat's task panel reads ----
+// ---- 列表和打开的任务，读起来和聊天里的任务面板一样 ----
+const part=(root,className)=>elements(root).filter(el=>el.className===className);
+const stepFixture=(id,state,extra={})=>({id,agent_id:"grok-a",agent_name:"Grok 研究",prompt:"做",acceptance:"好",required:true,depends_on:[],state,attempt:null,...extra});
+
+test("a row of the list says where the task stands, who has it, how far it has got and what it last said",async()=>{
+  const now=Date.now()/1000;
+  const running={...threaded("m","running"),updated_at:now-300,steps:[stepFixture("m1","accepted"),stepFixture("m2","running",{progress_text:"读到第三章"}),stepFixture("m3","planned",{depends_on:["m2"]})]};
+  const waiting={...threaded("w","awaiting_acceptance",{phase:"needs_you",label:"等你验收",need:"accept"}),updated_at:now-7200,steps:[stepFixture("w1","result_reported")]};
+  const {ui,get}=setup({respond:(path,options)=>path==="/api/v4/tasks" && options.method!=="POST" ? {tasks:[running,waiting]} : undefined});
+  await ui.loadTasks();
+  const [first,second]=find(get("collaboration-list"),"button").filter(el=>el.className.includes("task-card"));
+  assert.deepEqual([first.dataset.tone,second.dataset.tone],["needs","live"],"what waits for the person comes first");
+  assert.deepEqual([part(first,"task-glyph")[0].dataset.tone,part(second,"task-glyph")[0].dataset.tone],["needs","live"]);
+  assert.deepEqual([part(first,"task-state")[0].textContent,part(second,"task-state")[0].textContent],["等你验收","进行中"]);
+  assert.deepEqual([part(first,"task-who")[0].textContent,part(second,"task-who")[0].textContent],["Grok 研究","Grok 研究"]);
+  assert.deepEqual([part(first,"task-when")[0].textContent,part(second,"task-when")[0].textContent],["2 小时前","5 分钟前"]);
+  assert.equal(part(first,"task-steps").length,0,"a task of one step needs no bar");
+  const bar=part(second,"task-steps")[0];
+  assert.equal(bar.getAttribute("aria-label"),"已验收 1 / 3 步");assert.deepEqual(find(bar,"i").map(el=>el.dataset.tone),["good","live","idle"]);
+  assert.deepEqual(part(second,"task-progress").map(el=>el.textContent),["读到第三章"]);assert.equal(part(first,"task-progress").length,0,"only a running task says what it is doing");
+});
+
+test("an opened task wears its chip and one line of facts, and a no says what it will do before it is pressed",()=>{
+  const now=Date.now()/1000;
+  const task={...threaded("a","result_reported",{phase:"needs_you",label:"等你验收",need:"accept"}),actor_id:"alice",updated_at:now-120,deadline_at:now+3000,
+    steps:[stepFixture("s1","result_reported",{attempt:{id:"attempt-a",result:{text:"好了",outcome:"succeeded"}}}),stepFixture("s2","planned",{depends_on:["s1"]})]};
+  const {ui,get}=setup({task});ui.renderTask(task);
+  const detail=get("collaboration-detail"),chip=part(detail,"task-chip")[0];
+  assert.equal(chip.textContent,"等你验收");assert.equal(chip.dataset.tone,"needs");
+  assert.equal(part(detail,"task-detail-meta")[0].textContent,"等你验收Grok 研究 · 仅你可查看 · 更新于 2 分钟前 · 期限还剩 50 分钟");
+  const no=find(detail,"details").find(el=>find(el,"summary")[0]?.textContent==="不通过…");
+  assert.ok(no,"turning the result down is a fold, not a button next to accept");
+  assert.match(no.textContent,/这一步是必须通过的：不通过的话，任务会就此结束/);
+  assert.ok(button(no,"确认不通过"));
+  const optional={...task,steps:[{...task.steps[0],required:false},task.steps[1]]},other=setup({task:optional});other.ui.renderTask(optional);
+  assert.match(other.get("collaboration-detail").textContent,/依赖这一步的后续步骤不会开始/,"for a step that can be skipped, it says what hangs on it instead");
 });

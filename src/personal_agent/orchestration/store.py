@@ -14,7 +14,7 @@ import hmac
 import math
 import secrets
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from personal_agent.clock import Clock, SystemClock
@@ -1954,6 +1954,26 @@ class OrchestrationStore:
             item.pop("event_hash", None)
             items.append(item)
         return {"events": items, "cursor": rows[-1]["id"] if rows else after}
+
+    def latest_progress(self, attempt_ids: Iterable[str]) -> dict[str, str]:
+        """The last line each of these attempts said about itself, flattened and short, for a task
+        panel that shows what a running task is doing. Attempts that have said nothing are left out.
+        The caller has already chosen which tasks the person may see; this reads no one else's.
+
+        这些尝试各自最后说的一句话，压平并截短，给显示「正在做什么」的任务面板用。什么都没说过的尝试不会
+        出现在结果里。调用方已经选好了这个人能看到的任务；这里不会读到别人的。
+        """
+        said: dict[str, str] = {}
+        for attempt_id in attempt_ids:
+            row = self.db.one(
+                """SELECT data FROM orchestration_events
+                   WHERE attempt_id=? AND event_type='worker.progress' ORDER BY id DESC LIMIT 1""",
+                (attempt_id,),
+            )
+            text = loads(row["data"], {}).get("text") if row else None
+            if isinstance(text, str) and text.strip():
+                said[attempt_id] = " ".join(text.split())[:200]
+        return said
 
     def owner_occupancy(self, agent_id: str, actor_id: str) -> dict[str, Any]:
         """Resource ownership reveals occupancy identities, never another requester's payload.

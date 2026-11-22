@@ -1,6 +1,7 @@
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
-import { createProductShell } from "./product-shell.js";
-import { parsePairingLink } from "./format.js";
+import { createProductShell, createTaskGlyph } from "./product-shell.js";
+import { parsePairingLink, agoLabel } from "./format.js";
+import { executionThread, toneOf } from "./task-model.js";
 // API boundaries are documented in workbench.d.ts. No credential is stored in browser storage.
 // API 边界记录在 workbench.d.ts 里。浏览器存储里不保存任何凭据。
 /** @typedef {{id:string, display_name:string, is_admin:boolean, authz_version?:number}} Principal */
@@ -440,13 +441,18 @@ async function loadTasks(force = false) {
     list.append(box);
   }
   for (const task of tasks) {
+    // The same row the chat's task panel and the collaboration list show: a sign, a title, where it stands.
+    // 和聊天里的任务面板、协作列表是同一种行：一个标记、一个标题、它处在哪。
+    const thread = executionThread(task), tone = toneOf(task, thread), stamp = task.updated_at || task.created_at;
     const button = node("button","","task-card");
-    button.type = "button";button.dataset.taskId=task.id;
+    button.type = "button";button.dataset.taskId=task.id;button.dataset.tone=tone;
     button.classList.toggle("selected",state.taskId === task.id);
-    button.append(node("h3",task.title || "未命名任务"));
-    const meta = node("div","","task-meta");
-    meta.append(badge(task.state || task.status),node("span",date(task.updated_at || task.created_at)));
-    button.append(meta);
+    const copy = node("span","","task-copy"), sub = node("span","","task-sub");
+    sub.append(node("span",thread.label,"task-state"),node("span","电脑任务","task-who"));
+    const ago = agoLabel(Number(stamp),Date.now()/1000) || date(stamp);
+    if (ago) sub.append(node("span",ago,"task-when"));
+    copy.append(node("strong",task.title || "未命名任务","task-title"),sub);
+    button.append(createTaskGlyph(document,tone),copy);
     button.addEventListener("click",() => run(async () => {
       if(state.taskId===task.id && editingTask()) return;
       if(state.taskId!==task.id && editingTask() && !confirm("切换任务会丢弃尚未提交的内容，继续吗？")) return;
@@ -492,7 +498,7 @@ async function loadReviews() {
     const paths = [...(plan.input_manifest || []).map(item => `输入：${item.path}（${item.size} 字节）`),...(plan.output_paths || []).map(path => `输出：${path}`)];
     if (paths.length) card.append(node("pre",paths.join("\n")));
     const actions=node("div","","actions");
-    for (const [allowed,label] of [[true,"批准这份计划"],[false,"拒绝"]]) {
+    for (const [allowed,label] of [[true,"批准执行"],[false,"拒绝"]]) {
       const button=node("button",label,allowed ? "primary" : "ghost");
       button.addEventListener("click",()=>run(async()=>{
         for (const item of actions.querySelectorAll("button")) item.disabled=true;

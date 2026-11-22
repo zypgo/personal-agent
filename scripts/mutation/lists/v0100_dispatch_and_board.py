@@ -165,8 +165,8 @@ M = [
     (
         "board: a status card carries the same 'where it stands' as the Tasks page",
         ASSISTANT,
-        '{"task": standing.get(task["id"], task), "execution_kind": "agent"},',
-        '{"task": task, "execution_kind": "agent"},',
+        '"task": _with_progress(standing.get(task["id"], task), said),',
+        '"task": _with_progress(task, said),',
         T_BOARD,
     ),
     (

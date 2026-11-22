@@ -18,6 +18,7 @@ const SHELL = [
   "/static/workbench.js",
   "/static/workbench.css",
   "/static/orchestration.js",
+  "/static/task-model.js",
   "/static/orchestration.css",
   "/static/vault.js",
   "/static/assistant.js",

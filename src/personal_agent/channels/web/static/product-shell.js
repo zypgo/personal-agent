@@ -26,6 +26,21 @@ const PATHS = {
   remind: "M6 17h12l-1.5-2v-4a4.5 4.5 0 0 0-9 0v4zM10 20a2 2 0 0 0 4 0",
   collect: "M4 14l2-8h12l2 8M4 14v5h16v-5M4 14h5l1 2h4l1-2h5",
   begin: "M5 21V4M5 5h12l-2 4 2 4H5",
+  // What the decision cards and the task panel draw. / 决定卡片和任务面板用到的图形。
+  check: "M5 12.5l4.5 4.5L19 7",
+  back: "M15 6l-6 6 6 6",
+  down: "M6 9l6 6 6-6",
+  up: "M6 15l6-6 6 6",
+  plus: "M12 5v14M5 12h14",
+  copy: "M9 9h11v11H9zM5 15V4h11",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+  download: "M12 4v11M7.5 11l4.5 4.5 4.5-4.5M5 20h14",
+  alert: "M12 4l9 16H3zM12 10v4M12 17h.01",
+  shield: "M12 3l7 3v5.5c0 4.2-2.8 7.6-7 9.5-4.2-1.9-7-5.3-7-9.5V6zM9 12l2 2 4-4",
+  question: "M12 21a9 9 0 1 0-9-9c0 1.5.4 3 1.1 4.2L3 21l4.8-1.1A9 9 0 0 0 12 21zM9.7 9.6a2.4 2.4 0 1 1 3.5 2.1c-.7.4-1.2 1-1.2 1.8M12 16.8h.01",
+  result: "M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8",
+  terminal: "M4 5h16v14H4zM8 10l3 2-3 2M13 15h3",
+  spark: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM18 16l.8 2.2L21 19l-2.2.8L18 22l-.8-2.2L15 19l2.2-.8z",
 };
 
 // The icon's Q, cut in two so the pieces can move on their own: the arc, and the leaf that is its
@@ -61,6 +76,36 @@ export function createProductIcon(doc, name) {
   const path = doc.createElementNS("http://www.w3.org/2000/svg", "path");
   path.setAttribute("d", PATHS[name] || PATHS.chat); svg.append(path);
   return svg;
+}
+
+/**
+ * The small round sign at the head of a task row, in the colour of the task's tone. Its picture and
+ * the words beside it say the same thing: colour is never the only signal.
+ *
+ * 任务行开头的小圆标，颜色就是这个任务的色调。它的图形和旁边的文字说的是同一件事：颜色从来不是唯一的信号。
+ */
+export function createTaskGlyph(doc, tone) {
+  const sign = doc.createElement("span");
+  sign.className = "task-glyph"; sign.dataset.tone = tone; sign.setAttribute("aria-hidden", "true");
+  const symbol = { needs: "remind", good: "check", bad: "alert", idle: "clock" }[tone];
+  if (symbol) sign.append(createProductIcon(doc, symbol));
+  return sign;
+}
+
+/**
+ * One small block per step, in the colour of how that step stands, with a label for screen readers.
+ *
+ * 每个步骤一小块，颜色就是这一步现在的样子，并带一个给读屏软件用的标签。
+ */
+export function createStepBar(doc, progress, verb) {
+  const bar = doc.createElement("span");
+  bar.className = "task-steps"; bar.setAttribute("role", "img");
+  bar.setAttribute("aria-label", `${verb} ${progress.finished} / ${progress.total} 步`);
+  for (const tone of progress.tones.slice(0, 16)) {
+    const part = doc.createElement("i");
+    part.dataset.tone = tone; bar.append(part);
+  }
+  return bar;
 }
 
 export function createProductShell({ document: doc = globalThis.document, content, current = "chat", resolve = path => path, onNavigate, spaceControl, onSettings }) {

@@ -10,6 +10,10 @@ class Element extends FakeElement {
   insertBefore(node, reference) { node.remove?.(); const index = this.children.indexOf(reference); this.children.splice(index < 0 ? this.children.length : index, 0, node); node.parentElement = this; }
   remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(item => item !== this); this.parentElement = null; }
   reportValidity() { return true; }
+  get classList() {
+    const names = () => this.className.split(" ").filter(Boolean);
+    return { add: name => { if (!names().includes(name)) this.className = [...names(), name].join(" "); }, remove: name => { this.className = names().filter(item => item !== name).join(" "); }, contains: name => names().includes(name) };
+  }
 }
 const clone = value => JSON.parse(JSON.stringify(value));
 const click = control => control.listeners.get("click")?.({ preventDefault() {} });
@@ -38,10 +42,10 @@ function setup(card = plan()) {
 test("a failed native decision becomes reviewable after a fresh authorized read without resending it", async () => {
   const s = setup(); s.state.write = () => { throw failure(); };
   await s.ui.refresh();
-  const old = button(s.ui, "确认并派发"); await click(old);
+  const old = button(s.ui, "批准并派发"); await click(old);
   assert.equal(old.disabled, true);
   await s.ui.refresh();
-  const refreshed = button(s.ui, "确认并派发");
+  const refreshed = button(s.ui, "批准并派发");
   assert.equal(refreshed.disabled, false);
   assert.equal(s.writes().length, 1, "a read never repeats a decision");
   await click(old);
@@ -53,10 +57,10 @@ test("a failed native decision becomes reviewable after a fresh authorized read 
 test("refresh failure and recovery cannot unlock a native decision that is still in flight", async () => {
   const pending = deferred(), s = setup(); s.state.write = () => pending.promise;
   await s.ui.refresh();
-  const deciding = click(button(s.ui, "确认并派发"));
+  const deciding = click(button(s.ui, "批准并派发"));
   s.state.read = () => { throw failure(); }; await s.ui.refresh();
   s.state.read = null; await s.ui.refresh();
-  const refreshed = button(s.ui, "确认并派发");
+  const refreshed = button(s.ui, "批准并派发");
   assert.equal(refreshed.disabled, true);
   await click(refreshed);
   assert.equal(s.writes().length, 1);
@@ -66,20 +70,20 @@ test("refresh failure and recovery cannot unlock a native decision that is still
 test("a read started before the failed decision does not unlock it when that old read arrives late", async () => {
   const pending = deferred(), read = deferred(), s = setup(); s.state.write = () => pending.promise;
   await s.ui.refresh();
-  const deciding = click(button(s.ui, "确认并派发"));
+  const deciding = click(button(s.ui, "批准并派发"));
   s.state.read = () => read.promise; const refreshing = s.ui.refresh();
   pending.reject(failure()); await deciding;
   read.resolve({ cards: clone(s.state.cards) }); await refreshing;
-  assert.equal(button(s.ui, "确认并派发").disabled, true);
+  assert.equal(button(s.ui, "批准并派发").disabled, true);
   s.state.read = null; await s.ui.refresh();
-  assert.equal(button(s.ui, "确认并派发").disabled, false);
+  assert.equal(button(s.ui, "批准并派发").disabled, false);
 });
 
 test("fresh reads cannot restore an action whose server permission was removed", async () => {
   const s = setup(); s.state.write = () => { throw failure(); };
-  await s.ui.refresh(); await click(button(s.ui, "确认并派发"));
+  await s.ui.refresh(); await click(button(s.ui, "批准并派发"));
   s.state.cards[0].actions = []; await s.ui.refresh();
-  assert.equal(button(s.ui, "确认并派发"), undefined);
+  assert.equal(button(s.ui, "批准并派发"), undefined);
   assert.equal(s.writes().length, 1);
 });
 

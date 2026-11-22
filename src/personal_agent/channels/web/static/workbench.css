@@ -619,30 +619,31 @@ select:focus {
   grid-template-columns: 1fr;
 }
 
+/* A task is one row, the same row the chat's task panel shows: a sign, a title, where it stands and who has it.  一个任务就是一行，和聊天里的任务面板是同一种行：一个标记、一个标题、它处在哪、谁在做。 */
 .task-card {
   position: relative;
-  display: block;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0.75rem;
   width: 100%;
-  padding: 1.1rem 1.25rem;
+  padding: 0.95rem 1.1rem;
   border-radius: var(--r-l);
   background: var(--surface);
   box-shadow: var(--shadow-1);
+  font-weight: var(--w-regular);
   text-align: left;
   transition: transform var(--t-base) var(--ease-out), box-shadow var(--t-base) var(--ease-out), background-color var(--t-fast);
+}
+
+/* What waits for the person is ringed, as it is in the panel.  等着这个人处理的，和在面板里一样，有一圈环。 */
+.task-card[data-tone="needs"] {
+  box-shadow: var(--shadow-1), inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
 }
 
 .task-card.selected {
   background: var(--accent-soft);
   box-shadow: none;
-}
-
-.task-card.selected .badge.wait {
-  background: var(--surface);
-}
-
-.task-card h3 {
-  margin-bottom: 0.6rem;
-  overflow-wrap: anywhere;
 }
 
 .task-meta {

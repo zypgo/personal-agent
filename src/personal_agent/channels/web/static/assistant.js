@@ -8,17 +8,36 @@
 // 两个位置：对话里只放需要你做决定的卡片（批准、验收、回答、填写）；进展、成果和历史放进任务面板，
 // 由页面停靠在对话旁边，窄屏则放到标签页里。
 import { buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
-import { AGENT_KINDS, statusLabel, wakeDescription, createDescription, secretReferences, currentAttempt, artifactPath, threadOf } from "./orchestration.js";
-import { createAgentMark, createProductIcon } from "./product-shell.js";
-import { agoLabel } from "./format.js";
+import { wakeDescription, createDescription, secretReferences, artifactPath } from "./orchestration.js";
+import { AGENT_KINDS, statusLabel, currentAttempt, threadFor, toneOf, stepTone, stepLabel, progressOf, whoOf, latestProgress, byUrgency, planFacts, rejectImpact, spanLabel, askerOf, resultText, isLong, visibilityLabel } from "./task-model.js";
+import { createAgentMark, createProductIcon, createTaskGlyph, createStepBar } from "./product-shell.js";
+import { agoLabel, expiresIn } from "./format.js";
 import { renderMarkdown } from "./md.js";
 
 const CLOSED = new Set(["completed", "dismissed", "stale", "executing", "uncertain", "succeeded", "failed", "expired", "revoked", "cancelled", "cancel_requested", "cancelling", "accepted", "rejected", "stopped"]);
-// What each waiting card asks of the person, in the words the task board's list uses.
+// What each waiting card asks of the person, in the words the task panel's list uses.
 // 每种等待中的卡片要你做什么，用任务面板列表里的说法。
-const NEED_LABEL = { execution_approval: "等你批准执行", agent_plan: "等你确认计划", agent_result: "等你验收", execution_question: "等你回答", agent_question: "等你回答", workspace_action: "等你填写" };
+const NEED_LABEL = { execution_approval: "等你批准执行", agent_plan: "等你批准计划", agent_result: "等你验收", execution_question: "等你回答", agent_question: "等你回答", workspace_action: "等你填写" };
+// The picture and the name each kind of card wears in its header.
+// 每种卡片在页头里戴的图形和名字。
+const KINDS = {
+  execution_approval: ["shield", "批准执行"], agent_plan: ["begin", "批准计划"], agent_result: ["result", "验收成果"],
+  execution_question: ["question", "需要你回答"], agent_question: ["question", "需要你回答"], workspace_action: ["spark", "待你填写"],
+};
+// What a card says once the person has decided: a receipt for what was done, not a promise.
+// 一张卡片在这个人做了决定之后说的话：是对已经做了的事的回执，不是承诺。
+const RECEIPT = {
+  "execution_approval:approve": "已批准，等电脑领取并执行。", "execution_approval:deny": "已拒绝，不会执行。",
+  "agent_plan:approve": "已批准，开始派发。", "agent_plan:cancel": "已取消这份计划。",
+  "agent_result:accept": "已验收通过。", "agent_result:reject": "已记为不通过。",
+  "execution_question:answer": "已回答，对方会接着做。", "agent_question:answer": "已回答，对方会接着做。",
+};
 const BOARD_SECTIONS = [["needs", "等你处理"], ["active", "进行中"], ["done", "已结束"]];
 const TASK_EMPTY = ["还没有任务", "在对话里说一件要办的事，进展和成果会出现在这里。"];
+// The reasons a person gives most often for turning a result down: one tap puts the words in.
+// 人拒绝一个成果时最常给的理由：点一下，就把这句话写进去。
+const REASONS = ["没做完", "有错误", "格式不对", "不是我要的"];
+const RECEIPT_MS = 2600, LEAVE_MS = 320;
 const ROLES = [["member", "成员 · 交办任务、编辑笔记"], ["viewer", "访客 · 查看项目内容"], ["owner", "负责人 · 管理项目与成员"]];
 const txt = value => typeof value === "string" ? value : "";
 const lines = value => Array.isArray(value) ? value.join("\n") : txt(value);
@@ -165,8 +184,9 @@ export function createAssistantWelcome({ document: doc, onPrompt, now = () => ne
   return welcome;
 }
 
-export function createAssistantCards({ document: doc = globalThis.document, api, onChange = () => {}, onNotice = () => {}, onPrompt = () => {}, onContextChanged = () => {}, onShow = () => {}, downloadArtifact, downloadConnection, pollMs = 12000, now = () => Date.now() / 1000 }) {
+export function createAssistantCards({ document: doc = globalThis.document, api, onChange = () => {}, onNotice = () => {}, onPrompt = () => {}, onContextChanged = () => {}, onShow = () => {}, downloadArtifact, downloadConnection, taskHref = "", pollMs = 12000, now = () => Date.now() / 1000 }) {
   const node = (tag, text = "", className = "") => makeNode(doc, tag, text, className);
+  const icon = name => createProductIcon(doc, name);
   // The chat's own part: only the cards that wait for the person. Empty, it is not there at all.
   // 对话里的部分：只有等着你的卡片；没有就整块不出现。
   const root = node("section", "", "assistant-inbox");
@@ -175,23 +195,36 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   root.dataset.empty = "true";
   const heading = node("h2", "等你处理"), status = node("p", "", "assistant-hint");
   status.setAttribute("role", "status");
-  const list = node("div", "", "assistant-card-list"), retryButton = button("重试", () => refresh());
+  const list = node("div", "", "assistant-card-list"), retryButton = button("重试", () => refresh(), "ghost small");
   retryButton.hidden = true;
   const header = node("div", "", "assistant-inbox-heading");
   header.append(heading, retryButton); root.append(header, status, list);
-  // The task board: what the page puts beside the chat. A list of what needs the person, then
-  // the tasks that are going, then the ones that are over.
-  // 任务面板：页面把它放在对话旁边。先是等你处理的，再是进行中的，最后是已结束的。
+
+  // The task panel: what the page puts beside the chat. Two panes that take turns: the list (what
+  // needs the person, what is going, what is over) and one task opened. Each task is a single row,
+  // whatever it needs; the way to the card that decides it is on the row.
+  // 任务面板：页面把它放在对话旁边。两个轮流出现的面：列表（什么需要你、什么在进行、什么已经结束）和
+  // 打开的某一个任务。每个任务只有一行，不管它需要什么；通往那张做决定的卡片的路，就在这一行上。
   const board = node("div", "", "task-board");
-  board.dataset.empty = "true"; board.dataset.loading = "true";
+  board.dataset.empty = "true"; board.dataset.loading = "true"; board.dataset.pane = "list";
   const boardStatus = node("p", "正在查看任务…", "assistant-hint task-status");
   boardStatus.setAttribute("role", "status");
+  const back = button("", () => closeDetail(), "ghost small task-back");
+  back.append(icon("back"), node("span", "全部任务")); back.hidden = true;
   const refreshButton = iconButton("刷新任务", "refresh", () => refresh());
   const boardBar = node("div", "", "task-board-bar");
-  boardBar.append(boardStatus, refreshButton);
+  boardBar.append(back, boardStatus, refreshButton);
+  const listPane = node("div", "", "task-pane task-list-pane");
+  const skeleton = node("div", "", "task-skeleton");
+  skeleton.setAttribute("aria-hidden", "true");
+  for (let index = 0; index < 3; index += 1) skeleton.append(node("span"));
+  const failure = node("div", "", "task-failure");
+  failure.hidden = true; failure.setAttribute("role", "alert");
+  failure.append(node("strong", "任务暂时无法更新"), node("p", "请检查网络，再试一次。"), button("重试", () => refresh(), "small"));
   const emptyNote = node("div", "", "task-empty");
+  emptyNote.hidden = true;
   emptyNote.append(node("strong", TASK_EMPTY[0]), node("p", TASK_EMPTY[1]));
-  board.append(boardBar);
+  listPane.append(skeleton, failure);
   const sections = {};
   for (const [key, title] of BOARD_SECTIONS) {
     // Tasks that are over pile up, so that section starts shut.
@@ -202,14 +235,26 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     const head = node(folded ? "summary" : "h3", "", "task-section-title"), count = node("span", "", "task-count");
     head.append(node("span", title), count);
     const items = node("ul", "", "task-list");
-    section.append(head, items); board.append(section);
+    section.append(head, items); listPane.append(section);
     sections[key] = { section, count, items };
   }
-  board.append(emptyNote);
+  listPane.append(emptyNote);
+  const detailPane = node("div", "", "task-pane task-detail-pane");
+  detailPane.hidden = true;
+  board.append(boardBar, listPane, detailPane);
+  board.addEventListener("keydown", event => {
+    if (event.key === "Escape" && board.dataset.pane === "detail") { event.preventDefault?.(); closeDetail(); }
+  });
+
   const entries = new Map(), suppressed = new Set(), dialogs = new Set();
   const inFlight = new Set(), recheckAfter = new Map();
-  const needRows = new Map(), openTasks = new Set();
+  // Rows for what waits for the person with no task of its own to sit in; the long texts the person
+  // opened (a result, a step's brief), which a reread of the same card must not fold up again.
+  // 等着这个人处理、却没有自己任务可归的事所对应的行；这个人展开过的长文字（一个成果、一个步骤的说明），
+  // 再读一次同一张卡片时，不能把它们又折起来。
+  const needRows = new Map(), expanded = new Set();
   let alive = true, reading = false, again = false, me = null, memberNames = null, principalId = "", timer = null, serial = 0;
+  let openId = "", openSignature = "", listTop = 0, titleOf = null, waitingNow = new Map();
 
   function button(label, callback, className = "") {
     const value = node("button", label, `assistant-button ${className}`.trim());
@@ -220,7 +265,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   function iconButton(label, symbol, callback) {
     const value = node("button", "", "assistant-button icon");
     value.type = "button"; value.title = label; value.setAttribute("aria-label", label);
-    value.append(createProductIcon(doc, symbol));
+    value.append(icon(symbol));
     if (callback) value.addEventListener("click", callback);
     return value;
   }
@@ -237,6 +282,9 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   }
   const taskOf = card => card.data?.task || {};
   const isTask = card => card.kind === "task_status";
+  // The task a card belongs to, when it belongs to one.
+  // 一张卡片所属的任务（如果有的话）。
+  const taskKey = card => taskOf(card).id || card.data?.job?.task_id || "";
   const message = (entry, text, error = false) => { entry.message.textContent = text; entry.message.className = `assistant-hint${error ? " assistant-error" : ""}`; };
   const current = entry => alive && entry.active && entries.get(entry.card.id) === entry;
   function lock(entry) {
@@ -275,6 +323,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   function disableEntry(entry) {
     entry.active = false; entry.controls.forEach(control => { control.disabled = true; });
     entry.privateControls.forEach(control => { control.value = ""; });
+    clearTimeout(entry.hold); clearTimeout(entry.gone);
   }
   function requireFreshReview(entry, text) {
     // A read already in flight may describe the state before this failed request. Only a
@@ -283,6 +332,9 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     // 卡片，带着新的状态和权限。
     recheckAfter.set(entry.card.id, serial);
     message(entries.get(entry.card.id) || entry, text, true);
+    // Looking again changes nothing, so the card can mend itself without the person asking.
+    // 再看一遍不会改变任何东西，所以卡片可以自己修复，不用等这个人来要。
+    void refresh();
   }
   async function refresh() {
     if (!alive) return;
@@ -303,11 +355,14 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         if (!alive || turn !== serial) return;
       }
       const wanted = new Set(cards.map(card => card.id));
-      for (const [id, entry] of entries) if (!wanted.has(id)) { disableEntry(entry); entries.delete(id); }
-      const nodeFor = card => {
+      // A card the person has just decided stays as its receipt until it fades; any other that is
+      // gone from the server's list is gone.
+      // 这个人刚做完决定的卡片，会以回执的样子留着，直到它淡出；服务器列表里没有的其他卡片，就是没了。
+      for (const [id, entry] of entries) if (!wanted.has(id) && !entry.receipt) { disableEntry(entry); entries.delete(id); }
+      const nodeFor = (card, extra = "") => {
         // A task's "how long ago" is part of what it shows, so it is read again once a minute.
         // 一个任务的“多久以前”是它显示内容的一部分，所以每分钟重新读一次。
-        const signature = cardSignature(card) + (isTask(card) ? `|${Math.floor(now() / 60)}` : "");
+        const signature = cardSignature(card) + (isTask(card) ? `|${Math.floor(now() / 60)}|${extra}` : "");
         let entry = entries.get(card.id);
         const reviewedAgain = recheckAfter.has(card.id) && turn > recheckAfter.get(card.id) && !inFlight.has(card.id);
         // Keep a form only while the server still advertises exactly the same operation.
@@ -315,9 +370,11 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         if (!entry || entry.signature !== signature || reviewedAgain) {
           if (entry) disableEntry(entry);
           entry = { card, signature, active: true, busy: false, controls: [], privateControls: [], node: isTask(card) ? node("li", "", "task-row") : node("article", "", "assistant-card"), message: node("p", "", "assistant-hint") };
+          entry.message.setAttribute("role", "status");
           // 这样“去处理它”就能把人带到它那里
           if (!isTask(card)) entry.node.tabIndex = -1; // so "go and handle it" can bring the person to it
-          entries.set(card.id, entry); renderCard(entry);
+          entries.set(card.id, entry);
+          if (isTask(card)) renderRow(entry, waitingOn.get(taskOf(card).id) || []); else renderCard(entry);
           if (reviewedAgain) recheckAfter.delete(card.id);
           // Refresh recovery or a new signature cannot unlock a request still being sent.
           // 刷新恢复或者新的签名，都不能解锁一个仍在发送中的请求。
@@ -325,40 +382,63 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         }
         return entry.node;
       };
-      // The chat gets the cards that wait for a decision, the board the tasks.
-      // 聊天拿到等待决定的卡片，看板拿到任务。
+      // The chat gets the cards that wait for a decision, the panel the tasks.
+      // 聊天拿到等待决定的卡片，面板拿到任务。
       const chatCards = cards.filter(card => !isTask(card)), taskCards = cards.filter(isTask);
-      const chatNodes = chatCards.map(nodeFor);
-      const groups = { active: [], done: [] };
-      for (const card of taskCards) (["running", "needs_you"].includes(threadOf(taskOf(card)).phase) ? groups.active : groups.done).push(card);
+      const needy = chatCards.filter(card => (card.actions || []).length && !CLOSED.has(card.status));
+      // What waits for the person, by the task it belongs to: that task is one row, however many
+      // things it waits on.
+      // 等着这个人处理的事，按它们所属的任务归类：那个任务就是一行，不管它在等几件事。
+      const waitingOn = new Map();
+      for (const card of needy) { const key = taskKey(card); if (key) waitingOn.set(key, [...(waitingOn.get(key) || []), card]); }
+      const taskIds = new Set(taskCards.map(card => taskOf(card).id));
+      const orphans = needy.filter(card => !taskIds.has(taskKey(card)));
+      const groups = { needs: [], active: [], done: [] };
+      for (const card of taskCards) {
+        const task = taskOf(card), thread = threadFor(task, card.data?.execution_kind);
+        // A task can wait for the person with no card to decide it: the page has the button.
+        // 一个任务可以在等这个人，却没有卡片来做决定：按钮在任务页里。
+        const toPage = Boolean(taskHref) && thread.need === "check";
+        (waitingOn.has(task.id) || toPage ? groups.needs : ["running", "needs_you"].includes(thread.phase) ? groups.active : groups.done).push(card);
+      }
       // What waits for the person first, then the newest, so what just happened is near the top.
       // 等着你的排最前，其余按最近更新排。
-      const waiting = card => threadOf(taskOf(card)).phase === "needs_you" ? 0 : 1;
-      for (const group of Object.values(groups)) group.sort((a, b) => waiting(a) - waiting(b) || (Number(taskOf(b).updated_at) || 0) - (Number(taskOf(a).updated_at) || 0));
-      const activeNodes = groups.active.map(nodeFor), doneNodes = groups.done.map(nodeFor);
-      const needy = chatCards.filter(card => (card.actions || []).length && !CLOSED.has(card.status));
-      const seenNeeds = new Set(needy.map(card => card.id));
+      for (const group of Object.values(groups)) group.sort((a, b) => byUrgency(taskOf(a), taskOf(b)));
+      const rowFor = card => nodeFor(card, (waitingOn.get(taskOf(card).id) || []).map(item => item.id).join(","));
+      const chatNodes = chatCards.map(card => nodeFor(card));
+      // A receipt keeps its place in the list until it fades.
+      // 回执在列表里保留它的位置，直到它淡出。
+      for (const entry of entries.values()) if (entry.receipt && !wanted.has(entry.card.id)) chatNodes.splice(Math.min(entry.index, chatNodes.length), 0, entry.node);
+      const rows = { needs: [...groups.needs.map(rowFor), ...orphans.map(needRow)], active: groups.active.map(rowFor), done: groups.done.map(rowFor) };
+      const seenNeeds = new Set(orphans.map(card => card.id));
       for (const id of [...needRows.keys()]) if (!seenNeeds.has(id)) needRows.delete(id);
       place(list, chatNodes);
-      place(sections.needs.items, needy.map(needRow));
-      place(sections.active.items, activeNodes);
-      place(sections.done.items, doneNodes);
-      const count = needy.length;
-      for (const [key, total] of [["needs", count], ["active", groups.active.length], ["done", groups.done.length]]) {
-        sections[key].section.hidden = total === 0; sections[key].count.textContent = String(total);
+      for (const key of Object.keys(sections)) {
+        place(sections[key].items, rows[key]);
+        sections[key].section.hidden = rows[key].length === 0; sections[key].count.textContent = String(rows[key].length);
       }
+      const count = needy.length, waiting = rows.needs.length, going = groups.active.length;
       heading.textContent = count ? `${count} 件事等你处理` : "待处理事项";
-      root.dataset.empty = String(chatCards.length === 0);
+      root.dataset.empty = String(chatNodes.length === 0);
       status.textContent = ""; retryButton.hidden = true;
-      board.dataset.empty = String(count + taskCards.length === 0); board.dataset.loading = "false";
-      boardStatus.textContent = "";
+      board.dataset.empty = String(waiting + taskCards.length === 0); board.dataset.loading = "false";
+      failure.hidden = true; skeleton.hidden = true;
+      boardStatus.textContent = [waiting ? `${waiting} 件等你处理` : "", going ? `${going} 件进行中` : ""].filter(Boolean).join(" · ") || (taskCards.length ? "没有进行中的任务" : "");
       emptyNote.hidden = count + taskCards.length > 0;
-      onChange(count, { total: chatCards.length, tasks: taskCards.length, active: groups.active.length, needs: count });
+      waitingNow = waitingOn;
+      syncDetail(taskCards);
+      onChange(count, { total: chatCards.length, tasks: taskCards.length, active: going, needs: waiting });
     } catch (error) {
       if (!alive || error?.name === "AbortError") return;
       root.dataset.empty = "false"; board.dataset.loading = "false";
-      status.textContent = boardStatus.textContent = "待办暂时无法更新，请稍后重试。";
-      retryButton.hidden = false;
+      status.textContent = "待办暂时无法更新，请稍后重试。";
+      retryButton.hidden = false; skeleton.hidden = true;
+      // The failure block only stands in for a list that never loaded (and says it itself, as an alert);
+      // a list that did load stays as it was, with one line above it.
+      // 失败的提示只替代一个从没加载出来的列表（并由它自己作为提醒说出来）；已经加载出来的，保持原样，上面加一行字。
+      const neverLoaded = board.dataset.empty === "true";
+      failure.hidden = !neverLoaded;
+      boardStatus.textContent = neverLoaded ? "" : "任务暂时无法更新。";
       // Keep the content to review, but never allow an action on an unverified stale view.
       // 保留要审阅的内容，但绝不允许对一个未经验证的过期视图执行操作。
       for (const entry of entries.values()) { disableEntry(entry); entry.signature = ""; }
@@ -370,24 +450,137 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     }
   }
 
-  // One line of the "needs you" list: what it is, what it wants of the person, and the way to
-  // the card in the chat. It carries no form: the card in the chat is the only place to decide.
-  // 「等你处理」列表里的一行：是什么、要你做什么，以及通往对话里那张卡片的路。这里没有表单：
-  // 做决定只在对话里那张卡片上。
+  // ---- the task panel: rows -------------------------------------------------------------------
+  // ---- 任务面板：行 ----
+  // The round sign and the step blocks are shared with the Tasks page, so a row looks the same in both.
+  // 圆标和步骤小块与「任务」页共用，所以同一行在两处长得一样。
+  const glyph = tone => createTaskGlyph(doc, tone);
+  const stepBar = (progress, verb) => createStepBar(doc, progress, verb);
+
+  /**
+   * A task as one row: where it stands, who has it, how far it has got. The row opens the task;
+   * when the task waits for the person, the way to the card that decides it is on the row too.
+   *
+   * 一个任务就是一行：它处在哪、谁在做、做到哪了。点这一行打开这个任务；任务在等这个人时，通往那张
+   * 做决定的卡片的路，也在这一行上。
+   */
+  function renderRow(entry, needCards) {
+    const { card } = entry, data = card.data || {}, task = data.task || {}, kind = data.execution_kind;
+    const thread = threadFor(task, kind), tone = toneOf(task, thread), progress = progressOf(task, kind), who = whoOf(task, kind);
+    const title = card.title || task.title || "任务", label = thread.label || statusLabel(task.state || card.status);
+    entry.node.dataset.kind = card.kind; entry.node.dataset.phase = thread.phase; entry.node.dataset.state = String(task.state || card.status || ""); entry.node.dataset.tone = tone;
+    const item = node("div", "", "task-item"), open = node("button", "", "task-open");
+    open.type = "button"; open.dataset.task = card.id;
+    open.setAttribute("aria-label", `查看任务「${title}」，${label}`);
+    const copy = node("span", "", "task-copy"), sub = node("span", "", "task-sub"), when = agoLabel(Number(task.updated_at), now());
+    sub.append(node("span", label, "task-state"));
+    if (who.label) sub.append(node("span", who.label, "task-who"));
+    if (when) sub.append(node("span", when, "task-when"));
+    copy.append(node("strong", title, "task-title"), sub);
+    if (progress.total > 1) copy.append(stepBar(progress, kind === "agent" ? "已验收" : "已完成"));
+    // What a running task last said about itself.
+    // 一个正在运行的任务，最后说的一句话。
+    const said = thread.phase === "running" ? latestProgress(task) : "";
+    if (said) copy.append(node("span", said, "task-progress"));
+    open.append(glyph(tone), copy);
+    open.addEventListener("click", () => openDetail(card.id));
+    entry.open = open;
+    item.append(open);
+    if (needCards.length) {
+      const go = node("button", "去处理", "task-go");
+      go.type = "button"; go.dataset.card = needCards[0].id;
+      go.setAttribute("aria-label", `去处理「${title}」${needCards.length > 1 ? `，共 ${needCards.length} 件` : ""}`);
+      if (needCards.length > 1) go.append(node("span", String(needCards.length), "task-go-count"));
+      go.addEventListener("click", () => reveal(needCards[0].id));
+      item.append(go);
+    } else if (taskHref && thread.need === "check") {
+      // What the person has to do is on the Tasks page, and the link goes there.
+      // 这个人要做的事在任务页里，这个链接带他去那里。
+      const go = node("a", "去确认", "task-go");
+      go.href = taskHref; go.setAttribute("aria-label", `去任务页确认「${title}」`);
+      item.append(go);
+    } else open.append(icon("chevron"));
+    entry.node.append(item);
+  }
+
+  /**
+   * A row for something that waits for the person but has no task of its own on the panel (the
+   * review of another person's computer task, say). It carries no form: the card in the chat is the
+   * only place to decide.
+   *
+   * 等着这个人处理、但面板上没有自己任务的事（比如审阅别人的电脑任务）所对应的一行。这里没有表单：
+   * 做决定只在对话里那张卡片上。
+   */
   function needRow(card) {
     const signature = `${card.kind}|${card.title}|${card.status}`, known = needRows.get(card.id);
     if (known && known.signature === signature) return known.node;
-    const item = node("li", "", "task-row"), go = node("button", "", "task-need");
+    const item = node("li", "", "task-row"), body = node("div", "", "task-item"), go = node("button", "", "task-open");
+    item.dataset.tone = "needs"; item.dataset.kind = card.kind;
     go.type = "button"; go.dataset.kind = card.kind; go.dataset.card = card.id;
-    const dot = node("span", "", "task-dot"); dot.setAttribute("aria-hidden", "true");
-    const copy = node("span", "", "task-copy");
-    copy.append(node("strong", card.title || taskOf(card).title || "待处理事项", "task-title"), node("span", NEED_LABEL[card.kind] || "等你处理", "task-sub"));
-    const more = node("span", "去处理", "task-go"); more.setAttribute("aria-hidden", "true");
-    more.append(createProductIcon(doc, "chevron"));
-    go.append(dot, copy, more);
+    const copy = node("span", "", "task-copy"), sub = node("span", "", "task-sub");
+    sub.append(node("span", NEED_LABEL[card.kind] || "等你处理", "task-state"));
+    copy.append(node("strong", card.title || taskOf(card).title || "待处理事项", "task-title"), sub);
+    const more = node("span", "去处理", "task-go task-go-label");
+    more.setAttribute("aria-hidden", "true");
+    go.append(glyph("needs"), copy, more);
     go.addEventListener("click", () => reveal(card.id));
-    item.append(go); needRows.set(card.id, { signature, node: item });
+    body.append(go); item.append(body); needRows.set(card.id, { signature, node: item });
     return item;
+  }
+
+  // ---- the task panel: one task opened ---------------------------------------------------------
+  // ---- 任务面板：打开的某一个任务 ----
+  const scroller = () => board.parentElement;
+  function showPane(next) {
+    board.dataset.pane = next;
+    listPane.hidden = next !== "list"; detailPane.hidden = next !== "detail";
+    back.hidden = next !== "detail"; boardStatus.hidden = next === "detail";
+  }
+  function openDetail(id) {
+    const entry = entries.get(id);
+    if (!alive || !entry || !isTask(entry.card)) return false;
+    const view = scroller();
+    listTop = view?.scrollTop || 0; openId = id;
+    buildDetail(entry);
+    showPane("detail");
+    if (view) view.scrollTop = 0;
+    titleOf?.focus?.({ preventScroll: true });
+    return true;
+  }
+  function closeDetail() {
+    if (board.dataset.pane !== "detail") return;
+    // The row may have been built again while the task was open: focus goes back to the one on the page now.
+    // 任务打开期间，这一行可能已经重建过：焦点回到页面上现在的这一行。
+    const from = entries.get(openId)?.open;
+    openId = ""; openSignature = ""; titleOf = null; detailPane.replaceChildren();
+    showPane("list");
+    const view = scroller();
+    if (view) view.scrollTop = listTop;
+    from?.focus?.({ preventScroll: true });
+  }
+  // The person is reading a task while the board is read again: build it again only when it changed,
+  // and let go of it when the task is gone.
+  // 这个人正在读一个任务，面板又被读了一次：只有它变了才重建，任务没了就放手。
+  function syncDetail(taskCards) {
+    if (!openId) return;
+    const card = taskCards.find(item => item.id === openId), entry = entries.get(openId);
+    if (!card || !entry) { closeDetail(); onNotice("这个任务已经不在列表里了。"); return; }
+    if (signatureOf(entry) !== openSignature) {
+      const view = scroller(), top = view?.scrollTop || 0;
+      // Focus inside the old view goes with it, so it lands on the title of the new one.
+      // 旧视图里的焦点会随它一起消失，所以让它落在新视图的标题上。
+      const held = Boolean(doc.activeElement && detailPane.contains?.(doc.activeElement));
+      buildDetail(entry);
+      if (view) view.scrollTop = top;
+      if (held) titleOf?.focus?.({ preventScroll: true });
+    }
+  }
+  const waitingOf = entry => waitingNow.get(taskOf(entry.card).id) || [];
+  const signatureOf = entry => `${entry.signature}|${waitingOf(entry).map(item => item.id).join(",")}`;
+  function buildDetail(entry) {
+    const built = renderDetail(entry, waitingOf(entry));
+    titleOf = built.title; openSignature = signatureOf(entry);
+    detailPane.replaceChildren(built.element);
   }
 
   /**
@@ -397,7 +590,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    */
   function reveal(id) {
     const entry = entries.get(id);
-    if (!alive || !entry || isTask(entry.card)) return false;
+    if (!alive || !entry || isTask(entry.card) || entry.receipt) return false;
     onShow("chat");
     const go = () => {
       if (!alive) return;
@@ -424,11 +617,43 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       await api(request.path, { method: request.method, json: request.json });
       if (!alive) return;
       suppressed.add(entry.card.id);
-      message(entry, "已处理。"); onNotice("已处理，正在更新任务状态。"); await refresh();
+      receipt(entry, RECEIPT[`${entry.card.kind}:${action}`] || "已处理。");
+      await refresh();
     } catch (error) {
       if (!alive || error?.name === "AbortError") return;
-      requireFreshReview(entry, error.status >= 400 && error.status < 500 ? "这条待办已经变化，请刷新后再试。" : "没收到结果，请刷新看看。");
+      requireFreshReview(entry, error.status >= 400 && error.status < 500 ? "这条待办已经变化，正在重新读取。" : "没收到结果，正在重新读取，请先别重复操作。");
     } finally { inFlight.delete(entry.card.id); entry.node.setAttribute("aria-busy", "false"); }
+  }
+
+  /**
+   * Once decided, the card says what was done and then steps aside: a line the person can see
+   * landed, instead of a card that is simply gone.
+   *
+   * 决定做完之后，卡片说一句做了什么，然后让开：给这个人一行看得见的落定，而不是一张突然消失的卡片。
+   */
+  function receipt(entry, text) {
+    entry.receipt = true; entry.active = false;
+    entry.index = Math.max([...list.children].indexOf(entry.node), 0);
+    entry.controls.forEach(control => { control.disabled = true; });
+    entry.privateControls.forEach(control => { control.value = ""; });
+    entry.node.replaceChildren();
+    entry.node.dataset.done = "true"; delete entry.node.dataset.stage;
+    const line = node("p", "", "card-receipt");
+    line.setAttribute("role", "status");
+    line.append(icon("check"), node("span", text));
+    entry.node.append(line);
+    entry.hold = setTimeout(() => leave(entry), RECEIPT_MS);
+    entry.hold.unref?.();
+  }
+  function leave(entry) {
+    if (!alive) return;
+    entry.node.dataset.leaving = "true";
+    entry.gone = setTimeout(() => {
+      if (entries.get(entry.card.id) === entry) entries.delete(entry.card.id);
+      entry.node.remove();
+      root.dataset.empty = String(list.children.length === 0);
+    }, LEAVE_MS);
+    entry.gone.unref?.();
   }
 
   function actionButton(entry, action, label, options = {}) {
@@ -436,188 +661,435 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     return register(entry, button(label, () => nativeAction(entry, action), options.className || ""));
   }
 
-  function renderSteps(parent, task, { open = false } = {}) {
-    for (const [index, step] of (task.steps || []).entries()) {
-      const section = node("section", "", "assistant-step");
-      section.append(node("h4", `${index + 1}. ${step.agent_name || AGENT_KINDS[step.agent_kind] || "已连接的助手"}`));
-      const owner = memberNames?.get(step.agent_owner_id) || (step.agent_owner_id === principalId ? "我" : "连接所有者");
-      if (step.agent_kind || step.agent_owner_id) section.append(node("p", `${AGENT_KINDS[step.agent_kind] || "助手"}${step.agent_owner_id ? ` · 所有者：${owner}` : ""}`, "assistant-hint"));
-      if (step.state) section.append(node("p", statusLabel(step.state), "assistant-hint"));
-      if (step.depends_on?.length) section.append(node("p", `等待${step.depends_on.map(id => { const n = (task.steps || []).findIndex(item => item.id === id); return n < 0 ? "前序步骤" : `第 ${n + 1} 步`; }).join("、")}验收通过后继续。`, "assistant-hint"));
-      const details = disclosure("交办内容与验收标准", node("p", step.prompt || "", "assistant-prewrap"), node("h5", "验收标准"), node("p", step.acceptance || "", "assistant-prewrap")); details.open = open;
-      section.append(details); parent.append(section);
-    }
-  }
+  // ---- decision cards: the parts ---------------------------------------------------------------
+  // ---- 决定卡片：各个部分 ----
+  /** Where a step has to wait: "第 1 步、第 2 步".  一个步骤要等什么："第 1 步、第 2 步"。 */
+  const after = (task, step) => (step.depends_on || []).map(id => { const at = (task.steps || []).findIndex(item => item.id === id); return at < 0 ? "前序步骤" : `第 ${at + 1} 步`; }).join("、");
 
-  function renderCard(entry) {
-    const { card } = entry, data = card.data || {}, task = data.task || {};
-    if (isTask(card)) return renderTask(entry);
+  /**
+   * The card's head: what kind of decision it is, which task it belongs to, and how long ago it
+   * began waiting.
+   *
+   * 卡片的页头：这是哪一种决定、属于哪个任务、等了多久。
+   */
+  function frame(entry, { context = "", at = 0 } = {}) {
+    const { card } = entry, task = taskOf(card), [symbol, label] = KINDS[card.kind] || ["chat", "待处理"];
     entry.node.dataset.kind = card.kind;
-    entry.node.append(node("p", ({ execution_approval: "等待执行授权", agent_plan: "等待确认计划", agent_result: "等待验收成果", execution_question: "需要你补充", agent_question: "需要你补充", workspace_action: "助理拟好的操作" })[card.kind] || "待办", "assistant-eyebrow"), node("h3", card.title || task.title || "待处理事项"));
-    if (card.summary && !["execution_question", "agent_question"].includes(card.kind)) entry.node.append(node("p", card.summary, "assistant-prewrap"));
-    if (card.kind === "workspace_action") {
-      if (["executing", "uncertain"].includes(card.status) && !card.summary) entry.node.append(node("p", "这项操作已经提交，结果还没确认。", "assistant-impact"));
-      if (can(card, "open")) {
-        const open = register(entry, button("填写", () => openWorkspaceForm(entry), "primary")); entry.node.append(open);
-        const cancel = register(entry, button("暂不处理", async () => {
-          if (!current(entry) || entry.busy || inFlight.has(card.id) || recheckAfter.has(card.id)) return;
-          lock(entry); inFlight.add(card.id);
-          try { await api(`/api/assistant/cards/${identifier(card.id)}/dismiss`, { method: "POST", json: {} }); if (alive) { suppressed.add(card.id); await refresh(); } }
-          catch (error) { if (alive && error?.name !== "AbortError") requireFreshReview(entry, "没收起来，请刷新看看。"); }
-          finally { inFlight.delete(card.id); entry.node.setAttribute("aria-busy", "false"); }
-        })); entry.node.append(cancel);
-      }
-    } else if (card.kind === "execution_approval") {
-      entry.node.append(node("h4", "将执行的内容"), node("pre", data.command || "", "assistant-command"));
-      const paths = [...(data.input_manifest || []).map(item => `读取：${item.path}`), ...(data.output_paths || []).map(path => `保留：${path}`)];
-      if (paths.length) entry.node.append(node("p", paths.join("\n"), "assistant-prewrap"));
-      if (data.timeout_s) entry.node.append(node("p", `最长执行 ${data.timeout_s} 秒。`, "assistant-hint"));
-      appendActions(entry, [actionButton(entry, "approve", "允许执行", { className: "primary" }), actionButton(entry, "deny", "不允许")]);
-    } else if (card.kind === "agent_plan") {
-      renderSteps(entry.node, task, { open: true });
-      appendActions(entry, [actionButton(entry, "approve", "确认并派发", { className: "primary" }), actionButton(entry, "cancel", "取消这项计划")]);
-    } else if (card.kind === "agent_result") {
-      const step = data.step || {}, attempt = data.attempt || currentAttempt(step) || {}, result = step.result || attempt.result || {};
-      entry.node.append(node("h4", "验收标准"), node("p", step.acceptance || "未写验收标准。", "assistant-prewrap"), node("h4", "提交的成果"));
-      renderResult(entry.node, result);
-      if (result.outcome === "failed") entry.node.append(node("p", "执行端报告没有完成。", "assistant-impact"));
-      renderArtifacts(entry.node, result.artifacts || []);
-      appendActions(entry, [actionButton(entry, "accept", "验收通过", { className: "primary" })]);
-      if (can(card, "reject")) {
-        const form = node("form", "", "assistant-form"), reason = input(entry, "reason", "未满足的要求", "", { multiline: true, required: true, maxLength: 2000 });
-        const submit = register(entry, button("记录未通过", null, "danger")); submit.type = "submit";
-        form.append(reason.element, submit); form.addEventListener("submit", event => { event.preventDefault(); return nativeAction(entry, "reject", { reason: reason.read() }); });
-        entry.node.append(disclosure("成果需要调整", form));
-      }
-    } else if (["execution_question", "agent_question"].includes(card.kind)) {
-      const question = data.question || {};
-      entry.node.append(node("p", question.text || question.question || "", "assistant-prewrap"));
-      if (can(card, "answer")) {
-        const form = node("form", "", "assistant-form"), answer = input(entry, "answer", "你的回答", "", { required: true, multiline: !question.choices?.length, options: question.choices?.length ? [["", "请选择"], ...question.choices.map(choice => [choice, choice])] : null, maxLength: card.kind === "execution_question" ? 4000 : 8000 });
-        const submit = register(entry, button("发送回答", null, "primary")); submit.type = "submit";
-        form.append(answer.element, submit);
-        form.addEventListener("submit", event => { event.preventDefault(); return nativeAction(entry, "answer", { answer: answer.read() }); }); entry.node.append(form);
-      }
-    }
-    entry.node.append(entry.message);
+    const head = node("header", "", "card-head"), kind = node("span", "", "card-kind");
+    kind.append(icon(symbol), node("span", label));
+    head.append(kind);
+    const ago = at ? agoLabel(Number(at), now()) : "";
+    if (ago) head.append(node("span", ago, "card-when"));
+    entry.node.append(head, node("h3", card.title || task.title || "待处理事项", "card-title"));
+    if (context) entry.node.append(node("p", context, "card-context"));
   }
+  /** A labelled block of a card.  卡片里带标签的一块。 */
+  function block(label, ...content) {
+    const part = node("section", "", "card-block");
+    part.append(node("h4", label, "card-label"), ...content);
+    return part;
+  }
+  /** A line that is a warning or a fact the person should not miss.  一行不该被错过的警告或事实。 */
+  const notice = (text, tone = "") => node("p", text, `card-notice${tone ? ` ${tone}` : ""}`);
 
-  /** How the person would say who is doing a task: "Codex", "Codex、Cursor", "Codex 等 3 位". */
-  function taskWho(task, kind) {
-    if (kind !== "agent") return "电脑任务";
-    const names = [...new Set((task.steps || []).map(step => step.agent_name || AGENT_KINDS[step.agent_kind]).filter(Boolean))];
-    return names.length > 2 ? `${names[0]} 等 ${names.length} 位` : names.join("、");
+  /**
+   * A button that opens a long text in full and folds it again. What the person opened stays open
+   * when the same card is read again.
+   *
+   * 一个把长文字展开成全文、再折回去的按钮。这个人展开过的，在同一张卡片再被读一次时，仍然是展开的。
+   */
+  function foldToggle(key, target, more = "展开全文", less = "收起") {
+    const toggle = button("", null, "ghost small fold-toggle");
+    const sync = () => {
+      const folded = target.dataset.clamped === "true";
+      toggle.textContent = folded ? more : less; toggle.setAttribute("aria-expanded", String(!folded));
+    };
+    toggle.addEventListener("click", () => {
+      const folded = target.dataset.clamped === "true";
+      if (folded) expanded.add(key); else expanded.delete(key);
+      target.dataset.clamped = String(!folded); sync();
+    });
+    sync();
+    return toggle;
+  }
+  /**
+   * Text that folds when it is long. `extras` are buttons that sit in the same row as the fold button.
+   *
+   * 文字太长就折起来。extras 是和折叠按钮放在同一行里的其他按钮。
+   */
+  function foldable(key, content, long, labels = [], extras = []) {
+    const wrap = node("div", "", "fold");
+    wrap.dataset.clamped = String(long && !expanded.has(key));
+    wrap.append(content);
+    if (long || extras.length) {
+      const bar = node("div", "", "fold-bar");
+      if (long) bar.append(foldToggle(key, wrap, ...labels));
+      bar.append(...extras);
+      wrap.append(bar);
+    }
+    return wrap;
+  }
+  function copyButton(text, label = "复制") {
+    const copy = button(label, async () => {
+      try { await globalThis.navigator.clipboard.writeText(text); copy.textContent = "已复制"; }
+      catch { copy.textContent = "复制失败"; }
+      setTimeout(() => { copy.textContent = label; }, 1400);
+    }, "ghost small");
+    return copy;
   }
 
   /**
-   * The last thing a running task said about itself, one line of it.
+   * A result in words: set like the rest of the conversation, folded when long, and copyable in
+   * one press.
    *
-   * 一个正在运行的任务，关于它自己说的最后一句话，取其中一行。
+   * 用文字写的结果：排版和对话的其余部分一样，太长就折起来，一次按键就能复制。
    */
-  function latestProgress(task) {
-    for (const step of [...(task.steps || [])].reverse()) {
-      const said = currentAttempt(step)?.progress_text || step.progress_text;
-      if (said && !["succeeded", "failed", "accepted", "rejected", "cancelled", "skipped"].includes(step.state)) return String(said).replace(/\s+/g, " ").trim();
-    }
-    return "";
-  }
-
-  /**
-   * A result in words: set like the rest of the conversation, and copyable in one press.
-   *
-   * 用文字写的结果：排版和对话的其余部分一样，一次按键就能复制。
-   */
-  function renderResult(parent, result) {
-    const text = typeof result === "string" ? result : txt(result?.text) || txt(result?.summary);
+  function renderResult(parent, result, key) {
+    const text = resultText(result);
     if (!text) {
       parent.append(node("p", (result?.artifacts || []).length ? "已提交成果文件。" : "助手没有写说明。", "assistant-hint"));
       return;
     }
     const body = node("div", "", "body assistant-result");
     body.append(renderMarkdown(doc, text));
-    const copy = button("复制", async () => {
-      try { await globalThis.navigator.clipboard.writeText(text); copy.textContent = "已复制"; }
-      catch { copy.textContent = "复制失败"; }
-      setTimeout(() => { copy.textContent = "复制"; }, 1400);
-    }, "ghost small");
-    parent.append(body, copy);
+    const part = foldable(key, body, isLong(text), [], [copyButton(text)]);
+    part.classList.add("result");
+    parent.append(part);
   }
-
-  /**
-   * A task on the board: one line while closed, the steps and what they handed back once opened.
-   *
-   * 看板上的一个任务：收起时一行，展开之后是各个步骤和它们交回的东西。
-   */
-  function renderTask(entry) {
-    const { card } = entry, data = card.data || {}, task = data.task || {}, kind = data.execution_kind;
-    const thread = threadOf(task), body = node("div", "", "task-body");
-    entry.node.dataset.kind = card.kind; entry.node.dataset.phase = thread.phase; entry.node.dataset.state = String(task.state || card.status || "");
-    if (kind === "agent") {
-      for (const [index, step] of (task.steps || []).entries()) {
-        const attempt = currentAttempt(step), result = step.result || attempt?.result, progress = attempt?.progress_text || step.progress_text;
-        const section = node("section", "", "task-step"), head = node("h4", "", "task-step-head");
-        head.append(node("span", `${index + 1}. ${step.agent_name || AGENT_KINDS[step.agent_kind] || "已连接的助手"}`));
-        if (step.state) head.append(node("span", statusLabel(step.state), "task-step-state"));
-        section.append(head);
-        if (step.depends_on?.length) section.append(node("p", `等待${step.depends_on.map(id => { const n = (task.steps || []).findIndex(item => item.id === id); return n < 0 ? "前序步骤" : `第 ${n + 1} 步`; }).join("、")}验收通过后继续。`, "assistant-hint"));
-        if (progress && !result) section.append(node("p", progress, "assistant-prewrap"));
-        if (result) { renderResult(section, result); renderArtifacts(section, result.artifacts || []); }
-        section.append(disclosure("交办内容与验收标准", node("p", step.prompt || "", "assistant-prewrap"), node("h5", "验收标准"), node("p", step.acceptance || "", "assistant-prewrap")));
-        body.append(section);
-      }
-    } else for (const [index, job] of (task.jobs || []).entries()) {
-      const section = node("section", "", "task-step"), head = node("h4", "", "task-step-head");
-      head.append(node("span", `第 ${index + 1} 步`), node("span", statusLabel(job.state), "task-step-state")); section.append(head);
-      if (job.plan?.command) section.append(node("pre", job.plan.command, "assistant-command"));
-      if (job.result?.stale_revision) section.append(node("p", "这是之前版本的成果。", "assistant-hint"));
-      for (const text of [job.result?.stdout, job.result?.stderr, job.result?.error]) if (text) section.append(node("pre", String(text), "assistant-command"));
-      renderArtifacts(section, job.result?.artifacts || [], "execution");
-      body.append(section);
-    }
-    if (task.state === "uncertain") body.prepend(node("p", "不确定有没有执行成功。", "assistant-impact"));
-    // With nothing inside there is nothing to open: the row is then just a line.
-    // 里面什么都没有，就没有什么可展开的：这一行就只是一行。
-    const open = body.children.length > 0;
-    const item = node(open ? "details" : "div", "", `task-item${open ? "" : " flat"}`), head = node(open ? "summary" : "div", "", "task-head");
-    const dot = node("span", "", "task-dot"); dot.setAttribute("aria-hidden", "true");
-    const copy = node("span", "", "task-copy");
-    const sub = node("span", "", "task-sub"), who = taskWho(task, kind), when = agoLabel(Number(task.updated_at), now());
-    sub.append(node("span", thread.label || statusLabel(task.state || card.status), "task-state"));
-    if (who) sub.append(node("span", who, "task-who"));
-    if (when) sub.append(node("span", when, "task-when"));
-    copy.append(node("strong", card.title || task.title || "任务", "task-title"), sub);
-    const progress = thread.phase === "running" ? latestProgress(task) : "";
-    if (progress) copy.append(node("span", progress, "task-progress"));
-    head.append(dot, copy);
-    if (open) {
-      head.append(createProductIcon(doc, "chevron"));
-      item.open = openTasks.has(card.id);
-      // A reread of the same task builds it again; the person's open and shut choices survive.
-      // 再读一次同一个任务，会把它重新构建一遍；这个人的展开和收起选择会保留下来。
-      item.addEventListener("toggle", () => { if (item.open) openTasks.add(card.id); else openTasks.delete(card.id); });
-    }
-    item.append(head);
-    if (open) item.append(body);
-    entry.node.append(item);
-  }
-
-  function appendActions(entry, controls) {
-    const row = node("div", "", "assistant-actions"); controls.filter(Boolean).forEach(control => row.append(control));
-    if (row.children.length) entry.node.append(row);
-  }
+  /** The files a result handed back, each one a button to download it.  一个成果交回的文件，每个都是一个下载按钮。 */
   function renderArtifacts(parent, artifacts, kind = "agent") {
+    const files = node("div", "", "file-list");
     for (const artifact of artifacts) {
       const id = typeof artifact === "string" ? artifact : artifact.id || artifact.artifact_id;
       const path = kind === "execution" ? /^[0-9a-f]{32}$/.test(id) ? `/api/artifacts/${id}` : null : artifactPath(artifact);
       const name = artifact.name || artifact.filename || "成果文件";
-      if (!path || !downloadArtifact) { parent.append(node("p", `${name} · 文件暂不可下载`, "assistant-hint")); continue; }
+      if (!path || !downloadArtifact) { files.append(node("p", `${name} · 文件暂不可下载`, "assistant-hint")); continue; }
       const control = button(`下载 ${name}`, async () => {
         if (!alive || control.disabled) return; control.disabled = true;
         try { await downloadArtifact(path, name); }
         catch { if (alive) onNotice("文件暂时无法下载，请稍后重试。", true); }
         finally { if (alive) control.disabled = false; }
-      }); parent.append(control);
+      }, "file");
+      control.prepend(icon("download")); files.append(control);
     }
+    if (files.children.length) parent.append(files);
+  }
+
+  /**
+   * The foot of a card: the choices, and the panels the choices can turn into (a confirmation, a
+   * reason). Only one shows at a time, so a card never grows a second set of buttons.
+   *
+   * 卡片的底部：各个选择，以及选择可以变成的面板（一次确认、一个理由）。同一时间只显示一个，所以卡片
+   * 不会多长出一排按钮。
+   */
+  function foot(entry, main, panels = {}) {
+    const wrap = node("div", "", "card-foot"), choices = main.filter(Boolean);
+    entry.stages = { main: node("div", "", "card-actions") };
+    entry.stages.main.append(...choices);
+    wrap.append(entry.stages.main);
+    for (const [name, panel] of Object.entries(panels)) { panel.hidden = true; panel.classList.add("card-panel"); entry.stages[name] = panel; wrap.append(panel); }
+    if (!choices.length) entry.stages.main.hidden = true;
+    entry.stage = "main"; entry.node.dataset.stage = "main";
+    entry.node.append(wrap);
+    return wrap;
+  }
+  function stage(entry, name, from = null) {
+    if (!entry.stages?.[name] || entry.busy) return;
+    // The button that opened a panel is where focus goes back to when the panel closes: the control
+    // that had it is hidden by then, and a browser drops focus to the page when that happens.
+    // 打开一个面板的那个按钮，就是这个面板关上时焦点要回去的地方：原来有焦点的那个控件到那时已经被
+    // 藏起来了，浏览器遇到这种情况，会把焦点丢回页面。
+    if (name !== "main" && from) entry.opener = from;
+    entry.stage = name; entry.node.dataset.stage = name;
+    for (const [key, panel] of Object.entries(entry.stages)) panel.hidden = key !== name;
+    (name === "main" ? entry.opener : entry.focusOn?.[name])?.focus?.();
+  }
+  /** A panel that asks "are you sure", with what would happen.  一个问「确定吗」的面板，附带会发生什么。 */
+  function confirmPanel(entry, text, doIt, label) {
+    const panel = node("div", "", "card-confirm");
+    const keep = register(entry, button("先不", () => stage(entry, "main")));
+    const sure = register(entry, button(label, doIt, "danger"));
+    const row = node("div", "", "card-actions");
+    row.append(keep, sure);
+    panel.append(node("p", text, "card-note"), row);
+    entry.focusOn = { ...entry.focusOn, confirm: keep };
+    return panel;
+  }
+
+  function planList(entry, task) {
+    const steps = node("ol", "", "plan-steps");
+    for (const [index, step] of (task.steps || []).entries()) {
+      const item = node("li", "", "plan-step"), name = step.agent_name || AGENT_KINDS[step.agent_kind] || "已连接的助手";
+      const number = node("span", String(index + 1), "plan-num");
+      number.setAttribute("aria-hidden", "true");
+      const body = node("div", "", "plan-body"), head = node("p", "", "plan-head");
+      head.append(node("strong", name));
+      const kind = AGENT_KINDS[step.agent_kind];
+      if (kind && kind !== name) head.append(node("span", kind, "plan-kind"));
+      body.append(head);
+      if (step.depends_on?.length) body.append(node("p", `等${after(task, step)}验收通过后开始`, "plan-after"));
+      const lines = node("div", "", "plan-lines");
+      for (const [label, text] of [["交办", step.prompt], ["验收", step.acceptance]]) {
+        const line = node("p", "", "plan-line");
+        line.append(node("b", label), node("span", txt(text), "assistant-prewrap"));
+        lines.append(line);
+      }
+      const long = isLong(step.prompt, { chars: 150, lines: 3 }) || isLong(step.acceptance, { chars: 110, lines: 2 });
+      body.append(foldable(`${entry.card.id}:${step.id}`, lines, long, ["展开", "收起"]));
+      item.append(number, body); steps.append(item);
+    }
+    return steps;
+  }
+
+  function questionForm(entry, question) {
+    const choices = Array.isArray(question.choices) ? question.choices : [];
+    const form = node("form", "", "answer-form");
+    const submit = register(entry, button("发送回答", null, "primary"));
+    submit.type = "submit";
+    let read = () => "", ready = () => false;
+    const sync = () => { if (!entry.busy) submit.disabled = !ready(); };
+    if (choices.length) {
+      let picked = -1;
+      const group = node("div", "", "choice-list"), options = [];
+      group.setAttribute("role", "radiogroup"); group.setAttribute("aria-label", "可选的回答");
+      const pick = (index, focus = false) => {
+        if (entry.busy || index < 0 || index >= options.length) return;
+        picked = index;
+        options.forEach((option, at) => { option.setAttribute("aria-checked", String(at === index)); option.tabIndex = at === index ? 0 : -1; });
+        if (focus) options[index].focus?.();
+        sync();
+      };
+      for (const [index, choice] of choices.entries()) {
+        const option = register(entry, node("button", "", "choice"));
+        option.type = "button"; option.setAttribute("role", "radio"); option.setAttribute("aria-checked", "false"); option.tabIndex = index === 0 ? 0 : -1;
+        option.append(node("span", String(index + 1), "choice-key"), node("span", String(choice), "choice-label"));
+        option.addEventListener("click", () => pick(index));
+        options.push(option); group.append(option);
+      }
+      // As with any group of radio buttons, the arrows move the choice.
+      // 和任何一组单选按钮一样，方向键移动选择。
+      group.addEventListener("keydown", event => {
+        const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+        if (!step) return;
+        event.preventDefault?.();
+        pick((Math.max(picked, 0) + step + options.length) % options.length, true);
+      });
+      entry.pickChoice = index => pick(index, true);
+      read = () => picked < 0 ? "" : choices[picked];
+      ready = () => picked >= 0;
+      form.append(group);
+    } else {
+      const answer = input(entry, "answer", "你的回答", "", { required: true, multiline: true, maxLength: entry.card.kind === "execution_question" ? 4000 : 8000, rows: 3, placeholder: "写下你的回答…" });
+      answer.control.addEventListener("input", sync);
+      // The way a message is sent in the rest of the page.
+      // 和页面其余地方发送消息一样的方式。
+      answer.control.addEventListener("keydown", event => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault?.(); void send(); }
+      });
+      read = () => answer.read(); ready = () => answer.read().trim() !== "";
+      form.append(answer.element);
+    }
+    const send = () => nativeAction(entry, "answer", { answer: read() });
+    form.append(submit);
+    form.addEventListener("submit", event => { event.preventDefault(); return send(); });
+    sync();
+    return form;
+  }
+
+  function renderCard(entry) {
+    const { card } = entry, data = card.data || {}, task = taskOf(card);
+    if (card.kind === "workspace_action") {
+      frame(entry);
+      if (card.summary) entry.node.append(node("p", card.summary, "card-summary assistant-prewrap"));
+      if (["executing", "uncertain"].includes(card.status) && !card.summary) entry.node.append(notice("这项操作已经提交，结果还没确认。"));
+      const open = can(card, "open") ? register(entry, button("填写", () => openWorkspaceForm(entry), "primary")) : null;
+      const dismiss = can(card, "open") ? register(entry, button("暂不处理", async () => {
+        if (!current(entry) || entry.busy || inFlight.has(card.id) || recheckAfter.has(card.id)) return;
+        lock(entry); inFlight.add(card.id);
+        try { await api(`/api/assistant/cards/${identifier(card.id)}/dismiss`, { method: "POST", json: {} }); if (alive) { suppressed.add(card.id); await refresh(); } }
+        catch (error) { if (alive && error?.name !== "AbortError") requireFreshReview(entry, "没收起来，正在重新读取。"); }
+        finally { inFlight.delete(card.id); entry.node.setAttribute("aria-busy", "false"); }
+      })) : null;
+      entry.openButton = open;
+      foot(entry, [dismiss, open]);
+    } else if (card.kind === "execution_approval") {
+      frame(entry, { context: "批准之后，才会在电脑上运行。" });
+      const command = node("div", "", "command-box");
+      command.append(node("pre", data.command || "", "assistant-command"), copyButton(data.command || ""));
+      entry.node.append(block("将要运行", command));
+      const facts = [];
+      for (const item of data.input_manifest || []) facts.push(["读取", item.path]);
+      for (const path of data.output_paths || []) facts.push(["保留", path]);
+      if (data.timeout_s) facts.push(["最长", spanLabel(data.timeout_s)]);
+      if (data.network === "none") facts.push(["网络", "不联网"]);
+      if (facts.length) {
+        const chips = node("ul", "", "fact-list");
+        for (const [label, value] of facts) { const fact = node("li"); fact.append(node("b", label), node("span", value)); chips.append(fact); }
+        entry.node.append(chips);
+      }
+      foot(entry, [actionButton(entry, "deny", "拒绝"), actionButton(entry, "approve", "批准执行", { className: "primary" })]);
+    } else if (card.kind === "agent_plan") {
+      const facts = planFacts(task), when = Number(task.deadline_at) - now();
+      frame(entry, { context: [facts.count ? `${facts.count} 步` : "", facts.names.join("、"), facts.order].filter(Boolean).join(" · "), at: task.created_at });
+      entry.node.append(planList(entry, task));
+      entry.node.append(notice(`批准后，每一步的内容会发给对应的助手。${when > 0 ? `任务期限还剩 ${expiresIn(Number(task.deadline_at), now())}。` : ""}`));
+      const cancel = can(card, "cancel") ? register(entry, button("取消计划", () => stage(entry, "confirm", cancel))) : null;
+      const sure = can(card, "cancel") ? confirmPanel(entry, "取消之后，这份计划不会派发，也不能恢复。", () => nativeAction(entry, "cancel"), "确定取消") : null;
+      foot(entry, [cancel, actionButton(entry, "approve", "批准并派发", { className: "primary" })], sure ? { confirm: sure } : {});
+    } else if (card.kind === "agent_result") {
+      const step = data.step || {}, attempt = data.attempt || currentAttempt(step) || {}, result = step.result || attempt.result || {};
+      const steps = task.steps || [], at = steps.findIndex(item => item.id === step.id), name = step.agent_name || AGENT_KINDS[step.agent_kind] || "助手";
+      frame(entry, { context: `${name} 交回了结果${steps.length > 1 && at >= 0 ? ` · 第 ${at + 1} 步 / 共 ${steps.length} 步` : ""}`, at: attempt.result_received_at || attempt.finished_at });
+      const criteria = node("p", step.acceptance || "未写验收标准。", "assistant-prewrap");
+      entry.node.append(block("验收标准", foldable(`${card.id}:criteria`, criteria, isLong(step.acceptance, { chars: 140, lines: 3 }), ["展开", "收起"])));
+      const delivered = block("交回的成果");
+      renderResult(delivered, result, `${card.id}:result`);
+      renderArtifacts(delivered, result.artifacts || []);
+      entry.node.append(delivered);
+      if (result.outcome === "failed") entry.node.append(notice("执行端报告没有完成。", "warn"));
+      const reject = can(card, "reject") ? rejectPanel(entry, task, step) : null;
+      const no = can(card, "reject") ? register(entry, button("不通过…", () => stage(entry, "reject", no))) : null;
+      foot(entry, [no, actionButton(entry, "accept", "验收通过", { className: "primary" })], reject ? { reject } : {});
+    } else if (["execution_question", "agent_question"].includes(card.kind)) {
+      const question = data.question || {}, asker = card.kind === "agent_question" ? askerOf(task, question) : "";
+      frame(entry, { context: asker ? `${asker} 想先确认一件事` : "", at: question.created_at });
+      entry.node.append(node("p", question.text || question.question || "", "question-text assistant-prewrap"));
+      if (can(card, "answer")) entry.node.append(questionForm(entry, question));
+    }
+    entry.node.append(entry.message);
+    entry.node.addEventListener("keydown", event => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      // Esc steps back out of a confirmation or a reason; a digit picks the choice with that number.
+      // Esc 从一次确认或一个理由里退回来；数字键选中对应编号的选项。
+      if (event.key === "Escape" && entry.stage && entry.stage !== "main" && !entry.busy) { event.preventDefault?.(); stage(entry, "main"); return; }
+      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(String(event.target?.tagName || "").toUpperCase());
+      if (!typing && entry.pickChoice && /^[1-9]$/.test(event.key)) { event.preventDefault?.(); entry.pickChoice(Number(event.key) - 1); }
+    });
+  }
+
+  /**
+   * Turning a result down: why, in the person's own words (one tap writes the usual ones), and what
+   * it will do, said before it is done.
+   *
+   * 拒绝一个成果：为什么，用这个人自己的话（点一下就写上常见的几种），以及它会造成什么，在做之前就说清楚。
+   */
+  function rejectPanel(entry, task, step) {
+    const form = node("form", "", "reject-form");
+    const reason = input(entry, "reason", "哪里没达到标准？", "", { multiline: true, required: true, maxLength: 2000, rows: 3, placeholder: "写下没达到哪一条，会记录下来。" });
+    const chips = node("div", "", "reason-chips");
+    for (const text of REASONS) {
+      chips.append(register(entry, button(text, () => {
+        const said = reason.control.value.trim();
+        if (!said.includes(text)) reason.control.value = said ? `${said}；${text}` : text;
+        reason.control.focus?.();
+      }, "reason")));
+    }
+    const submit = register(entry, button("确认不通过", null, "danger")), keep = register(entry, button("返回", () => stage(entry, "main")));
+    submit.type = "submit";
+    const row = node("div", "", "card-actions");
+    row.append(keep, submit);
+    form.append(reason.element, chips, node("p", rejectImpact(task, step), "card-note"), row);
+    form.addEventListener("submit", event => { event.preventDefault(); return nativeAction(entry, "reject", { reason: reason.read() }); });
+    entry.focusOn = { ...entry.focusOn, reject: reason.control };
+    return form;
+  }
+
+  // ---- the task panel: the detail --------------------------------------------------------------
+  // ---- 任务面板：详情 ----
+  /**
+   * What the person finds when they open a task: where it stands, how far it has got, what waits
+   * on them, and each step with what it said and handed back.
+   *
+   * 这个人打开一个任务时看到的：它处在哪、做到哪了、什么在等他、以及每一个步骤说过什么、交回了什么。
+   */
+  function renderDetail(entry, needCards) {
+    const { card } = entry, data = card.data || {}, task = data.task || {}, kind = data.execution_kind;
+    const thread = threadFor(task, kind), tone = toneOf(task, thread), progress = progressOf(task, kind), who = whoOf(task, kind);
+    const detail = node("article", "", "task-view");
+    detail.dataset.tone = tone; detail.dataset.phase = thread.phase;
+    const title = node("h3", card.title || task.title || "任务", "task-detail-title");
+    title.tabIndex = -1;
+    const meta = node("p", "", "task-detail-meta"), chip = node("span", thread.label || statusLabel(task.state || card.status), "task-chip");
+    chip.dataset.tone = tone; meta.append(chip);
+    const updated = agoLabel(Number(task.updated_at), now()), left = Number(task.deadline_at) - now();
+    // One run of text, so that when it wraps, the dots stay between the words.
+    // 一段连续的文字，这样换行的时候，圆点还是留在词与词之间。
+    const facts = [who.label, visibilityLabel(task, kind), updated && `更新于 ${updated}`, ["running", "needs_you"].includes(thread.phase) && left > 0 ? `期限还剩 ${expiresIn(Number(task.deadline_at), now())}` : ""].filter(Boolean);
+    if (facts.length) meta.append(node("span", facts.join(" · ")));
+    detail.append(title, meta);
+    if (progress.total > 1) {
+      const line = node("div", "", "task-detail-progress");
+      line.append(stepBar(progress, kind === "agent" ? "已验收" : "已完成"), node("span", `${progress.finished} / ${progress.total} 步${kind === "agent" ? "已验收" : "已完成"}`, "task-detail-count"));
+      detail.append(line);
+    }
+    if (task.state === "uncertain") detail.append(notice("不确定有没有执行成功。", "warn"));
+    const toPage = Boolean(taskHref) && !needCards.length && thread.need === "check";
+    if (needCards.length || toPage) {
+      const needs = node("section", "", "task-needs");
+      needs.setAttribute("aria-label", "等你处理");
+      for (const waiting of needCards) {
+        const line = node("div", "", "task-need-line");
+        line.append(node("span", NEED_LABEL[waiting.kind] || "等你处理"), button("去处理", () => reveal(waiting.id), "small primary"));
+        needs.append(line);
+      }
+      if (toPage) {
+        const line = node("div", "", "task-need-line"), go = node("a", "去任务页确认", "assistant-button small primary");
+        go.href = taskHref;
+        line.append(node("span", thread.label || "等你确认"), go);
+        needs.append(line);
+      }
+      detail.append(needs);
+    }
+    detail.append(kind === "agent" ? agentSteps(entry, task) : jobSteps(entry, task));
+    return { element: detail, title };
+  }
+
+  function agentSteps(entry, task) {
+    const timeline = node("ol", "", "tl");
+    for (const [index, step] of (task.steps || []).entries()) {
+      const attempt = currentAttempt(step), result = step.result || attempt?.result, said = attempt?.progress_text || step.progress_text;
+      const tone = stepTone(step, task), item = node("li", "", "tl-step"), name = step.agent_name || AGENT_KINDS[step.agent_kind] || "已连接的助手";
+      item.dataset.tone = tone; item.dataset.state = String(step.state || "");
+      const dot = node("span", "", "tl-dot");
+      dot.setAttribute("aria-hidden", "true");
+      if (tone === "good") dot.append(icon("check")); else dot.textContent = String(index + 1);
+      const body = node("div", "", "tl-body"), head = node("div", "", "tl-head"), state = node("span", stepLabel(step, task), "tl-state");
+      state.dataset.tone = tone;
+      head.append(node("strong", name, "tl-name"), state);
+      body.append(head);
+      const kind = AGENT_KINDS[step.agent_kind], owner = memberNames?.get(step.agent_owner_id) || (step.agent_owner_id === principalId ? "我" : "连接所有者");
+      if (step.agent_kind || step.agent_owner_id) body.append(node("p", [kind && kind !== name ? kind : "", step.agent_owner_id ? `所有者：${owner}` : ""].filter(Boolean).join(" · "), "tl-sub"));
+      if (step.depends_on?.length && !["accepted", "succeeded"].includes(step.state)) body.append(node("p", `等${after(task, step)}验收通过后继续。`, "tl-sub"));
+      if (said && !result) body.append(node("p", said, "tl-said assistant-prewrap"));
+      if (result) { renderResult(body, result, `${entry.card.id}:${step.id}:result`); renderArtifacts(body, result.artifacts || []); }
+      if (step.rejection_reason) body.append(block("未通过的原因", node("p", step.rejection_reason, "assistant-prewrap")));
+      body.append(disclosure("交办内容与验收标准", node("p", step.prompt || "", "assistant-prewrap"), node("h5", "验收标准"), node("p", step.acceptance || "", "assistant-prewrap")));
+      item.append(dot, body); timeline.append(item);
+    }
+    return timeline;
+  }
+
+  function jobSteps(entry, task) {
+    const timeline = node("ol", "", "tl");
+    for (const [index, job] of (task.jobs || []).entries()) {
+      const tone = progressOf({ jobs: [job] }, "execution").tones[0], item = node("li", "", "tl-step");
+      item.dataset.tone = tone; item.dataset.state = String(job.state || "");
+      const dot = node("span", "", "tl-dot");
+      dot.setAttribute("aria-hidden", "true");
+      if (tone === "good") dot.append(icon("check")); else dot.textContent = String(index + 1);
+      const body = node("div", "", "tl-body"), head = node("div", "", "tl-head"), state = node("span", statusLabel(job.state), "tl-state");
+      state.dataset.tone = tone;
+      head.append(node("strong", `第 ${index + 1} 步`, "tl-name"), state);
+      body.append(head);
+      if (job.plan?.command) body.append(foldable(`${entry.card.id}:${job.id || index}:command`, node("pre", job.plan.command, "assistant-command"), isLong(job.plan.command, { chars: 240, lines: 5 })));
+      if (job.result?.stale_revision) body.append(node("p", "这是之前版本的成果。", "tl-sub"));
+      for (const [part, text] of [["stdout", job.result?.stdout], ["stderr", job.result?.stderr], ["error", job.result?.error]]) {
+        if (text) body.append(foldable(`${entry.card.id}:${job.id || index}:${part}`, node("pre", String(text), "assistant-command"), isLong(String(text), { chars: 320, lines: 7 })));
+      }
+      renderArtifacts(body, job.result?.artifacts || [], "execution");
+      item.append(dot, body); timeline.append(item);
+    }
+    return timeline;
   }
 
   // Workspace forms and the execution fence follow below.
@@ -727,7 +1199,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       // 响应里可能含有凭据。它们绝不会被放进 complete 或 chat。
       showSecret(execution.action, response || {});
       me = null; memberNames = null;
-      message(entry, done); onNotice(done);
+      receipt(entry, done); onNotice(done);
       // The old proposal's membership snapshot is intentionally no longer authorized.
       // Do not issue a guaranteed forbidden complete/read from a space the user has left.
       // 旧提议的成员快照，有意不再被授权。不要从用户已经离开的空间，发出一个注定被禁止的 complete
@@ -766,6 +1238,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const form = await workspaceForm(entry);
       if (!current(entry)) return;
       entry.node.insertBefore(form, entry.message); message(entry, "");
+      // The form takes over from the button that opened it, and the person starts typing in it.
+      // 表单接替打开它的那个按钮，这个人直接在里面开始输入。
+      if (entry.openButton) entry.openButton.hidden = true;
+      entry.controls.find(control => control.tagName !== "BUTTON" && !control.disabled)?.focus?.();
     } catch (error) { if (current(entry)) { entry.opened = false; message(entry, error?.name === "AbortError" ? "" : "表单暂时打不开，请刷新后再试。", true); } }
   }
 
@@ -969,9 +1445,9 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
 
   if (pollMs > 0) timer = setInterval(() => { if (!doc.hidden) void refresh(); }, pollMs);
   function destroy() {
-    alive = false; serial += 1; clearInterval(timer); entries.forEach(disableEntry); entries.clear(); suppressed.clear(); inFlight.clear(); recheckAfter.clear(); needRows.clear(); openTasks.clear(); me = null; memberNames = null; principalId = "";
+    alive = false; serial += 1; clearInterval(timer); entries.forEach(disableEntry); entries.clear(); suppressed.clear(); inFlight.clear(); recheckAfter.clear(); needRows.clear(); expanded.clear(); waitingNow = new Map(); openId = ""; openSignature = ""; titleOf = null; me = null; memberNames = null; principalId = "";
     for (const dialog of [...dialogs]) dialog.clearPrivate();
-    list.replaceChildren(); for (const { items } of Object.values(sections)) items.replaceChildren();
+    list.replaceChildren(); detailPane.replaceChildren(); for (const { items } of Object.values(sections)) items.replaceChildren();
     onChange(0);
   }
   // Deep links ("/#assistant-inbox") and "go and see": the waiting cards when there are some,

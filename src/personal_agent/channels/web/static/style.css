@@ -44,7 +44,7 @@ body {
 .chat {
   --bar-h: calc(3.5rem + var(--safe-top));
   --composer-h: 6.25rem;
-  --tasks-w: 22rem;
+  --tasks-w: clamp(22rem, 24vw, 25rem);
   --avatar: 2rem;
   --bubble-r: 1.25rem; /* a bubble's corner / 气泡的一个角 */
   --bubble-tight: 0.375rem; /* the corner on the speaker's side, where bubbles of a group meet / 说话人这一侧的角，一组气泡在这里相接 */
@@ -390,12 +390,14 @@ body {
   gap: 0.125rem;
 }
 
-/* Beside the chat the refresh is up in the head; the board's own row is for what it has to say.  在聊天旁边时，刷新放在页头里；看板自己的那一行，留给它要说的话。 */
-.chat[data-layout="docked"] .task-board-bar .assistant-button {
+/* Beside the chat the refresh is up in the head; the board's own row is for what it has to say, and
+   for the way back out of an opened task.
+   在聊天旁边时，刷新放在页头里；看板自己的那一行，留给它要说的话，以及从打开的任务里退回来的路。 */
+.chat[data-layout="docked"] .task-board-bar > .assistant-button.icon {
   display: none;
 }
 
-.chat[data-layout="docked"] .task-board-bar:not(:has(.task-status:not(:empty))) {
+.chat[data-layout="docked"] .task-board[data-pane="list"] .task-board-bar:not(:has(.task-status:not(:empty))) {
   display: none;
 }
 
@@ -422,12 +424,15 @@ body {
   color: var(--accent);
   font-size: var(--fs-footnote);
   font-weight: var(--w-medium);
-  text-decoration: none;
+  /* Underlined, faintly, so it reads as a link on a screen that has no hover.
+     带一道淡淡的下划线，这样在没有悬停的屏幕上，它也看得出是个链接。 */
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  text-underline-offset: 3px;
 }
 
 .tasks-panel-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  text-decoration-color: currentcolor;
 }
 
 /* Narrow: the board is the other tab. It starts under the header and its rows slide beneath the

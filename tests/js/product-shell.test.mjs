@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
-import { createAgentMark, createProductShell } from "../../src/personal_agent/channels/web/static/product-shell.js";
+import { createAgentMark, createProductShell, createStepBar, createTaskGlyph } from "../../src/personal_agent/channels/web/static/product-shell.js";
 
 class Element extends FakeElement {
   constructor(tag, doc) {
@@ -76,6 +76,27 @@ test("the mark is two paths that can move on their own, and data-state says how 
   assert.deepEqual(find(svg, "path").map(path => path.getAttribute("class")), ["mark-orbit", "mark-leaf"]);
   assert.equal(createAgentMark(doc).hasAttribute("data-state"), false);
   assert.equal(createAgentMark(doc).className, "product-mark");
+});
+
+test("a task's round sign says its tone with a picture as well as a colour", () => {
+  const doc = { createElement: tag => new Element(tag, doc), createElementNS: (_, tag) => new Element(tag, doc) };
+  for (const tone of ["needs", "good", "bad", "idle"]) {
+    const sign = createTaskGlyph(doc, tone);
+    assert.equal(sign.className, "task-glyph"); assert.equal(sign.dataset.tone, tone); assert.equal(sign.getAttribute("aria-hidden"), "true");
+    assert.equal(find(sign, "svg").length, 1, `${tone}: colour is never the only signal`);
+  }
+  const live = createTaskGlyph(doc, "live");
+  assert.equal(live.dataset.tone, "live"); assert.equal(find(live, "svg").length, 0, "work in progress is the colour and its pulse, not a picture");
+  assert.equal(find(createTaskGlyph(doc, "unheard-of"), "svg").length, 0, "a tone it does not know is a plain dot, not a crash");
+});
+
+test("the step bar is one block per step in the tone of that step, with a label for screen readers", () => {
+  const doc = { createElement: tag => new Element(tag, doc), createElementNS: (_, tag) => new Element(tag, doc) };
+  const bar = createStepBar(doc, { finished: 1, total: 3, tones: ["good", "live", "idle"] }, "已验收");
+  assert.equal(bar.className, "task-steps"); assert.equal(bar.getAttribute("role"), "img"); assert.equal(bar.getAttribute("aria-label"), "已验收 1 / 3 步");
+  assert.deepEqual(find(bar, "i").map(item => item.dataset.tone), ["good", "live", "idle"]);
+  const long = createStepBar(doc, { finished: 0, total: 20, tones: Array.from({ length: 20 }, () => "idle") }, "已完成");
+  assert.equal(find(long, "i").length, 16, "a very long task still fits in a row"); assert.equal(long.getAttribute("aria-label"), "已完成 0 / 20 步", "though the words give the whole count");
 });
 
 test("desktop collapse persists only its layout choice and removes hidden navigation from focus", () => {

@@ -241,6 +241,60 @@ def test_only_the_leaf_is_allowed_to_overshoot(assets):
                 assert "leaf" in selector, f"{name}: `{selector.strip()}` should not bounce"
 
 
+def rules_of(text: str) -> list[tuple[str, str]]:
+    """The style rules of a stylesheet that has no comments, those inside `@media` and `@supports` too.
+
+    一份没有注释的样式表里的规则，`@media` 和 `@supports` 里面的也算。
+    """
+    found: list[tuple[str, str]] = []
+    position = 0
+    while (start := text.find("{", position)) >= 0:
+        selector = " ".join(text[position:start].split())
+        depth, end = 1, start + 1
+        while depth and end < len(text):
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        body = text[start + 1 : end - 1]
+        if selector.startswith(("@media", "@supports")):
+            found.extend(rules_of(body))
+        elif not selector.startswith("@"):
+            found.append((selector, body))
+        position = end
+    return found
+
+
+def test_a_pseudo_element_that_is_placed_has_an_element_to_be_placed_against(assets):
+    """`position: absolute` on a `::before` or `::after` is measured from the nearest positioned
+    element. If its owner is not one, a larger tap area or a connecting line is measured from
+    something far away: the "go" button of a task row once swallowed every tap on the whole row.
+
+    `::before` 或 `::after` 上的 `position: absolute`，是从最近的有定位的元素量起的。它的主人如果
+    不是，更大的点击区域或者连接线，就会从远处的某个东西量起：任务行上的「去处理」按钮，就曾经吞掉过
+    整行的每一次点击。
+    """
+    state = re.compile(
+        r":(?:not|is|where|nth-child)\([^)]*\)|:(?:hover|focus|focus-visible|active|first-child|last-child)"
+    )
+    for name, text in styles_of(assets).items():
+        rules = rules_of(text)
+        anchored = {
+            state.sub("", part.strip())
+            for selector, body in rules
+            if re.search(r"position:\s*(?:relative|absolute|fixed|sticky)", body)
+            for part in selector.split(",")
+            if "::" not in part
+        }
+        for selector, body in rules:
+            if not re.search(r"position:\s*(?:absolute|fixed)", body):
+                continue
+            for part in selector.split(","):
+                owner = re.match(r"(.*?)::(?:before|after)$", part.strip())
+                if owner:
+                    assert state.sub("", owner.group(1)) in anchored, (
+                        f"{name}: `{part.strip()}` is placed against an element that is not positioned"
+                    )
+
+
 @pytest.mark.parametrize("name", ["index.html", "workbench.html"])
 def test_every_page_starts_from_the_shared_tokens(assets, name):
     links = [
@@ -327,6 +381,7 @@ def test_the_page_is_made_of_exactly_the_expected_files(assets):
         "store.js",
         "style.css",
         "sw.js",
+        "task-model.js",
         "tokens.css",
         "vault.js",
         "workbench.css",
@@ -523,6 +578,7 @@ FORBIDDEN_CODE = [
         "sheet.js",
         "store.js",
         "sw.js",
+        "task-model.js",
         "workbench.js",
     ],
 )
@@ -690,6 +746,7 @@ needs_node = pytest.mark.skipif(
         "sheet.js",
         "store.js",
         "sw.js",
+        "task-model.js",
     ],
 )
 def test_every_script_parses(name):

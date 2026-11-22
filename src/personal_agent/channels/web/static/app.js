@@ -495,7 +495,7 @@ function buildChat() {
   ui.welcome = createAssistantWelcome({ document, onPrompt: setAssistantPrompt });
   ui.cardCount = 0;
   ui.cards = createAssistantCards({
-    document, api, onPrompt: setAssistantPrompt,
+    document, api, onPrompt: setAssistantPrompt, taskHref: scopedURL("/workspace?tab=tasks"),
     onContextChanged: change => {
       if (change?.leftSpace) return location.assign("/");
       // Took an invitation: carry on in that project, the way the invitation page does.
@@ -1053,7 +1053,7 @@ function approvalNode(snapshot) {
   const action = h("div", { class: "tool", title: approval.tool, text: toolLabel(approval.tool) });
   const summary = h("pre", { class: "approval-summary", text: approval.summary });
   if (approval.status !== "pending") {
-    const label = { approved: "已允许", denied: "未允许", expired: "已过期", superseded: "已被新消息取代" }[approval.status] ?? approval.status;
+    const label = { approved: "已批准", denied: "已拒绝", expired: "已过期", superseded: "已被新消息取代" }[approval.status] ?? approval.status;
     card.append(h("div", { class: "approval-head" }, action, h("span", { class: "stamp", text: label })), summary);
     return card;
   }
@@ -1062,13 +1062,13 @@ function approvalNode(snapshot) {
     action,
     summary,
   );
-  const note = h("input", { type: "text", class: "note", placeholder: "告诉助理原因（可选）", "aria-label": "不允许的原因", maxlength: "300", hidden: true });
-  const allow = h("button", { type: "button", class: "primary allow", text: "允许执行", onclick: () => decide(approval, "approve", card) });
-  const decline = h("button", { type: "button", class: "decline", text: "不允许", onclick: () => {
+  const note = h("input", { type: "text", class: "note", placeholder: "告诉助理原因（可选）", "aria-label": "拒绝的原因", maxlength: "300", hidden: true });
+  const allow = h("button", { type: "button", class: "primary allow", text: "批准执行", onclick: () => decide(approval, "approve", card) });
+  const decline = h("button", { type: "button", class: "decline", text: "拒绝", onclick: () => {
     if (note.hidden) {
       note.hidden = false;
       note.focus();
-      decline.textContent = "确认不允许";
+      decline.textContent = "确认拒绝";
     } else {
       decide(approval, "deny", card, note.value.trim());
     }

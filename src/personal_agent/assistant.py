@@ -640,6 +640,23 @@ def resource_reviews(
     return pending
 
 
+def _with_progress(task: dict[str, Any], said: dict[str, str]) -> dict[str, Any]:
+    """The task with what each running step last said about itself. Only the steps that spoke are
+    copied; everything else stays the same object.
+
+    任务，带上每个正在运行的步骤最后说的一句话。只复制说过话的那些步骤，其余的还是原来的对象。
+    """
+    if not said:
+        return task
+    steps = [
+        {**step, "progress_text": said[step["attempt"]["id"]]}
+        if step.get("attempt") and step["attempt"]["id"] in said
+        else step
+        for step in task["steps"]
+    ]
+    return {**task, "steps": steps}
+
+
 def action_cards(
     app: App, actor_id: str, *, include_cross_space_reviews: bool = False
 ) -> dict[str, Any]:
@@ -722,13 +739,21 @@ def action_cards(
             if app.threads is not None
             else {}
         )
+        # What each running step last said about itself, for the row that shows it.
+        # 每个正在运行的步骤最后说的一句话，给显示它的那一行用。
+        said = app.orchestration.latest_progress(
+            step["attempt"]["id"]
+            for task in agent_tasks
+            for step in task["steps"]
+            if step.get("attempt") and step["attempt"]["state"] in {"claimed", "running"}
+        )
         for task in agent_tasks:
             if task["id"] in put_away:
                 # 早已完成并收起来了：任务页里还有它
                 continue  # finished a while ago and put away: the Tasks page still has it
             if task["state"] == "planned":
                 actions = (
-                    [("approve", "确认并派发"), ("cancel", "取消这项计划")]
+                    [("approve", "批准并派发"), ("cancel", "取消计划")]
                     if task.get("can_approve")
                     else []
                 )
@@ -754,7 +779,7 @@ def action_cards(
                             and (attempt.get("result") or {}).get("outcome") == "succeeded"
                         ):
                             actions.append(("accept", "验收通过"))
-                        actions.append(("reject", "未通过"))
+                        actions.append(("reject", "不通过"))
                     cards.append(
                         _card(
                             "agent-result:" + attempt["id"],
@@ -787,7 +812,10 @@ def action_cards(
                         task["title"],
                         "协作任务的进度和结果。",
                         task["state"],
-                        {"task": standing.get(task["id"], task), "execution_kind": "agent"},
+                        {
+                            "task": _with_progress(standing.get(task["id"], task), said),
+                            "execution_kind": "agent",
+                        },
                         [],
                     )
                 )

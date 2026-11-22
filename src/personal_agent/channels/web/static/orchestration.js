@@ -3,7 +3,13 @@
 /** @typedef {import('./orchestration').Agent} Agent */
 /** @typedef {import('./orchestration').Task} Task */
 
-export const AGENT_KINDS = Object.freeze({grok:"Grok",muse:"Meta Muse",personal_agent:"栖序",codex:"Codex",cursor:"Cursor"});
+import {AGENT_KINDS,TASK_TERMINAL,REVIEW_STATES,PLAN_STATES,statusLabel,threadOf,currentAttempt,toneOf,progressOf,whoOf,latestProgress,rejectImpact} from "./task-model.js";
+import {createTaskGlyph,createStepBar} from "./product-shell.js";
+import {agoLabel,expiresIn} from "./format.js";
+// The words for states, tasks and agents live in task-model.js, which the chat reads as well; they are
+// exported from here too, because this is where the other pages have always found them.
+// 状态、任务和智能体的用词放在 task-model.js 里，聊天也读它；这里也照样导出，因为其他页面一直是来这里找的。
+export {AGENT_KINDS,statusLabel,threadOf,currentAttempt};
 
 // Codex and Cursor do their work on the person's own computer, through `pa agents host`. The page
 // can fill in everything except the credential. That is shown once and must not land in a command
@@ -48,32 +54,11 @@ export function hostCommands(kind, connection) {
   return {first:`${connect} \\\n  && ${start}`,again:start};
 }
 
-const STATES = Object.freeze({
-  planned:"待确认计划",draft:"待确认计划",awaiting_approval:"待确认计划",waiting_approval:"等待批准",approved:"已批准",
-  pending:"等待前序验收",blocked:"等待前序验收",ready:"等待领取",queued:"等待领取",waiting_claim:"等待领取",
-  claimed:"已领取",running:"正在处理",waiting_input:"等待你的回答",result_reported:"成果待验收",
-  reported:"成果待验收",awaiting_acceptance:"成果待验收",accepted:"已验收",succeeded:"已完成",
-  failed:"执行失败",rejected:"成果未通过",cancel_requested:"取消待确认",cancelling:"取消待确认",cancelled:"已取消",
-  uncertain:"原执行待核查",stopped:"已确认停止",expired:"已过期",revoked:"授权已撤销",skipped:"前序未通过，已跳过",
-});
-const TASK_TERMINAL = new Set(["succeeded","failed","cancelled","expired","revoked","rejected"]);
-const REVIEW_STATES = new Set(["result_reported","reported","awaiting_acceptance"]);
-const PLAN_STATES = new Set(["planned","draft","awaiting_approval"]);
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const STOPPED_NOTE = "已确认停止";
-export const statusLabel = state => STATES[state] || "等待状态更新";
 
-// Every task is a thread: it stands somewhere (needs you, running, done, over, put away), and the
-// ones that need you come first. A server that does not say gets it worked out from the state.
-// 每个任务都是一条线索：它处在某个位置（需要你、运行中、完成、结束、收起），需要你的排在最前。服务
-// 器没说时，由状态推算出来。
 const THREAD_FILTERS = Object.freeze([["all","全部"],["needs","等你处理"],["archived","已收起"]]);
 const PHASE_RANK = Object.freeze({needs_you:0,running:1,done:2,closed:2,archived:3});
-export function threadOf(task) {
-  if(task.thread?.phase)return task.thread;
-  const over=TASK_TERMINAL.has(task.state);
-  return {phase:over ? (task.state==="succeeded" ? "done" : "closed") : "running",label:statusLabel(task.state),need:null,archived:false,snoozed_until:null,note:null};
-}
 /**
  * What the list shows for a filter, and how many tasks each filter would show.
  *
@@ -155,11 +140,6 @@ export function secretReferences(urlName, keyName) {
     result[key] = name;
   }
   return result;
-}
-
-export function currentAttempt(step) {
-  if (step.current_attempt && typeof step.current_attempt === "object") return step.current_attempt;
-  return step.attempt || step.attempts?.find(item=>item.id === step.current_attempt) || null;
 }
 
 /** Download path for an artifact id.  一个产物 id 的下载路径。 */
@@ -531,13 +511,21 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const focusedTask=root.contains(doc.activeElement) ? doc.activeElement?.closest("button")?.dataset.taskId : null;
     root.replaceChildren();
     for(const task of view.shown) {
-      const button=node("button","","task-card");button.dataset.taskId=task.id;button.classList.toggle("selected",state.taskId===task.id);
-      button.append(node("h3",task.title || "协作任务"));const meta=node("div","","task-meta");
-      meta.append(badge(task.state,taskLabel(task)),node("span",task.visibility==="space" ? "项目可见" : "私人"));
-      if(snoozed(task))meta.append(node("span","提醒推迟中"));
-      const wake=(task.wakes || []).find(item=>item.claimed_at==null && ["failed","uncertain"].includes(item.state));if(wake)meta.append(badge(wake.state,wakeStatus(wake).label));
-      if(task.steps?.length)meta.append(node("span",`${task.steps.filter(step=>step.state==="accepted").length}/${task.steps.length} 步已验收`));
-      button.append(meta,node("p",when(task.updated_at || task.created_at),"hint"));
+      const thread=threadOf(task),tone=toneOf(task,thread),progress=progressOf(task),who=whoOf(task),stamp=task.updated_at || task.created_at;
+      const button=node("button","","task-card");button.dataset.taskId=task.id;button.dataset.tone=tone;button.classList.toggle("selected",state.taskId===task.id);
+      // A row says what the chat's task panel says, in the same words: where the task stands, who has it, how long ago.
+      // 一行说的，和聊天里的任务面板说的一样，用的也是同样的话：任务处在哪、谁在做、多久以前。
+      const copy=node("span","","task-copy"),sub=node("span","","task-sub");
+      sub.append(node("span",taskLabel(task),"task-state"));
+      if(who.label)sub.append(node("span",who.label,"task-who"));
+      if(task.visibility==="space")sub.append(node("span","项目可见"));
+      if(snoozed(task))sub.append(node("span","提醒推迟中"));
+      const wake=(task.wakes || []).find(item=>item.claimed_at==null && ["failed","uncertain"].includes(item.state));if(wake)sub.append(node("span",wakeStatus(wake).label));
+      const ago=agoLabel(Number(stamp),Date.now()/1000) || when(stamp);if(ago)sub.append(node("span",ago,"task-when"));
+      copy.append(node("strong",task.title || "协作任务","task-title"),sub);
+      if(progress.total>1)copy.append(createStepBar(doc,progress,"已验收"));
+      const said=thread.phase==="running" ? latestProgress(task) : "";if(said)copy.append(node("span",said,"task-progress"));
+      button.append(createTaskGlyph(doc,tone),copy);
       action(button,async()=>{
         if(state.taskId===task.id && editing(get("collaboration-detail")))return;
         if(state.taskId!==task.id && editing(get("collaboration-detail")) && !confirmAction("切换任务会丢弃尚未提交的回答，继续吗？"))return;
@@ -641,10 +629,17 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       state.taskId=null;state.task=null;root.replaceChildren();root.hidden=true;renderTaskList(state.lastTasks);
       const previous=[...get("collaboration-list").querySelectorAll("button")].find(button=>button.dataset.taskId===task.id);previous?.focus?.();
     });
-    heading.append(node("h2",task.title || "协作任务"),close);root.append(heading,badge(task.state,taskLabel(task)));
+    heading.append(node("h2",task.title || "协作任务"),close);
+    // An opened task gets the chip and the line of facts the chat's task panel gives it.
+    // 打开的任务，拿到的标签和那一行事实，和聊天里的任务面板给它的一样。
+    const thread=threadOf(task),nowSeconds=Date.now()/1000,who=whoOf(task);
+    const meta=node("p","","task-detail-meta"),chip=node("span",taskLabel(task),"task-chip");chip.dataset.tone=toneOf(task,thread);meta.append(chip);
+    const updated=agoLabel(Number(task.updated_at),nowSeconds),left=Number(task.deadline_at)-nowSeconds;
+    meta.append(node("span",[who.label,task.visibility==="space" ? "项目成员可查看" : "仅你可查看",updated && `更新于 ${updated}`,!TASK_TERMINAL.has(task.state) && left>0 ? `期限还剩 ${expiresIn(Number(task.deadline_at),nowSeconds)}` : ""].filter(Boolean).join(" · ")));
+    if(task.deadline_at)meta.title=`任务期限：${when(task.deadline_at)}`;
+    root.append(heading,meta);
     const steps=task.steps || [],accepted=steps.filter(step=>step.state==="accepted").length;
-    root.append(node("p",`${accepted} / ${steps.length} 步已验收 · ${task.visibility==="space" ? "项目成员可查看" : "仅你可查看"}`,"muted"));
-    if(task.deadline_at)root.append(node("p",`任务期限：${when(task.deadline_at)}`,"hint"));
+    root.append(node("p",`${accepted} / ${steps.length} 步已验收`,"muted"));
     const progress=node("progress");progress.max=Math.max(steps.length,1);progress.value=accepted;progress.setAttribute("aria-label",`已验收 ${accepted} 步，共 ${steps.length} 步`);root.append(progress);
     if(task.state==="uncertain" || steps.some(step=>step.state==="uncertain"))root.append(node("p","结果还没确认，请先到对应 Agent 那里看看。不会自动重派。","or-attention"));
     if(["cancel_requested","cancelling"].includes(task.state))root.append(node("p","取消请求已发出，仍在等待执行端确认停止。","or-attention"));
@@ -732,9 +727,11 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
         const actions=node("div","","actions");if(canAcceptTask(task) && result.outcome==="succeeded" && attempt.result_eligible!==false)actions.append(action(node("button","验收通过","primary"),async()=>{
           await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/accept`,{method:"POST",body:{step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash}});notice("该步骤已验收。");await loadTasks(true);
         }));section.append(actions);
-        const rejection=node("details","","or-disclosure");rejection.append(node("summary","成果未通过"));const form=node("form"),reason=textarea("reason","说明哪里没达到标准。",2,2000);reason.required=true;
-        const submit=node("button","拒绝此成果","danger");submit.type="submit";form.append(label("未通过的原因",reason),submit);
-        bind(form,async()=>{await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/reject`,{method:"POST",body:{step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash,reason:reason.value.trim()}});notice("已标记未通过，依赖它的后续步骤不会开始。");await loadTasks(true);});rejection.append(form);section.append(rejection);
+        const rejection=node("details","","or-disclosure");rejection.append(node("summary","不通过…"));const form=node("form"),reason=textarea("reason","说明哪里没达到标准。",2,2000);reason.required=true;
+        // What a "no" does is said before it is pressed, in the words the decision card uses.
+        // 「不通过」会怎样，在按下之前就说清楚，用的是决定卡片里的那几句话。
+        const submit=node("button","确认不通过","danger");submit.type="submit";form.append(label("未通过的原因",reason),node("p",rejectImpact(task,step),"hint"),submit);
+        bind(form,async()=>{await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/reject`,{method:"POST",body:{step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash,reason:reason.value.trim()}});notice("已记为不通过。");await loadTasks(true);});rejection.append(form);section.append(rejection);
       }
     }
     if(canWrite() && step.can_confirm_stopped && attempt?.id) {

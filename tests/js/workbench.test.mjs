@@ -6,7 +6,9 @@ import { runInNewContext } from "node:vm";
 import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "../../src/personal_agent/channels/web/static/query.js";
 import * as vaultModule from "../../src/personal_agent/channels/web/static/vault.js";
-import { parsePairingLink } from "../../src/personal_agent/channels/web/static/format.js";
+import { parsePairingLink, agoLabel } from "../../src/personal_agent/channels/web/static/format.js";
+import { createTaskGlyph } from "../../src/personal_agent/channels/web/static/product-shell.js";
+import { executionThread, toneOf } from "../../src/personal_agent/channels/web/static/task-model.js";
 
 // Execute the real renderer and form handlers without browser startup/network or a new dependency.
 // The same fake DOM used by the Markdown tests rejects turning untrusted text into HTML.
@@ -68,7 +70,9 @@ const requestImport = 'import { RequestScope, buildTaskRequest, buildStepRequest
 assert.ok(source.startsWith(requestImport));
 // The knowledge page is loaded the first time it is opened; here the same module is handed over directly.
 // 知识页面在第一次打开时才加载；这里直接把同一个模块交给它。
-const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace('import { createProductShell } from "./product-shell.js";\n', "").replace('import { parsePairingLink } from "./format.js";\n', "").replace('import("./vault.js")', "Promise.resolve(vaultModule)");
+// Every other import is handed to the VM as a global, from the real module.
+// 其余的导入，都由真实的模块作为全局变量交给这个虚拟机。
+const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace(/^import [^\n]*\n/gm, "").replace('import("./vault.js")', "Promise.resolve(vaultModule)");
 assert.ok(definitions.includes("Promise.resolve(vaultModule)"));
 const taskFixture = () => ({
   id: "task-a", actor_id: "alice", title: "Report", state: "awaiting_approval", revision: 2,
@@ -84,7 +88,7 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
     if (!ids.has(id)) { const item = new Element("div"); item.root = true; ids.set(id, item); }
     return ids.get(id);
   };
-  const document = {createElement: tag => new Element(tag), getElementById: get, activeElement: null, ...documentExtras};
+  const document = {createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), getElementById: get, activeElement: null, ...documentExtras};
   const calls = [];
   const assigned = [];
   const redirected = [];
@@ -92,7 +96,7 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
   const setLocation = value => {const url=new URL(value,"https://example.invalid");Object.assign(location,{href:url.href,origin:url.origin,pathname:url.pathname,search:url.search,hash:url.hash});};
   setLocation(href);
   const historyCalls=[];
-  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, parsePairingLink, crypto: webcrypto,
+  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, parsePairingLink, agoLabel, createTaskGlyph, executionThread, toneOf, crypto: webcrypto,
     location, history: {replaceState(_a,_b,path) {historyCalls.push(["replace",path]);setLocation(path);},pushState(_a,_b,path) {historyCalls.push(["push",path]);setLocation(path);}}, confirm, fetch: async (url, options) => {
       const path = new URL(url, "https://example.invalid").pathname;
       const body = options.body ? JSON.parse(options.body) : null;
@@ -324,6 +328,25 @@ test("reselecting the current computer task preserves its unfinished editor", as
   assert.equal(editor.elements.namedItem("command").value,"keep this unfinished command");
   assert.equal(editor.dataset.dirty,"1");
   assert.equal(calls.filter(call=>call.path.endsWith("/task-a")).length,reads);
+});
+
+test("a computer task is one row like any other: a sign in its tone, a title, where it stands, and how long ago", async () => {
+  const now = Date.now() / 1000, base = taskFixture();
+  const tasks = [
+    { ...base, id: "wait", title: "备份", state: "awaiting_approval", updated_at: now - 7200 },
+    { ...base, id: "run", title: "同步", state: "running", updated_at: now - 300 },
+    { ...base, id: "bad", title: "推送", state: "failed", updated_at: now - 90_000 },
+  ];
+  const { ui, get } = setup(base, { respond: url => url.pathname === "/api/v3/tasks" ? { ok: true, status: 200, json: async () => ({ tasks }) } : undefined });
+  await ui.loadTasks();
+  const rows = Object.fromEntries(find(get("tasks-list"), "button").filter(item => item.className.includes("task-card")).map(item => [item.dataset.taskId, item]));
+  const says = (row, className) => elements(row).filter(item => item.className === className).map(item => item.textContent);
+  assert.deepEqual(["wait", "run", "bad"].map(id => rows[id].dataset.tone), ["needs", "live", "bad"]);
+  assert.deepEqual(["wait", "run", "bad"].map(id => elements(rows[id]).find(item => item.className === "task-glyph").dataset.tone), ["needs", "live", "bad"]);
+  assert.deepEqual(["wait", "run", "bad"].map(id => says(rows[id], "task-state")[0]), ["等你批准执行", "正在运行", "没做成"]);
+  assert.deepEqual(["wait", "run", "bad"].map(id => says(rows[id], "task-title")[0]), ["备份", "同步", "推送"]);
+  assert.deepEqual(["wait", "run", "bad"].map(id => says(rows[id], "task-when")[0]), ["2 小时前", "5 分钟前", "1 天前"]);
+  assert.deepEqual(["wait", "run", "bad"].map(id => says(rows[id], "task-who")[0]), ["电脑任务", "电脑任务", "电脑任务"]);
 });
 
 test("opening the knowledge page loads it once and reads the knowledge base", async () => {

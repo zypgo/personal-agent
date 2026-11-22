@@ -717,6 +717,65 @@ def test_the_status_cards_in_the_chat_say_where_a_task_stands_as_the_tasks_page_
     assert "thread" not in result["data"]["task"], "only the status card is given it"
 
 
+def test_the_buttons_the_chat_offers_are_named_as_the_page_names_them(app):
+    desk = Desk(app)
+
+    def labels(kind: str) -> list[str]:
+        [card] = [c for c in action_cards(app, "owner")["cards"] if c["kind"] == kind]
+        return [action["label"] for action in card["actions"]]
+
+    assert labels("agent_plan") == ["批准并派发", "取消计划"]
+    desk.approve()
+    desk.claim()
+    desk.hand_in()
+    assert labels("agent_result") == ["验收通过", "不通过"]
+
+
+def test_a_running_task_card_carries_the_last_thing_it_said_and_a_finished_one_does_not(app):
+    desk = Desk(app)
+    desk.approve()
+    desk.claim()
+
+    def status() -> dict[str, Any]:
+        cards = action_cards(app, "owner")["cards"]
+        [card] = [c for c in cards if c["kind"] == "task_status"]
+        return card["data"]["task"]["steps"][0]
+
+    assert "progress_text" not in status(), "nothing said yet, nothing to show"
+    for sequence, text in enumerate(["读到第 2 章", "读到第 3 章\n还差两页   就读完"], start=1):
+        app.orchestration.report_event(
+            desk.attempt["attempt_id"],
+            desk.agent["id"],
+            sequence=sequence,
+            event_type="progress",
+            data={"text": text},
+            **desk.credentials,
+        )
+    assert status()["progress_text"] == "读到第 3 章 还差两页 就读完", "the last line, on one line"
+    others = [c for c in action_cards(app, "owner")["cards"] if c["kind"] != "task_status"]
+    assert all("progress_text" not in str(c["data"]) for c in others), "only the status card has it"
+    desk.hand_in()
+    assert "progress_text" not in status(), "once it has handed in, the task has said its piece"
+
+
+def test_a_long_progress_line_is_cut_short(app):
+    desk = Desk(app)
+    desk.approve()
+    desk.claim()
+    app.orchestration.report_event(
+        desk.attempt["attempt_id"],
+        desk.agent["id"],
+        sequence=1,
+        event_type="progress",
+        data={"text": "字" * 900},
+        **desk.credentials,
+    )
+    said = app.orchestration.latest_progress([desk.attempt["attempt_id"], "nobody"])
+    assert (
+        list(said) == [desk.attempt["attempt_id"]] and len(said[desk.attempt["attempt_id"]]) == 200
+    )
+
+
 def test_the_assistant_is_told_what_is_open_and_what_each_question_is(app):
     desk = Desk(app)
     desk.approve()
