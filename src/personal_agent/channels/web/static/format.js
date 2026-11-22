@@ -60,13 +60,31 @@ export function pageTitle(agent, unread = 0) {
   return (unread ? `(${unread}) ` : "") + name;
 }
 
-/** A pairing code out of whatever the owner pasted: the whole link, or just the code. */
-export function parsePairing(text) {
+// The two server-issued formats: legacy browser links and identity-bound device links.
+const PAIRING_CODE = /^(?:[A-Za-z0-9_-]{32}|[A-Za-z0-9_-]{43})$/;
+
+/** A complete pairing link, never a recovery code or a partial token from a wrapped URL. */
+export function parsePairingLink(text, origin = "") {
+  // A terminal may wrap a long URL onto another line. Validate the complete rejoined URL;
+  // spaces, encoded whitespace and a missing tail still fail, instead of sending a prefix.
+  const value = String(text ?? "").trim().replace(/[\r\n]/g, "");
+  if (!value || /\s/.test(value)) return null;
+  let hash = value;
+  if (!value.startsWith("#")) {
+    try {
+      const url = new URL(value);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || (origin && url.origin !== origin)) return null;
+      hash = url.hash;
+    } catch { return null; }
+  }
+  const codes = new URLSearchParams(hash.slice(1)).getAll("pair");
+  return codes.length === 1 && PAIRING_CODE.test(codes[0]) ? codes[0] : null;
+}
+
+/** A complete link for this instance, or a bare pairing code. */
+export function parsePairing(text, origin = "") {
   const value = String(text ?? "").trim();
-  if (!value) return null;
-  const inLink = /[#&?]pair=([A-Za-z0-9_-]{16,128})(?![A-Za-z0-9_-])/.exec(value);
-  if (inLink) return inLink[1];
-  return /^[A-Za-z0-9_-]{16,128}$/.test(value) ? value : null;
+  return parsePairingLink(value, origin) || (PAIRING_CODE.test(value) ? value : null);
 }
 
 /** An id the server will accept (`[A-Za-z0-9_-]{8,64}`), so that sending twice is safe. */

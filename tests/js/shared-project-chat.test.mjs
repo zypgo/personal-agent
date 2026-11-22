@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { FakeElement, FakeText, elements, toHtml } from "./fake_dom.mjs";
 import { Store } from "../../src/personal_agent/channels/web/static/store.js";
+import { parsePairing } from "../../src/personal_agent/channels/web/static/format.js";
 
 // The chat page when the conversation is shared: what a person is told when their access changes,
 // what a visitor can do, and how what other people said is shown. The real page script runs here,
@@ -50,7 +51,7 @@ const members = [
 const said = (id, who, text = "你好", extra = {}) => ({ id, direction: "in", channel: "web", kind: "message", text, at: 1700000000 + id, meta: who ? { principal_id: who } : {}, ...extra });
 const reply = (id, text = "好的") => ({ id, direction: "out", channel: "web", kind: "message", text, at: 1700000000 + id, meta: {} });
 
-function chat({ search = "", respond = async () => ({}), whoami = async () => account("member") } = {}) {
+function chat({ search = "", hash = "", respond = async () => ({}), whoami = async () => account("member") } = {}) {
   const root = new Element("div"), body = new Element("body"), window = new Element("window");
   window.visualViewport = new Element("viewport"); window.innerHeight = 800;
   root.root = true; body.root = true;
@@ -60,9 +61,11 @@ function chat({ search = "", respond = async () => ({}), whoami = async () => ac
     addEventListener() {}, querySelectorAll: () => [], body, activeElement: body, documentElement: new Element("html"), title: "栖序", hidden: false,
   };
   root.ownerDocument = document; body.ownerDocument = document;
-  const calls = [], asked = [], toasts = [], assigned = [], replaced = [], streams = [], contexts = [];
-  const location = { href: `https://example.invalid/${search}`, origin: "https://example.invalid", pathname: "/", search, hash: "", assign: path => { assigned.push(path); } };
-  const history = { replaceState: (_state, _title, path) => { replaced.push(path); const at = path.indexOf("?"); location.search = at < 0 ? "" : path.slice(at); } };
+  const calls = [], asked = [], toasts = [], assigned = [], replaced = [], streams = [], contexts = [], shown = [];
+  const location = {assign: path => { assigned.push(path); }};
+  const setLocation = path => { const url = new URL(path, "https://example.invalid"); Object.assign(location, {href:url.href,origin:url.origin,pathname:url.pathname,search:url.search,hash:url.hash}); };
+  setLocation(`/${search}${hash}`);
+  const history = { replaceState: (_state, _title, path) => { replaced.push(path); setLocation(path); } };
   const context = {
     document, window, location, history, navigator: {}, URL, URLSearchParams, FormData, AbortController, Store,
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
@@ -70,15 +73,16 @@ function chat({ search = "", respond = async () => ({}), whoami = async () => ac
     whoAmI: async (...args) => { asked.push(args); return await whoami(...args); },
     api: async (path, options) => { calls.push({ path, options }); return await respond(path, options); },
     createAgentMark: () => new Element("span"), renderMarkdown: (_doc, text) => Object.assign(new Element("p"), { textContent: text }),
-    clockTime: () => "12:00", commandHints: () => [], canRecord: () => false, newClientId: () => "client-a", parsePairing: () => "",
+    clockTime: () => "12:00", commandHints: () => [], canRecord: () => false, newClientId: () => "client-a", parsePairing,
     pageTitle: (agent, unread = 0) => (unread ? `(${unread}) ` : "") + agent, matchMedia: () => ({ matches: false }), localStorage: { getItem() { return null; } },
     record: async () => null, audioDuration: async () => 1, shrinkImage: async file => file,
-    toasts, contexts, streams,
+    toasts, contexts, streams, shown,
   };
   runInNewContext(source + `
     toast = (message, options = {}) => toasts.push({ message, error: Boolean(options.error) });
     renderLog = () => {};
     scrollToBottom = () => {};
+    showChat = async notice => shown.push({notice, principal:session.principal_id});
     globalThis.page = {
       lostAccess, recheckAccess, showLeft, start, welcomeJoin, applyRole, loadAssistantSpaces, loadPeople, turnNode, turnSignature, onTurn, deliver, submit, decide, addFiles,
       get ui() { return ui; }, get live() { return live; }, get pending() { return store.pending; }, get unread() { return unread; },
@@ -95,7 +99,7 @@ function chat({ search = "", respond = async () => ({}), whoami = async () => ac
       },
     };
   `, context);
-  return { page: context.page, root, body, document, calls, asked, toasts, assigned, replaced, streams, contexts, location };
+  return { page: context.page, root, body, document, window, calls, asked, toasts, assigned, replaced, streams, contexts, location, setLocation, shown };
 }
 
 // The page builds its objects where it runs; to compare them with plain ones, look at their JSON.
@@ -173,6 +177,80 @@ test("an address with no one signed in still asks to pair", async () => {
   const c = chat({ search: "?space=space-p", respond: async path => { if (path === "/api/session") throw refused(401); return {}; } });
   await c.page.start();
   assert.match(c.root.textContent, /连接你的个人助理/);
+});
+
+test("a copied device link signs in once, even if startup and the same hash change overlap", async () => {
+  const code = "d".repeat(43);
+  let release;
+  const pairing = new Promise(resolve => {release = resolve;});
+  const c = chat({hash:`#pair=${code}`,respond: async path => {
+    if (path === "/api/pair") return pairing;
+    if (path === "/api/session") return {principal_id:"device-owner",agent:"栖序"};
+    return {};
+  }});
+  const first = c.page.start(), duplicate = c.page.start();
+  assert.equal(c.location.hash, "", "the credential is removed from the address before any network reply");
+  c.setLocation(`/#pair=${code}`); await c.window.fire("hashchange");
+  assert.equal(c.calls.filter(call => call.path === "/api/pair").length, 1);
+  release({ok:true}); await Promise.all([first,duplicate]); await settle();
+  assert.equal(c.calls.filter(call => call.path === "/api/pair").length, 1);
+  assert.equal(c.calls.find(call => call.path === "/api/pair").options.json.code, code);
+  assert.equal(c.location.hash, "");
+  assert.deepEqual(plain(c.shown), [{notice:"",principal:"device-owner"}]);
+});
+
+test("a pairing link opened in the current home tab is handled without a page reload", async () => {
+  const code = "d".repeat(43);
+  const c = chat({respond: async path => path === "/api/session" ? {principal_id:"device-owner",agent:"栖序"} : {ok:true}});
+  c.setLocation(`/#pair=${code}`);
+  await c.window.fire("hashchange"); await settle();
+  assert.equal(c.calls.filter(call => call.path === "/api/pair").length, 1);
+  assert.deepEqual(plain(c.shown), [{notice:"",principal:"device-owner"}]);
+});
+
+test("double submitting the pairing form cannot spend a fresh token twice", async () => {
+  const code = "d".repeat(43);
+  let release, signedIn = false;
+  const pairing = new Promise(resolve => {release = () => {signedIn=true;resolve({ok:true});};});
+  const c = chat({respond: async path => {
+    if (path === "/api/pair") return pairing;
+    if (path === "/api/session") {if (!signedIn) throw refused(401);return {principal_id:"device-owner",agent:"栖序"};}
+    return {};
+  }});
+  await c.page.start();
+  const form = elements(c.root).find(item => item.tagName === "FORM");
+  elements(form).find(item => item.tagName === "INPUT").value = `https://example.invalid/#pair=${code}`;
+  const first = form.fire("submit"), duplicate = form.fire("submit");
+  await settle();
+  assert.equal(c.calls.filter(call => call.path === "/api/pair").length, 1);
+  release(); await Promise.all([first,duplicate]);
+  assert.deepEqual(plain(c.shown), [{notice:"",principal:"device-owner"}]);
+});
+
+test("an incomplete pairing link is explained before sending any credential to the server", async () => {
+  const c = chat({hash:`#pair=${"d".repeat(20)}`,respond: async path => {if(path === "/api/session") throw refused(401);return {};}});
+  await c.page.start();
+  assert.equal(c.calls.some(call => call.path === "/api/pair"), false);
+  assert.match(c.root.textContent, /配对链接不完整/);
+  const form = elements(c.root).find(item => item.tagName === "FORM");
+  const input = elements(form).find(item => item.tagName === "INPUT");
+  for (const value of [`https://other.invalid/#pair=${"d".repeat(43)}`,`https://example.invalid/#pair=${"d".repeat(20)}%0A${"d".repeat(23)}`]) {
+    input.value = value; await form.fire("submit");
+    assert.equal(c.calls.some(call => call.path === "/api/pair"), false);
+    assert.match(c.root.textContent, /配对链接不完整/);
+  }
+});
+
+test("an already-used link does not masquerade as a successful switch from another logged-in account", async () => {
+  const c = chat({hash:`#pair=${"d".repeat(43)}`,respond: async path => {
+    if(path === "/api/pair") throw Object.assign(new Error("链接已失效"), {status:403});
+    if(path === "/api/session") return {principal_id:"original-owner",agent:"栖序"};
+    return {};
+  }});
+  await c.page.start();
+  assert.equal(c.shown[0].principal, "original-owner");
+  assert.match(c.shown[0].notice, /当前设备已有登录.*链接已失效.*核对当前账号/);
+  assert.equal(c.calls.filter(call => call.path === "/api/pair").length, 1);
 });
 
 // ---- what a visitor can do ----------------------------------------------------------------------------

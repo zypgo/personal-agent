@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "../../src/personal_agent/channels/web/static/query.js";
 import * as vaultModule from "../../src/personal_agent/channels/web/static/vault.js";
+import { parsePairingLink } from "../../src/personal_agent/channels/web/static/format.js";
 
 // Execute the real renderer and form handlers without browser startup/network or a new dependency.
 // The same fake DOM used by the Markdown tests rejects turning untrusted text into HTML.
@@ -61,7 +62,7 @@ const source = readFileSync(new URL("../../src/personal_agent/channels/web/stati
 const requestImport = 'import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";\n';
 assert.ok(source.startsWith(requestImport));
 // The knowledge page is loaded the first time it is opened; here the same module is handed over directly.
-const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace('import { createProductShell } from "./product-shell.js";\n', "").replace('import("./vault.js")', "Promise.resolve(vaultModule)");
+const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace('import { createProductShell } from "./product-shell.js";\n', "").replace('import { parsePairingLink } from "./format.js";\n', "").replace('import("./vault.js")', "Promise.resolve(vaultModule)");
 assert.ok(definitions.includes("Promise.resolve(vaultModule)"));
 const taskFixture = () => ({
   id: "task-a", actor_id: "alice", title: "Report", state: "awaiting_approval", revision: 2,
@@ -80,11 +81,12 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
   const document = {createElement: tag => new Element(tag), getElementById: get, activeElement: null, ...documentExtras};
   const calls = [];
   const assigned = [];
-  const location = {assign: path => { assigned.push(path); }};
+  const redirected = [];
+  const location = {assign: path => { assigned.push(path); }, replace: path => { redirected.push(path); setLocation(path); }};
   const setLocation = value => {const url=new URL(value,"https://example.invalid");Object.assign(location,{href:url.href,origin:url.origin,pathname:url.pathname,search:url.search,hash:url.hash});};
   setLocation(href);
   const historyCalls=[];
-  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, crypto: webcrypto,
+  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, parsePairingLink, crypto: webcrypto,
     location, history: {replaceState(_a,_b,path) {historyCalls.push(["replace",path]);setLocation(path);},pushState(_a,_b,path) {historyCalls.push(["push",path]);setLocation(path);}}, confirm, fetch: async (url, options) => {
       const path = new URL(url, "https://example.invalid").pathname;
       const body = options.body ? JSON.parse(options.body) : null;
@@ -100,11 +102,11 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
     },
     ...globals,
   };
-  runInNewContext(definitions + "\nglobalThis.ui={state,renderTask,loadTasks,loadMembers,editingTask,showLogin,routeFromLocation,workspaceUrl,selectTab,selectTaskView,followLocation,showPanel,loadMe,vaultUI,bindButton,notice,renderInvite,loadInvite,readable,reachable,inviteLink,showSecret,finishSecret,closeSecret};", context);
+  runInNewContext(definitions + "\nglobalThis.ui={state,renderTask,loadTasks,loadMembers,editingTask,showLogin,routeFromLocation,workspaceUrl,selectTab,selectTaskView,followLocation,showPanel,loadMe,vaultUI,bindButton,notice,renderInvite,loadInvite,readable,reachable,inviteLink,showSecret,finishSecret,closeSecret,forwardPairingLink,pairingRedirect};", context);
   context.ui.state.me = {principal: {id: principal, is_admin: false}, role, spaces: []};
   context.ui.state.space = "space-a"; context.ui.state.taskId = task.id; context.ui.state.taskView="computer";
   context.ui.renderTask(task);
-  return {ui: context.ui, detail: get("task-detail"), get, calls, task, context, location, historyCalls, setLocation, assigned};
+  return {ui: context.ui, detail: get("task-detail"), get, calls, task, context, location, historyCalls, setLocation, assigned, redirected};
 }
 
 async function settled() { for (let index = 0; index < 5; index++) await new Promise(setImmediate); }
@@ -628,6 +630,96 @@ test("someone who restores access with an invitation in hand goes on into the pr
   const enrol = s.calls.find(call => call.path === "/api/v3/enroll");
   assert.equal(enrol.body.require_existing_session, true, "joins as the person who just showed who they are");
   assert.deepEqual(s.assigned, ["/?space=space-p&joined=member"]);
+});
+
+test("a device link opened at the workspace is transferred intact to the pairing page", () => {
+  const code = "d".repeat(43);
+  const s = setup(taskFixture(), {href: `https://example.invalid/workspace#pair=${code}`});
+  assert.equal(s.ui.pairingRedirect, true);
+  assert.deepEqual(s.redirected, [`/#pair=${code}`]);
+  assert.deepEqual(s.historyCalls[0], ["replace", "/workspace"], "the old history entry loses the secret");
+  assert.equal(s.calls.length, 0, "the wrong page never sends the credential to a recovery endpoint");
+  s.setLocation(`https://example.invalid/workspace#pair=${"e".repeat(43)}`);
+  assert.equal(s.ui.forwardPairingLink(), true, "also works when only the hash changes in an existing tab");
+  assert.equal(s.redirected.length, 2);
+});
+
+test("a complete pairing link pasted into recovery uses device pairing and still joins a pending project", async () => {
+  const code = "d".repeat(43);
+  let release;
+  const paired = new Promise(resolve => {release = resolve;});
+  const s = setup(taskFixture(), {respond: url => {
+    if (url.pathname === "/api/pair") return paired;
+    if (url.pathname === "/api/v3/me") return answer({principal:{id:"bob",display_name:"小红",is_admin:false},role:"member",space_id:"space-p",spaces:[PROJECT]});
+    if (url.pathname === "/api/v3/enroll") return joinedAs("member");
+  }});
+  s.ui.state.me = null; s.ui.state.pendingInvite = "one-time-code-123456";
+  wire(s.context, 'bindForm("recover-form"', 'bindButton("accept-invite"');
+  const recover = fill(s.get("recover-form"), {code: `https://example.invalid/#pair=${code}`});
+  recover.listeners.get("submit")({preventDefault() {}});
+  recover.listeners.get("submit")({preventDefault() {}});
+  await settled();
+  assert.equal(s.calls.filter(call => call.path === "/api/pair").length, 1, "double-submit cannot consume a one-time link twice");
+  assert.equal(s.calls.some(call => call.path === "/api/v3/recover"), false);
+  assert.equal(s.calls.find(call => call.path === "/api/pair").body.code, code);
+  release(answer({ok: true})); await settled();
+  assert.deepEqual(s.assigned, ["/?space=space-p&joined=member"]);
+});
+
+test("a successful credential exchange without a retained cookie is never reported as a login", async () => {
+  for (const pairing of [true, false]) for (const invitation of ["", "pending-invite"]) {
+    const code = pairing ? `https://example.invalid/#pair=${"d".repeat(43)}` : "RECOVERY-CODE-0123";
+    const s = setup(taskFixture(), {respond: url => {
+      if (["/api/pair", "/api/v3/recover"].includes(url.pathname)) return answer({ok:true});
+      if (url.pathname === "/api/v3/me") return {ok:false,status:401,json:async()=>({error:"Unauthorized"})};
+    }});
+    s.ui.state.me = null; s.ui.state.pendingInvite = invitation;
+    wire(s.context, 'bindForm("recover-form"', 'bindButton("accept-invite"');
+    const recover = fill(s.get("recover-form"), {code});
+    recover.listeners.get("submit")({preventDefault() {}}); await settled();
+    assert.match(s.get("notice").textContent, /浏览器没有保留登录状态/);
+    assert.equal(s.get("notice").className, "notice error");
+    assert.equal(recover.elements.namedItem("code").value, code, "the input is retained until sign-in is confirmed");
+    assert.equal(s.ui.state.pendingInvite, invitation);
+    assert.equal(s.ui.state.me, null);
+    assert.equal(s.calls.some(call=>call.path === "/api/v3/enroll"), false, "the invitation is not consumed without a confirmed session");
+    assert.deepEqual(s.assigned, []);
+  }
+});
+
+test("losing the restored session while joining keeps the invitation and never reports success", async () => {
+  let joining = false;
+  const unauthorized = () => ({ok:false,status:401,json:async()=>({error:"Unauthorized"})});
+  const s = setup(taskFixture(), {respond: url => {
+    if (url.pathname === "/api/pair") return answer({ok:true});
+    if (url.pathname === "/api/v3/enroll") {joining=true;return unauthorized();}
+    if (url.pathname === "/api/v3/me") return joining ? unauthorized() : answer({principal:{id:"bob",display_name:"小红",is_admin:false},role:"member",space_id:"space-p",spaces:[PROJECT]});
+  }});
+  s.ui.state.me = null; s.ui.state.pendingInvite = "pending-invite";
+  wire(s.context, 'bindForm("recover-form"', 'bindButton("accept-invite"');
+  fill(s.get("recover-form"), {code:`https://example.invalid/#pair=${"d".repeat(43)}`}).listeners.get("submit")({preventDefault() {}});
+  await settled();
+  assert.equal(s.ui.state.pendingInvite,"pending-invite");
+  assert.equal(s.ui.state.me,null);
+  assert.match(s.get("notice").textContent,/登录状态已丢失，尚未加入项目/);
+  assert.deepEqual(s.assigned,[]);
+});
+
+test("foreign and broken device links are rejected locally instead of being reported as dead recovery codes", async () => {
+  const code = "d".repeat(43);
+  for (const value of [
+    `https://other.invalid/#pair=${code}`,
+    `https://example.invalid/#pair=${code.slice(0,20)} ${code.slice(20)}`,
+    `https://example.invalid/#pair=${code.slice(0,20)}`,
+    `https://example.invalid/#pair=${code}&pair=${code}`,
+  ]) {
+    const s = setup(); s.ui.state.me = null;
+    wire(s.context, 'bindForm("recover-form"', 'bindButton("accept-invite"');
+    fill(s.get("recover-form"), {code: value}).listeners.get("submit")({preventDefault() {}});
+    await settled();
+    assert.equal(s.calls.length, 0, value);
+    assert.match(s.get("notice").textContent, /配对链接不完整，或不是当前助理/);
+  }
 });
 
 test("restoring access still works when the invitation turns out to be dead, and says so", async () => {

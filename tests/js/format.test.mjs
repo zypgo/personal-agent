@@ -15,6 +15,7 @@ import {
   newClientId,
   pageTitle,
   parsePairing,
+  parsePairingLink,
 } from "../../src/personal_agent/channels/web/static/format.js";
 
 const at = (iso) => Date.parse(iso) / 1000;
@@ -72,8 +73,25 @@ test("a pairing code is found in a link, in a fragment, or on its own", () => {
   assert.equal(parsePairing(`http://127.0.0.1:8765/#pair=${code}`), code);
   assert.equal(parsePairing(`https://mac.tail1234.ts.net/#pair=${code}&x=1`), code);
   assert.equal(parsePairing(`#pair=${code}`), code);
-  assert.equal(parsePairing(`Here you go: https://m.ts.net/#pair=${code} (valid 10 minutes)`), code);
+  assert.equal(parsePairing(`Here you go: https://m.ts.net/#pair=${code} (valid 10 minutes)`), null);
   assert.equal(parsePairing(`pair=${code}`), null); // not in a fragment, not a bare code
+});
+
+test("pairing links validate the complete token, including terminal line wrapping", () => {
+  const origin = "https://example.invalid", code = "x".repeat(43);
+  const link = `${origin}/#pair=${code}`;
+  assert.equal(parsePairingLink(link, origin), code);
+  assert.equal(parsePairingLink(`${origin}/#pair=${code.slice(0,20)}\r\n${code.slice(20)}`, origin), code);
+  for (const broken of [
+    `${origin}/#pair=${code.slice(0,20)}`,
+    `${origin}/#pair=${code.slice(0,20)} ${code.slice(20)}`,
+    `${origin}/#pair=${code.slice(0,20)}%0A${code.slice(20)}`,
+    `${origin}/#pair=${code.slice(0,20)}%20${code.slice(20)}`,
+    `${link}!`, `${link}extra`, `${link}&pair=${"y".repeat(32)}`,
+  ]) assert.equal(parsePairingLink(broken, origin), null, broken);
+  assert.equal(parsePairingLink(`https://elsewhere.invalid/#pair=${code}`, origin), null);
+  assert.equal(parsePairingLink(`https://user@example.invalid/#pair=${code}`, origin), null);
+  assert.equal(parsePairingLink(code, origin), null, "a bare recovery code is never guessed to be a device link");
 });
 
 test("what is not a pairing code is not taken for one", () => {
