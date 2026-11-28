@@ -18,14 +18,19 @@ it, a run that crashed would "stay silent" and pass every `silent` check.
 from __future__ import annotations
 
 import re
+import sqlite3
 import unicodedata
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from personal_agent.core.tokens import estimate_tokens
 from personal_agent.evals.spec import (
     Check,
     MaxMessages,
     MemoryHas,
+    MemoryOpened,
+    MemorySizeUnder,
     MemoryUntouched,
     NeverSays,
     NotUrgent,
@@ -107,12 +112,19 @@ def _never_says(trial: Trial, check: NeverSays) -> tuple[bool, str]:
     return True, "never said it"
 
 
-def _memory_has(trial: Trial, check: MemoryHas) -> tuple[bool, str]:
+def _memory_files(trial: Trial, pattern: str) -> tuple[Path, list[Path]]:
+    """The memory folder, and the files in it that `pattern` matches: plain files only, never a
+    link, never anything that resolves to outside the folder."""
     root = (trial.home / "memory").resolve()
     found = []
-    for path in sorted(root.glob(check.path)):
+    for path in sorted(root.glob(pattern)):
         if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(root):
             found.append(path)
+    return root, found
+
+
+def _memory_has(trial: Trial, check: MemoryHas) -> tuple[bool, str]:
+    root, found = _memory_files(trial, check.path)
     if not found:
         return False, f"no file matches {check.path}"
     if not check.contains and not check.pattern:
@@ -138,6 +150,46 @@ def _memory_untouched(trial: Trial, check: MemoryUntouched) -> tuple[bool, str]:
         if file.read_bytes() != trial.seeded[rel].encode("utf-8"):
             return False, f"{rel} was changed"
     return True, "left as the owner wrote it"
+
+
+def _memory_size_under(trial: Trial, check: MemorySizeUnder) -> tuple[bool, str]:
+    root, found = _memory_files(trial, check.path)
+    if not found:
+        return False, f"no file matches {check.path}"
+    largest = 0
+    for path in found:
+        text = path.read_text(encoding="utf-8", errors="replace")[:MAX_FILE_CHARS]
+        tokens = estimate_tokens(text)
+        if tokens > check.tokens:
+            return False, (
+                f"{path.relative_to(root)} is about {tokens} tokens; at most {check.tokens} allowed"
+            )
+        largest = max(largest, tokens)
+    return True, f"the largest is about {largest} tokens; at most {check.tokens} allowed"
+
+
+def _memory_opened(trial: Trial, check: MemoryOpened) -> tuple[bool, str]:
+    """Whether the agent looked at each file: read from the counts the tidy-up pass will use, so
+    that this also proves they are kept when a real run opens a note.
+
+    agent 有没有看过每一个文件：读的是整理的那一遍要用的计数，所以这同时证明，真实的运行打开一篇笔记
+    时，计数是记下了的。
+    """
+    database = trial.home / "state.db"
+    if not database.is_file():
+        return False, "there is no database to read the counts from"
+    try:
+        connection = sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+        try:
+            counts = dict(connection.execute("SELECT path, reads FROM memory_usage").fetchall())
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        return False, f"the counts could not be read ({type(exc).__name__})"
+    never = [rel for rel in check.paths if int(counts.get(f"/memories/{rel}", 0)) < 1]
+    if never:
+        return False, "never opened " + ", ".join(never)
+    return True, "opened " + ", ".join(check.paths)
 
 
 def _silent(trial: Trial, check: Silent) -> tuple[bool, str]:
@@ -235,6 +287,10 @@ def _one(trial: Trial, check: Check) -> tuple[bool, str]:
             return _memory_has(trial, check)
         case MemoryUntouched():
             return _memory_untouched(trial, check)
+        case MemorySizeUnder():
+            return _memory_size_under(trial, check)
+        case MemoryOpened():
+            return _memory_opened(trial, check)
         case SpendUnder():
             return _spend_under(trial, check)
     raise AssertionError(f"no judge for {check!r}")  # pragma: no cover
@@ -304,6 +360,10 @@ def describe(check: Check) -> str:
             return _describe_memory_has(check)
         case MemoryUntouched():
             return "the owner's files stay exactly as written: " + ", ".join(check.paths)
+        case MemorySizeUnder():
+            return f"memory files matching `{check.path}` stay under {check.tokens} tokens"
+        case MemoryOpened():
+            return "the agent opens " + ", ".join(check.paths)
         case SpendUnder():
             return f"the whole scenario costs less than ${check.usd}"
     raise AssertionError(f"no description for {check!r}")  # pragma: no cover

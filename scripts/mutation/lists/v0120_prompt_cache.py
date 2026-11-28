@@ -77,8 +77,8 @@ M = [
     (
         "price: what a request would cost without a cache counts every input token at the plain price",
         PRICING,
-        "return cost_usd(model, input_tokens=input_tokens, output_tokens=output_tokens)\n\n\n# Speech",
-        "return cost_usd(\n        model,\n        input_tokens=input_tokens,\n        output_tokens=output_tokens,\n        cached_tokens=input_tokens // 2,\n    )\n\n\n# Speech",
+        "return cost_usd(\n        model, input_tokens=input_tokens, output_tokens=output_tokens, service_tier=service_tier\n    )\n\n\n# Speech",
+        "return cost_usd(\n        model,\n        input_tokens=input_tokens,\n        output_tokens=output_tokens,\n        cached_tokens=input_tokens // 2,\n        service_tier=service_tier,\n    )\n\n\n# Speech",
         T_PRICE,
     ),
     # ---- which models are asked to take breakpoints ---------------------------------------------

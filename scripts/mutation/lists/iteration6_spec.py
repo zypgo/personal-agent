@@ -395,23 +395,65 @@ M = [
         "sp memory has: path unchecked",
         SP_,
         """    def _plain_path(cls, value: str) -> str:
-        return _relative(value)""",
+        return _relative(value)
+
+
+class MemoryUntouched(_Check):""",
         """    def _plain_path(cls, value: str) -> str:
-        return value""",
+        return value
+
+
+class MemoryUntouched(_Check):""",
         SPT,
     ),
     (
         "sp untouched: paths unchecked",
         SP_,
-        "        return [_relative(p) for p in value]",
-        "        return value",
+        "        return [_relative(p) for p in value]\n\n\nclass MemorySizeUnder(_Check):",
+        "        return value\n\n\nclass MemorySizeUnder(_Check):",
         SPT,
     ),
     (
         "sp untouched: none ok",
         SP_,
-        "    paths: list[str] = Field(min_length=1)",
-        "    paths: list[str]",
+        '    kind: Literal["memory_untouched"]\n    paths: list[str] = Field(min_length=1)',
+        '    kind: Literal["memory_untouched"]\n    paths: list[str]',
+        SPT,
+    ),
+    (
+        "sp size under: path unchecked",
+        SP_,
+        """    def _plain_path(cls, value: str) -> str:
+        return _relative(value)
+
+
+class MemoryOpened(_Check):""",
+        """    def _plain_path(cls, value: str) -> str:
+        return value
+
+
+class MemoryOpened(_Check):""",
+        SPT,
+    ),
+    (
+        "sp size under: zero tokens ok",
+        SP_,
+        "    tokens: int = Field(gt=0)",
+        "    tokens: int = Field(ge=0)",
+        SPT,
+    ),
+    (
+        "sp opened: paths unchecked",
+        SP_,
+        "        return [_relative(p) for p in value]\n\n\nclass SpendUnder(_Check):",
+        "        return value\n\n\nclass SpendUnder(_Check):",
+        SPT,
+    ),
+    (
+        "sp opened: none ok",
+        SP_,
+        '    kind: Literal["memory_opened"]\n    paths: list[str] = Field(min_length=1)',
+        '    kind: Literal["memory_opened"]\n    paths: list[str]',
         SPT,
     ),
     ("sp spend: zero ok", SP_, "    usd: float = Field(gt=0)", "    usd: float = Field(ge=0)", SPT),

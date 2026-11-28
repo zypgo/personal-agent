@@ -45,6 +45,7 @@ from personal_agent.core.events import AddResult, NewEvent
 from personal_agent.core.worker import Worker, WorkResult
 from personal_agent.harness.dreaming import Dreamer
 from personal_agent.logs import trim_logs
+from personal_agent.memtrim import release_free_memory
 from personal_agent.presence import (
     HEARTBEAT_KEY,
     HOUSEKEEPING_S,
@@ -64,6 +65,10 @@ LOG_CHECK_S = 3600.0
 """How often it looks whether a log that nothing rotates has grown too long."""
 ARTIFACT_CHECK_S = 86400.0
 """File retention is independent of whether old database rows are automatically pruned."""
+TRIM_CHECK_S = 300.0
+"""How often it hands memory nothing is using back to the system (see `memtrim.py`)."""
+TRIM_LOG_BYTES = 8 * 1024 * 1024
+"""A release smaller than this is not worth a line in the log."""
 
 
 class _Wakeups:
@@ -302,6 +307,11 @@ class Daemon:
         self.wake()  # the run may have queued messages or follow-up events
 
     async def _scheduler_loop(self) -> None:
+        # One `Dreamer` for the whole loop: it remembers when it last looked at whether a busy day
+        # needs an extra pass, so that asking every second costs next to nothing.
+        # 整个循环只用一个 `Dreamer`：它记得上一次看“忙的一天要不要多整理一遍”是什么时候，所以每秒问一
+        # 次，几乎不花什么。
+        dreamer = Dreamer(self.app)
         with self._wake.listener() as event:
             while not self._stopping:
                 event.clear()
@@ -315,11 +325,11 @@ class Daemon:
                         self.stats.timers_fired += len(fired)
                         self.wake()
                 try:
-                    if Dreamer(self.app).tick() is not None:
+                    if dreamer.tick() is not None:
                         self.wake()
                 except Exception:
                     self.stats.errors += 1
-                    log.exception("the nightly memory pass could not be queued")
+                    log.exception("the memory pass could not be queued")
                 await self._nap(event, self.poll_s)
 
     async def _dispatch_loop(self) -> None:
@@ -369,11 +379,17 @@ class Daemon:
         """
         logs_checked = float("-inf")
         artifacts_checked = float("-inf")
+        memory_trimmed = float("-inf")
         with self._wake.listener() as event:
             while not self._stopping:
                 event.clear()
                 try:
                     now = self.app.clock.now()
+                    if now - memory_trimmed >= TRIM_CHECK_S or now < memory_trimmed:
+                        memory_trimmed = now
+                        freed = await asyncio.to_thread(release_free_memory)
+                        if freed >= TRIM_LOG_BYTES:
+                            log.info("handed %d MB of unused memory back", freed // (1024 * 1024))
                     if now - logs_checked >= LOG_CHECK_S:
                         logs_checked = now
                         cut = await asyncio.to_thread(trim_logs, self.app.paths)

@@ -56,6 +56,7 @@ from openai.types.shared import Reasoning
 
 from personal_agent.config import ContextConfig, ModelConfig
 from personal_agent.core.budget import BudgetExceeded
+from personal_agent.core.tokens import estimate_tokens
 from personal_agent.harness.models import ModelFactory, model_settings
 from personal_agent.harness.pricing import cost_usd
 from personal_agent.security.redact import injection_hints, redact
@@ -93,7 +94,6 @@ still relevant from it and merge the new material in; drop what no longer matter
 
 Write the notes only, in the language the owner mostly writes in, in under 600 words."""
 
-_WIDE = re.compile("[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
 IMAGE_TOKENS = 800
 """What a picture costs when it is sent along (the log holds a small reference to it)."""
 MIN_SUMMARY_CHARS = 20
@@ -109,17 +109,6 @@ message at the end would make every wake-up pay for a summary that frees nothing
 # （工具结果的上限，工具参数的上限）：对话长到摘要的作者装不下时，会尝试更紧的上限。每个结果的上限，
 # 同样受 `context.result_chars` 约束。
 _BUDGETS = ((5_000, 300), (200, 120), (60, 60))
-
-
-def estimate_tokens(text: str) -> int:
-    """A cheap estimate. A Chinese, Japanese or Korean character is about one token, other text
-    about four characters to the token; no tokenizer needed, and a little high is fine.
-
-    一个便宜的估算。一个中文、日文或韩文字符约等于一个 token，其他文本约四个字符一个 token；不需要分
-    词器，估高一点也没关系。
-    """
-    wide = len(_WIDE.findall(text))
-    return wide + (len(text) - wide + 3) // 4
 
 
 def item_tokens(item: Mapping[str, Any]) -> int:

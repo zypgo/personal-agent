@@ -103,6 +103,27 @@ LIVE = Path(__file__).parent / "live"
 
 
 @pytest.fixture(autouse=True)
+def _no_ambient_keys(monkeypatch, request):
+    """A key or token a person has exported in their shell is theirs, not a test's: with
+    `OPENAI_API_KEY` set, the tests of "no key yet" fail, and a careless test would call the real
+    API with it. (Tests under `live/` are meant to reach the real API and bring their own.)
+
+    一个人在自己的 shell 里导出的密钥或令牌，是他自己的，不是某个测试的：设置了 `OPENAI_API_KEY`，
+    “还没有密钥”的那些测试就会失败，而一个粗心的测试会拿着它去调真实的 API。（`live/` 下的测试，本来
+    就是要连真实 API 的，自己带密钥。）
+    """
+    if LIVE in request.node.path.parents:
+        return
+    for name in (
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "TELEGRAM_BOT_TOKEN",
+        "GITHUB_WEBHOOK_SECRET",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _a_test_stays_on_this_machine(monkeypatch, request):
     """An offline test talks to servers it started itself, never to another machine and never to
     the agent somebody has running on the default ports (see `network_guard.py`).

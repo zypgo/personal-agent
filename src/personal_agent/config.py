@@ -87,11 +87,19 @@ class ModelCapabilities(_Section):
 
 
 class ModelConfig(_Section):
-    main: str = "gpt-6.1-sol"
+    main: str = "gpt-6.2-sol"
     """Conversations and background work."""
     fast: str = "gpt-6-luna"
-    """Cheap side jobs (summaries, guardian review, titles)."""
-    reasoning_effort: ReasoningEffort = "medium"
+    """Cheap side jobs (summaries, guardian review, titles). Not OpenAI's Fast mode: that is
+    `service_tier`, and it applies to `main` only."""
+    reasoning_effort: ReasoningEffort = "high"
+    """How hard `main` thinks. The side jobs always think `low`."""
+    service_tier: Literal["default", "fast", "priority"] | None = "fast"
+    """The service tier of `main`'s requests to OpenAI's own API. `fast` (the same as `priority`) is
+    Fast mode: quicker answers, at twice the price of `default`, the standard processing (how much
+    quicker depends on the model: OpenAI quotes "up to 2.5 times" for gpt-5.6-sol only). `None`
+    sends nothing, so the project's own setting in OpenAI's dashboard decides.
+    Never sent to another endpoint, and never for the side jobs (`fast`)."""
     reasoning_context: Literal["auto", "current_turn", "all_turns"] | None = None
     verbosity: Literal["low", "medium", "high"] | None = None
     base_url: str | None = None
@@ -148,6 +156,10 @@ class MemoryConfig(_Section):
     index_max_lines: int = Field(200, ge=10)
     """Only the first N lines of state/MEMORY.md are injected into every run."""
     index_max_bytes: int = Field(25_000, ge=1_000)
+    index_max_tokens: int = Field(3_000, ge=200)
+    """The index is cut off after about this many tokens (a rough count: a Chinese character is one).
+    It rides along on every request, so a long one costs on each of them. The tidy-up pass is told
+    how much of it is used, and `pa doctor` says when it is nearly full."""
     recent_messages: int = Field(5, ge=0, le=20)
     """How many of the messages you last sent the owner a background run is shown when it starts
     a new conversation, so that it does not tell them the same thing twice. 0 shows none."""
@@ -200,6 +212,15 @@ class DreamingConfig(_Section):
     """How much of the new conversation one pass reads; what does not fit waits for the next."""
     max_cost_usd: float = Field(0.30, gt=0)
     """One pass above this is stopped (never more than `budget.per_run_usd`)."""
+    catch_up_items: int = Field(200, ge=0)
+    """A busy day does not wait for the night: once this many new items are waiting and you have
+    been quiet for `catch_up_quiet_minutes`, an extra pass runs, so that what one night can read
+    never falls behind. 0 turns the extra passes off."""
+    catch_up_quiet_minutes: int = Field(30, ge=1)
+    catch_up_gap_hours: float = Field(3.0, ge=0.5)
+    """An extra pass starts no sooner than this after the pass before it (of either kind)."""
+    catch_up_max: int = Field(2, ge=0)
+    """Extra passes in one local day, at most."""
     max_deleted_files: int = Field(10, ge=1)
     max_deleted_share: float = Field(0.5, gt=0, le=1)
     """A pass that deletes more notes than this, or this share of all of them, is undone entirely."""
@@ -492,8 +513,9 @@ class MediaConfig(_Section):
     """Accept pictures from the owner and show them to the model."""
     max_image_bytes: int = Field(8_000_000, ge=100_000, le=20_000_000)
     images_in_context: int = Field(2, ge=0, le=10)
-    """Each request carries only the newest N pictures; older ones become a one-line note, so a
-    long conversation does not keep paying for (and re-uploading) every picture."""
+    """Each request carries the newest N pictures, and up to 2N between two batches of older ones
+    turning into a one-line note: a long conversation does not keep paying for (and re-uploading)
+    every picture, and the notes come in batches so the prompt cache survives most new pictures."""
     voice: bool = True
     """Turn voice messages into text with OpenAI speech-to-text before the agent sees them."""
     transcribe_model: str = "gpt-transcribe"
@@ -961,12 +983,13 @@ name = "栖序"
 # owner_name = "Your Name"
 # timezone = "Asia/Shanghai"     # IANA name; default: detected from this machine
 max_turns = 25                   # model calls per run before the harness stops it
-history_items = 400              # newest conversation items the model sees (the log keeps all)
+history_items = 400              # at most this many conversation items reach the model (the log keeps all)
 
 [model]
-main = "gpt-6.1-sol"             # conversations and background work
-fast = "gpt-6-luna"              # cheap side jobs (summaries, guardian review)
-reasoning_effort = "medium"      # none | minimal | low | medium | high | xhigh | max
+main = "gpt-6.2-sol"             # conversations and background work
+fast = "gpt-6-luna"              # cheap side jobs (summaries, guardian review); not OpenAI's Fast mode
+reasoning_effort = "high"        # none | minimal | low | medium | high | xhigh | max; the side jobs always use low
+service_tier = "fast"            # fast | default: OpenAI's Fast mode answers quicker for twice the price (main model, OpenAI's own API only)
 # reasoning_context = "all_turns"  # auto | current_turn | all_turns
 # base_url = "https://api.openai.com/v1"   # any OpenAI-compatible endpoint
 # api_key_env = "OPENAI_API_KEY"  # variable name, not its value; use a provider-specific name when needed
@@ -987,6 +1010,7 @@ max_files = 500
 view_max_chars = 16000
 index_max_lines = 200            # lines of memory/state/MEMORY.md injected into every run
 index_max_bytes = 25000
+index_max_tokens = 3000          # the index is cut off after about this many tokens (it rides along on every request)
 recent_messages = 5              # your last messages to the owner, shown to a background run so it does not repeat itself
 recent_message_chars = 400
 task_index_lines = 20            # unfinished task files (memory/state/tasks/) listed at the start of every run
@@ -1018,6 +1042,10 @@ enabled = true                    # a nightly pass that tidies memory from what 
 at = "03:30"                     # local time, once a day (a sleeping computer does it on waking)
 min_new_items = 20               # quiet days are skipped
 max_cost_usd = 0.30              # one pass is stopped above this
+catch_up_items = 200             # a busy day gets an extra pass once this much is waiting and you have gone quiet (0: never)
+# catch_up_quiet_minutes = 30    # how long you must have been quiet for it
+# catch_up_gap_hours = 3         # the least time between two passes
+# catch_up_max = 2               # extra passes in one day, at most
 
 [runtime]
 concurrency = 2                  # conversations worked on at once
@@ -1077,7 +1105,7 @@ enabled = true                   # offer what `pa skills install` put in ~/.pers
 
 [media]
 images = true                    # pictures you send are shown to the model
-images_in_context = 2            # each request carries only your newest N pictures
+images_in_context = 2            # each request carries your newest N pictures (up to 2N at times: old ones are noted in batches)
 voice = true                     # voice messages are turned into text first (OpenAI speech-to-text)
 transcribe_model = "gpt-transcribe"
 # transcribe_base_url = "https://api.openai.com/v1"  # independent speech endpoint; omitted = inherit model

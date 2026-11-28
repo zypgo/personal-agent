@@ -66,6 +66,8 @@ LAYOUT = "layout"
 """The way the prompt is laid out changed between the two requests."""
 MODEL = "model"
 """A different model answered: caches are not shared between models."""
+TIER = "tier"
+"""The request asked for another service tier: what one tier cached, the other cannot read."""
 PROVIDER = "provider"
 """Nothing on our side differs: the provider did not serve what it had stored."""
 
@@ -82,6 +84,7 @@ REASONS = (
     HISTORY,
     LAYOUT,
     MODEL,
+    TIER,
     PROVIDER,
 )
 
@@ -167,6 +170,7 @@ class Baseline:
     at: float
     input_tokens: int
     model: str
+    tier: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,6 +191,8 @@ class Pending:
     """The last request of the same kind (profile) in any conversation."""
     cause: str | None = None
     """What was done to the history on purpose since the request before (see `CacheWatch.rewrote`)."""
+    tier: str = ""
+    """The service tier the request asked for (empty: the standard one)."""
 
 
 def _slid(before: tuple[str, ...], now: tuple[str, ...]) -> bool:
@@ -249,6 +255,8 @@ def judge(pending: Pending, *, input_tokens: int, cached_tokens: int) -> tuple[s
         return None, 0
     if pending.at - before.at > LIFETIME_S:
         return IDLE, shortfall
+    if before.tier != pending.tier:
+        return TIER, shortfall
     why = changed(before.shape, pending.shape)
     if why in (HISTORY, WINDOW) and pending.cause:
         why = pending.cause
@@ -272,7 +280,16 @@ class CacheWatch:
         self.refused: set[str] = set()
         """Models that answered that they do not take cache breakpoints (see `layers.py`)."""
 
-    def before(self, *, session: str, profile: str, shape: Shape, at: float, model: str) -> Pending:
+    def before(
+        self,
+        *,
+        session: str,
+        profile: str,
+        shape: Shape,
+        at: float,
+        model: str,
+        tier: str = "",
+    ) -> Pending:
         """Call when a request is about to be sent.  请求即将发出时调用。"""
         return Pending(
             session=session,
@@ -283,6 +300,7 @@ class CacheWatch:
             before=self._sessions.get(session),
             profile_before=self._profiles.get(profile),
             cause=self._causes.get(session),
+            tier=tier,
         )
 
     def after(
@@ -301,7 +319,7 @@ class CacheWatch:
         答案回来时调用：把这次请求记下来，作为下一次的参照，并返回该记下的内容。
         """
         reason, lost = judge(pending, input_tokens=input_tokens, cached_tokens=cached_tokens)
-        baseline = Baseline(pending.shape, answered_at, input_tokens, pending.model)
+        baseline = Baseline(pending.shape, answered_at, input_tokens, pending.model, pending.tier)
         self._sessions[pending.session] = baseline
         self._sessions.move_to_end(pending.session)
         while len(self._sessions) > self.capacity:

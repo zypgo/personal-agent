@@ -13,6 +13,7 @@ Format and meaning: scripts/mutation/run.py.
 
 DR = "src/personal_agent/harness/dreaming.py"
 CP = "src/personal_agent/harness/compaction.py"
+TK = "src/personal_agent/core/tokens.py"
 SE = "src/personal_agent/core/sessions.py"
 TR = "src/personal_agent/core/transcript.py"
 HI = "src/personal_agent/tools/history.py"
@@ -39,24 +40,30 @@ M = [
     (
         "dr tick: the hour itself is too early",
         DR,
-        "if (local.hour, local.minute) < (hour, minute):",
-        "if (local.hour, local.minute) <= (hour, minute):",
+        "if (local.hour, local.minute) >= (hour, minute) and app.db.kv_get(LAST_DAY) != day:",
+        "if (local.hour, local.minute) > (hour, minute) and app.db.kv_get(LAST_DAY) != day:",
         TD,
     ),
     (
         "dr tick: minutes ignored",
         DR,
-        "if (local.hour, local.minute) < (hour, minute):",
-        "if local.hour < hour:",
+        "if (local.hour, local.minute) >= (hour, minute) and app.db.kv_get(LAST_DAY) != day:",
+        "if local.hour >= hour and app.db.kv_get(LAST_DAY) != day:",
         TD,
     ),
-    ("dr tick: every tick", DR, "if app.db.kv_get(LAST_DAY) == day:", "if False:", TD),
+    (
+        "dr tick: every tick",
+        DR,
+        "if (local.hour, local.minute) >= (hour, minute) and app.db.kv_get(LAST_DAY) != day:",
+        "if (local.hour, local.minute) >= (hour, minute):",
+        TD,
+    ),
     ("dr tick: day never marked", DR, "app.db.kv_set(LAST_DAY, day, now=now)", "pass", TD),
     (
         "dr tick: pause ignored",
         DR,
-        "        if self.paused():\n            return None\n        return self.enqueue(day=day)",
-        "        return self.enqueue(day=day)",
+        "            if self.paused():\n                return None\n            return self.enqueue(day=day)",
+        "            return self.enqueue(day=day)",
         TD,
     ),
     (
@@ -83,22 +90,22 @@ M = [
     (
         "dr enqueue: duplicate reported as new",
         DR,
-        "return None if added.duplicate else added.id",
-        "return added.id",
+        "        if added.duplicate:\n            return None\n        app.db.kv_set(LAST_QUEUED",
+        "        app.db.kv_set(LAST_QUEUED",
         TD,
     ),
     (
         "dr enqueue: no digest not handled",
         DR,
-        '        if digest is None:\n            return None\n        key = f"dream:{day}"',
-        '        key = f"dream:{day}"',
+        "        if digest is None:\n            return None\n        now = app.clock.now()\n",
+        "        now = app.clock.now()\n",
         TD,
     ),
     (
         "dr enqueue: day key never used",
         DR,
-        'key = f"dream:{day}" if day else f"dream:manual:{int(app.clock.now())}"',
-        'key = f"dream:manual:{int(app.clock.now())}"',
+        'key = f"dream:{day}" if day else f"dream:manual:{int(now)}"',
+        'key = f"dream:manual:{int(now)}"',
         TD,
     ),
     (
@@ -378,7 +385,7 @@ M = [
     (
         "da tick: dreamer never ticks",
         DA,
-        "if Dreamer(self.app).tick() is not None:",
+        "if dreamer.tick() is not None:",
         "if False:",
         TD,
     ),
@@ -420,7 +427,7 @@ M = [
     # ---- compaction ----------------------------------------------------------------------
     (
         "cp tokens: cjk not wide",
-        CP,
+        TK,
         "    return wide + (len(text) - wide + 3) // 4",
         "    return (len(text) + 3) // 4",
         TC,

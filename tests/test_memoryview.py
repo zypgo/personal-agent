@@ -11,6 +11,7 @@ from personal_agent.harness.cachewatch import LIFETIME_S
 from personal_agent.harness.memoryview import (
     MAX_AGE_S,
     MAX_NAMES,
+    SWEEP_EVERY_S,
     MemoryViews,
     Snapshot,
     describe_change,
@@ -210,3 +211,52 @@ def test_a_dropped_view_is_taken_again(views):
     resolve(views, now=1000.0)
     views.drop("s")
     assert resolve(views, index=INDEX + "\n- new", last=1001.0, now=1002.0).fresh
+
+
+# ---- clearing out what nobody can use ---------------------------------------------------------
+# ---- 清掉没人能用的 ----
+def rows(db) -> list[str]:
+    return [
+        r["key"] for r in db.query("SELECT key FROM kv WHERE key LIKE 'memview:%' ORDER BY key")
+    ]
+
+
+def look(views, session, now):
+    return views.resolve(session, index=INDEX, tasks=TASKS, epoch=0, last_activity=None, now=now)
+
+
+def test_a_snapshot_older_than_any_conversation_may_keep_is_removed(db, views):
+    look(views, "old", 1000.0)
+    look(views, "newer", 1000.0 + MAX_AGE_S - 60)
+    assert rows(db) == ["memview:newer", "memview:old"]
+
+    # a look at another conversation, long enough after, clears what is too old to be of use
+    look(views, "today", 1000.0 + MAX_AGE_S + SWEEP_EVERY_S)
+    assert rows(db) == ["memview:newer", "memview:today"]
+
+
+def test_the_sweep_is_asked_for_often_and_done_rarely(db, views):
+    start = 1_000_000.0
+    assert views.sweep(start) == 0  # nothing there yet; it counts as the sweep for this hour
+    db.kv_set("memview:ghost", "{}", now=start - 2 * MAX_AGE_S)
+    assert views.sweep(start + 60) == 0  # asked again a minute later: not done
+    assert "memview:ghost" in rows(db)
+    assert views.sweep(start + SWEEP_EVERY_S) == 1
+    assert "memview:ghost" not in rows(db)
+
+
+def test_the_sweep_leaves_other_keys_alone(db, views):
+    db.kv_set("maintenance:last", "{}", now=0.0)
+    db.kv_set("dream:pending:r1", "{}", now=0.0)
+    look(views, "a", 0.0)
+    assert views.sweep(10 * MAX_AGE_S) == 1
+    assert db.kv_get("maintenance:last") == "{}" and db.kv_get("dream:pending:r1") == "{}"
+
+
+def test_a_conversation_that_comes_back_after_its_snapshot_was_swept_just_takes_a_new_one(views):
+    first = look(views, "s", 0.0)
+    views.sweep(10 * MAX_AGE_S)
+    again = views.resolve(
+        "s", index=INDEX, tasks=TASKS, epoch=0, last_activity=10 * MAX_AGE_S - 5, now=10 * MAX_AGE_S
+    )
+    assert again.fresh and again.memory == first.memory

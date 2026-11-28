@@ -136,11 +136,11 @@ async def test_every_conversation_of_the_same_kind_sends_the_same_key(make_app):
     # 第一个条目的上下文块，点出了会话
     for call in model.calls:  # the context block of the first item names the session
         session = call.input[0]["content"].split("session: ")[1].split("\n")[0]
-        by_session[session] = call.model_settings.extra_args
+        by_session[session] = call.model_settings.extra_args["prompt_cache_key"]
     assert by_session == {
-        "work": {"prompt_cache_key": "personal-agent:full"},
-        "family": {"prompt_cache_key": "personal-agent:full"},
-        "timer:tea": {"prompt_cache_key": "personal-agent:scheduled"},
+        "work": "personal-agent:full",
+        "family": "personal-agent:full",
+        "timer:tea": "personal-agent:scheduled",
     }
 
 

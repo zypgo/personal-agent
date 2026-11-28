@@ -268,6 +268,22 @@ async def test_the_daemon_cuts_back_the_logs_nothing_else_rotates(make_app, cloc
         await eventually(lambda: len(calls) == 2, what="the next hour's look")
 
 
+async def test_the_daemon_hands_unused_memory_back_now_and_then(make_app, clock, monkeypatch):
+    monkeypatch.setattr(daemon_module, "UPKEEP_CHECK_S", 0.05)
+    monkeypatch.setattr(daemon_module, "TRIM_CHECK_S", 300.0)
+    calls: list[int] = []
+    monkeypatch.setattr(daemon_module, "release_free_memory", lambda: calls.append(1) or 0)
+    app = make_app(ScriptedModel([]), config=cfg())
+    async with running(app):
+        await eventually(lambda: len(calls) == 1, what="the first release")
+        await asyncio.sleep(
+            0.3
+        )  # a few minutes have not passed: not again / 没过几分钟：不再来一次
+        assert len(calls) == 1
+        clock.advance(301)
+        await eventually(lambda: len(calls) == 2, what="the next release")
+
+
 async def test_with_the_upkeep_switched_off_the_daemon_keeps_everything(
     make_app, clock, monkeypatch
 ):

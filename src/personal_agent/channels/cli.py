@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from rich.console import Console
-from rich.markdown import Markdown
 from rich.markup import escape
 
 from personal_agent.core.outbox import OutMessage
@@ -25,6 +24,11 @@ class CliChannel:
         if message.kind == "notice":
             console.print(f"[dim]{escape(text)}[/dim]")
         else:
+            # Imported when something is printed: the Markdown renderer and its parser are
+            # about 5 MB that a server nobody types into never needs.
+            # 要打印东西时才导入：Markdown 渲染器和它的解析器大约 5 MB，没人在上面打字的服务器永远用不上。
+            from rich.markdown import Markdown
+
             prefix = "[bold red]urgent[/bold red] " if message.urgency == "urgent" else ""
             if prefix:
                 console.print(prefix, end="")

@@ -113,4 +113,4 @@ async def test_the_other_kinds_of_call_and_the_models_get_their_own_tables(wired
 
     out = invoke("cache", "report").output
     assert "By kind of call" in out and "guardian" in out and "agent" in out
-    assert "By model" in out and "gpt-6-luna" in out and "gpt-6.1-sol" in out
+    assert "By model" in out and "gpt-6-luna" in out and app.config.model.main in out

@@ -109,23 +109,40 @@ def cache_key_for(profile: str) -> str:
     return f"personal-agent:{profile}"
 
 
+def wire_service_tier(configured: str | None) -> str | None:
+    """What goes into the request's `service_tier` for a configured tier. `fast` and `priority` are
+    the same thing (Fast mode was called Priority processing until 2026-07-30) and are sent as
+    `priority`, the name every model and gateway that has the tier understands. `default` and
+    nothing at all send nothing: standard processing, or whatever the project is set to.
+
+    配置的档，写进请求 `service_tier` 的是什么。`fast` 和 `priority` 是同一回事（Fast 模式在
+    2026-07-30 之前叫 Priority processing），都发成 `priority`，这是每个有这一档的模型和网关都认识的
+    名字。`default` 和什么都不配，都不发：标准处理，或者项目自己的设置。
+    """
+    return "priority" if configured in ("fast", "priority") else None
+
+
 def model_settings(
     cfg: ModelConfig,
     *,
     hosted_search: bool = False,
     cache_key: str | None = None,
     layered: bool = False,
+    service_tier: str | None = None,
 ) -> ModelSettings:
     """`hosted_search`: also return the sources of OpenAI's web searches, so the addresses the
     model was shown can be told apart from ones it made up (see `tools/urls.py`).
     `cache_key`: see `cache_key_for`; `None` leaves the SDK's own per-conversation key in place.
     `layered`: the request carries its own cache breakpoints (see `layers.py`). Those say how long
     each part is kept, so the older `prompt_cache_retention` setting is not sent next to them.
+    `service_tier`: the tier to ask for, already in the form of `wire_service_tier`. Only the main
+    model's runs pass one: the side jobs are small, and not every model has a Fast tier.
 
     `hosted_search`：同时返回 OpenAI 网页搜索的来源，这样展示给模型的地址，就能和它自己编出来的地址
     区分开（见 `tools/urls.py`）。`cache_key`：见 `cache_key_for`；`None` 表示保留 SDK 自己按对话生
     成的 key。`layered`：请求自带缓存断点（见 `layers.py`）。断点已经说明了每一部分保留多久，所以旧的
-    `prompt_cache_retention` 设置不会再跟着发。
+    `prompt_cache_retention` 设置不会再跟着发。`service_tier`：要的档，已经是 `wire_service_tier` 的
+    形式。只有主模型的运行会传：辅助的小任务很小，而且不是每个模型都有 Fast 档。
     """
     reasoning = Reasoning(effort=cfg.reasoning_effort)
     if cfg.reasoning_context is not None:
@@ -134,6 +151,11 @@ def model_settings(
     include = ["reasoning.encrypted_content"] if stateless_responses else []
     if hosted_search:
         include.append("web_search_call.action.sources")
+    extra: dict[str, Any] = {}
+    if cache_key:
+        extra["prompt_cache_key"] = cache_key
+    if service_tier:
+        extra["service_tier"] = service_tier
     return ModelSettings(
         reasoning=reasoning,
         verbosity=cfg.verbosity,
@@ -141,7 +163,7 @@ def model_settings(
         # Stateless mode: ask for encrypted reasoning so it can be replayed from our own log.
         # 无状态模式：要求返回加密的推理内容，这样就能从我们自己的日志重放它。
         response_include=include or None,
-        extra_args={"prompt_cache_key": cache_key} if cache_key else None,
+        extra_args=extra or None,
         prompt_cache_retention=cfg.prompt_cache_retention if cache_key and not layered else None,
         # Keep the provider's own usage record: it says how much of what was written is kept for
         # 12 hours and how much for 30 minutes, which the SDK's normalised usage leaves out.

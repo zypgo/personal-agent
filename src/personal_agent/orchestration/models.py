@@ -27,10 +27,6 @@ TASK_TERMINAL = frozenset({"succeeded", "failed", "cancelled", "expired", "revok
 MAX_RESULT_CHARS = 64_000
 MAX_PROMPT_CHARS = 32_000
 MAX_ARTIFACTS = 32
-# What a step must hand back when its owner wrote no acceptance criteria. A written answer is a
-# complete result; files are only for work that really produces them.
-# 负责人没写验收标准时，一步要交回的东西。文字就是完整的结果；只有确实会产出文件的活才需要文件。
-DEFAULT_ACCEPTANCE = "用文字把要的结果写清楚，并说明依据；只有任务明确要文件时才附文件。"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 _ENVIRONMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 
@@ -148,7 +144,11 @@ def steps_plan(value: Any) -> list[dict[str, Any]]:
                 "agent_id": identifier(item.get("agent_id"), "agent ID"),
                 "prompt": bounded_text(item.get("prompt"), "prompt", MAX_PROMPT_CHARS),
                 "depends_on": string_list(item.get("depends_on", []), "dependency"),
-                "acceptance": bounded_text(item.get("acceptance"), "acceptance criteria", 8_000),
+                # The result a step is expected to hand back. Optional: a step with none asks for
+                # a plain answer. 一步预期交回的结果。可以不写：没写，就是要一段直白的回答。
+                "acceptance": bounded_text(
+                    item.get("acceptance", ""), "expected result", 8_000, empty=True
+                ),
                 "required": required,
             }
         )

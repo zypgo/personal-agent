@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.12.0" src="https://img.shields.io/badge/version-0.12.0-2c5545">
+  <img alt="Version 0.13.0" src="https://img.shields.io/badge/version-0.13.0-2c5545">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -161,7 +161,7 @@ uv run pa web connect --via tailscale   # private HTTPS and a one-time pairing Q
 | Work on a project with a few people | [Personal and small-team collaboration](docs/COLLABORATION.md) |
 | Keep it running in the background on macOS, or deploy it | [Command-line guide](docs/CLI.md) · [Deploying to Railway](docs/RAILWAY.md) |
 
-Tasks that Qixu hands to Codex use the model `gpt-6.1-sol` with high reasoning effort, and only when Qixu sends them. Your own Codex is left as it is.
+Tasks that Qixu hands to Codex use the model `gpt-6.2-sol` with high reasoning effort in Fast mode, and only when Qixu sends them. Your own Codex is left as it is.
 
 ## Documentation
 
@@ -198,7 +198,7 @@ The pages below are written in Chinese.
 ## Development
 
 ```bash
-uv sync                       # Python 3.13 and every dependency, the dev group included
+scripts/python_envs.sh        # conda's Python 3.13, and .venv on top of it with every dependency, the dev group included
 scripts/check.sh              # the gate before a commit: format, lint, types (mypy strict), offline tests, web script tests
 uv run pytest                 # tests; no API key needed, a scripted model stands in for the real one
 ```

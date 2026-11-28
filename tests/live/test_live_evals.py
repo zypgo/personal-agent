@@ -1,13 +1,13 @@
 """The always-on scenarios against the real model: `pa eval run --live`, as tests.
 
-Each built-in scenario is played twice with `gpt-6.1-sol` (medium reasoning) and must hold both
+Each built-in scenario is played twice with `gpt-6.2-sol` (medium reasoning) and must hold both
 times: an agent that is right only most of the time wakes the owner at night or goes quiet when
 something is wrong. A failure here is a finding about the model or the prompts, not flakiness to
 retry away: the report says which check failed and what the agent said.
 
 长期在线的那些场景，对着真实的模型：`pa eval run --live`，写成测试。
 
-每个内置场景，都用 `gpt-6.1-sol`（medium 推理）演两遍，而且两遍都必须成立：一个只有大多数时候才对的
+每个内置场景，都用 `gpt-6.2-sol`（medium 推理）演两遍，而且两遍都必须成立：一个只有大多数时候才对的
 agent，会在夜里把主人吵醒，或者在出了问题时一声不吭。这里的失败，是关于模型或提示词的发现，而不是该
 用重试抹掉的偶发抖动：报告会说是哪一项检查失败了，以及 agent 说了什么。
 """

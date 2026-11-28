@@ -28,7 +28,7 @@ from personal_agent.core.runs import RunRecord
 from tooling import drain
 
 LIVE_HOME = Path(os.environ.get("PA_LIVE_HOME", "~/.personal-agent-livetest")).expanduser()
-MODEL = os.environ.get("PA_LIVE_MODEL", "gpt-6.1-sol")
+MODEL = os.environ.get("PA_LIVE_MODEL", "gpt-6.2-sol")
 EFFORT = "medium"
 
 SPENT: list[float] = []
@@ -49,7 +49,14 @@ def live_config(**sections: dict[str, Any]) -> Config:
     """
     base: dict[str, dict[str, Any]] = {
         "agent": {"name": "Sam", "owner_name": "Alex", "timezone": "Asia/Shanghai"},
-        "model": {"main": MODEL, "fast": MODEL, "reasoning_effort": EFFORT},
+        # Standard price: these tests measure the cache and the cost, not Fast mode (test_live_tier).
+        # 标准价：这些测试量的是缓存和费用，不是 Fast 模式（见 test_live_tier）。
+        "model": {
+            "main": MODEL,
+            "fast": MODEL,
+            "reasoning_effort": EFFORT,
+            "service_tier": "default",
+        },
         "budget": {"per_run_usd": 0.5, "daily_usd": 2.0},
     }
     for name, values in sections.items():

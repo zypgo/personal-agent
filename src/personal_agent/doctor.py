@@ -40,6 +40,7 @@ from personal_agent.harness.endpoints import (
 )
 from personal_agent.harness.pricing import is_known
 from personal_agent.maintenance import footprint, size
+from personal_agent.memory.store import index_tokens
 from personal_agent.paths import Paths
 from personal_agent.presence import LOCK_NAME, EngineLock
 
@@ -138,7 +139,30 @@ def _model_checks(cfg: Config) -> list[Check]:
         else:
             detail = f"{name}: no price on file, so cost estimates assume the highest rate"
             checks.append(Check(role, "warn", detail))
+    checks.append(_tier_check(cfg))
     return checks
+
+
+def _tier_check(cfg: Config) -> Check:
+    """Whether the conversation with the owner runs in OpenAI's Fast mode: quicker, at twice the
+    price. Only OpenAI's own Responses endpoint is asked for it, so a compatible server is told
+    why it is not.
+
+    和主人的对话是不是在 OpenAI 的 Fast 模式下跑：更快，价钱是两倍。只有 OpenAI 自己的 Responses
+    端点才会被要求，所以兼容服务会被告知为什么没有。
+    """
+    model = cfg.model
+    if model.service_tier not in ("fast", "priority"):
+        return Check("service tier", "ok", "standard")
+    if model.api != "responses" or not is_native_openai(model_endpoint(model).base_url):
+        return Check(
+            "service tier", "ok", "standard (Fast mode is only asked of OpenAI's own endpoint)"
+        )
+    return Check(
+        "service tier",
+        "ok",
+        "Fast mode for conversations with you (twice the price); timers and background work stay standard",
+    )
 
 
 def _cache_check(cfg: Config) -> Check:
@@ -257,6 +281,36 @@ def _preferences_check(paths: Paths) -> Check:
     return Check("preferences", "ok", str(paths.preferences_dir))
 
 
+def _index_check(paths: Paths, cfg: Config) -> Check:
+    """How full the memory index is: the one note every request carries, cut off after
+    `memory.index_max_tokens`.
+
+    记忆索引有多满：每个请求都带着的那一篇笔记，超过 `memory.index_max_tokens` 的部分会被切掉。
+    """
+    path = paths.state_dir / "MEMORY.md"
+    try:
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    except (OSError, UnicodeDecodeError) as exc:
+        return Check("memory index", "warn", f"{path.name} cannot be read: {exc}")
+    used, shown = index_tokens(text), cfg.memory.index_max_tokens
+    detail = f"about {used:,} of the {shown:,} tokens that go with every request"
+    if used > shown:
+        return Check(
+            "memory index",
+            "warn",
+            f"{detail}; the rest is cut off",
+            "The tidy-up pass shortens it; or ask the agent to condense MEMORY.md",
+        )
+    if used >= shown * 0.8:
+        return Check(
+            "memory index",
+            "warn",
+            f"{detail}, nearly full",
+            "The tidy-up pass shortens it; or ask the agent to condense MEMORY.md",
+        )
+    return Check("memory index", "ok", detail)
+
+
 def static_checks(paths: Paths) -> list[Check]:
     """Everything that can be known from the home directory alone, in the order a person would
     look: the home, then its settings, then what the settings point at. It stops where there is
@@ -289,6 +343,7 @@ def static_checks(paths: Paths) -> list[Check]:
         _sqlite_check(),
         _database_check(paths),
         _preferences_check(paths),
+        _index_check(paths, cfg),
     ]
 
 

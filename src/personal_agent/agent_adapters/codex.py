@@ -22,13 +22,16 @@ from personal_agent.agent_adapters.native_process import NativeProcess
 
 MAX_TEXT = 240_000
 
-# The model and the reasoning effort Qixu asks Codex for when it dispatches a task. They travel with
-# that task's own requests only; Codex's configuration is never read or changed, so a Codex session
-# the person starts themselves keeps whatever they chose there.
-# 栖序派活时向 Codex 要的模型和推理强度。它们只随该任务自己的请求发出；
-# 不读取也不修改 Codex 的配置，所以你自己打开的 Codex 会话仍用你在那里选的设置。
-DISPATCH_MODEL = "gpt-6.1-sol"
+# The model, the reasoning effort and the service tier Qixu asks Codex for when it dispatches a task.
+# They travel with that task's own requests only; Codex's configuration is never read or changed,
+# so a Codex session the person starts themselves keeps whatever they chose there. `priority` is
+# what Codex calls Fast mode on the wire: answered sooner, billed at twice the price.
+# 栖序派活时向 Codex 要的模型、推理强度和服务档。它们只随该任务自己的请求发出；
+# 不读取也不修改 Codex 的配置，所以你自己打开的 Codex 会话仍用你在那里选的设置。`priority` 是 Codex
+# 在传输层对 Fast 模式的叫法：回答更快，按两倍的价钱计费。
+DISPATCH_MODEL = "gpt-6.2-sol"
 DISPATCH_EFFORT = "high"
+DISPATCH_TIER = "priority"
 
 COMMAND_APPROVAL = "item/commandExecution/requestApproval"
 FILE_APPROVAL = "item/fileChange/requestApproval"
@@ -216,10 +219,10 @@ class CodexRPC:
 class CodexProvider:
     """Runs one Codex turn per claimed task.
 
-    `model` and `effort` are sent with this task's own requests and nowhere else. Left as `None`,
-    nothing is named and Codex uses its own setting.
+    `model`, `effort` and `service_tier` are sent with this task's own requests and nowhere else.
+    Left as `None`, nothing is named and Codex uses its own setting.
 
-    `model` 和 `effort` 只随这个任务自己的请求发出，不写入别处；为 `None` 时不指定，
+    `model`、`effort` 和 `service_tier` 只随这个任务自己的请求发出，不写入别处；为 `None` 时不指定，
     由 Codex 用它自己的设置。
     """
 
@@ -229,10 +232,12 @@ class CodexProvider:
         *,
         model: str | None = None,
         effort: str | None = None,
+        service_tier: str | None = None,
     ) -> None:
         self.command = tuple(command)
         self.model = model
         self.effort = effort
+        self.service_tier = service_tier
 
     async def run(
         self, request: NativeRequest, callbacks: NativeCallbacks, cancel: asyncio.Event
@@ -347,6 +352,7 @@ class CodexProvider:
                     "clientUserMessageId": request.run_id,
                     **({"model": self.model} if self.model else {}),
                     **({"effort": self.effort} if self.effort else {}),
+                    **({"serviceTier": self.service_tier} if self.service_tier else {}),
                 },
             )
             turn_id = str(started_turn["turn"]["id"])

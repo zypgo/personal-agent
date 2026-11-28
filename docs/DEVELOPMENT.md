@@ -1,11 +1,26 @@
 # 开发环境
 
+## Python 来自 conda
+
+这台机器上的 Python，统一由 conda 管理：每个版本一个环境，叫 `personal-agent-py313`、`personal-agent-py311`，里面只有解释器。依赖不放在 conda 环境里，仍然由 `uv.lock` 决定，装在项目的 `.venv` 里，`.venv` 建在 `.python-version` 写的那个解释器上（现在是 3.13）。
+
+`scripts/python_envs.sh` 做这几件事：环境不存在就建，`.venv` 不在 conda 的解释器上就按锁文件重建，需要别的版本时给出它的路径。`scripts/check.sh --python 3.11` 也是通过它拿 3.11 的解释器。
+
+uv 只负责装包，不自己下载 Python，也不优先用自带的。这是写在用户级配置 `~/.config/uv/uv.toml` 里的两行：
+
+```toml
+python-preference = "only-system"
+python-downloads = "never"
+```
+
+所以在别的项目里，`uv sync` 找不到对应版本的解释器时会报错，而不是悄悄下载一个：先 `conda create -n 名字 python=3.13` 再激活那个环境，或者用 `--python` 指一个路径。没有装 conda 的机器（比如 CI）不受这份配置影响，照常让 uv 自己找。
+
 ## 准备和检查
 
 ```bash
-uv sync                       # Python 3.13 加全部依赖（含开发组）
+scripts/python_envs.sh        # conda 的 Python 3.13 环境，加上建在它上面的 .venv（依赖按 uv.lock 装，含开发组）；不是第一次，就什么都不做
 scripts/check.sh              # 提交前要过的一关：格式、lint、类型（mypy strict）、全部离线测试、网页脚本测试；--fast 不跑测试
-scripts/check.sh --python 3.11   # 在声明的最低 Python 版本上跑整套测试（用私有环境，不动 .venv）
+scripts/check.sh --python 3.11   # 在声明的最低 Python 版本上跑整套测试（解释器来自 conda，用私有环境，不动 .venv）
 uv run pytest                 # 测试（不需要 API key，模型由脚本化的 ScriptedModel 代替；有没关掉的文件或连接，测试就算失败）
 HYPOTHESIS_PROFILE=ci uv run pytest tests -n 4          # 属性测试用固定的随机用例，红了能重现（scripts/check.sh 用的就是这个）
 HYPOTHESIS_PROFILE=thorough uv run pytest tests -n 4    # 同样的属性，多跑很多组随机用例

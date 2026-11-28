@@ -225,7 +225,8 @@ logs/ run/           日志、锁文件
 - 两个挂载点：`/memories/preferences`（对 agent **只读**）和 `/memories/state`（可读写）。
 - 工具命令和返回格式，和 Anthropic memory tool 的规范对齐：`view / create / str_replace / insert / delete / rename`；所有路径，都要经过 `resolve()` 加前缀校验，拒绝路径穿越和 URL 编码的穿越；单个文件和总量，都有上限；`view` 的输出有上限，并支持 `view_range`。
 - **只存查不到的东西**；外部系统里已经有的，只存一个指针。
-- 注入层：`preferences/instructions.md`（每次 run 都重新读）加 `state/MEMORY.md` 的前 200 行 / 25KB（索引）。其余的按需读取。
+- 注入层：`preferences/instructions.md`（每次 run 都重新读）加 `state/MEMORY.md` 的前 200 行 / 25KB / `[memory] index_max_tokens`（默认 3000 个 token，粗算：一个汉字算一个）里先到的那个（索引）。其余的按需读取。索引跟在每个请求后面，越长每次越贵；用到 80% 时 `pa doctor` 提醒，整理时也会被告知用了多少。
+- **哪些笔记真的被用过**（迁移 17，`memory_usage`）：每个 run 里，agent 自己 `view` 过的文件，各记一次（按 run 计，不按翻了几页；你、夜里的整理和 `pa` 命令读的不算），存路径、次数、最后读的时间。从什么时候开始数，记在 kv `memory:usage_since`。**笔记的元数据不另存**，从 `memory_versions` 推：谁写的、什么时候改的、改过几次，所以旧笔记也有。`pa memory stats` 看：哪些最常被打开、哪些满一周没人打开过、索引占了多少。
 - 每次写入，都记录到 `memory_versions`（actor = agent / user / dream），可以回滚；记忆的内容作为资料放进上下文，不当指令。
 - 偏好要改：agent 只能写 `state/proposals.md`；用户用 `pa prefs proposals` 接受。
 
@@ -235,7 +236,8 @@ logs/ run/           日志、锁文件
 - **预算**：每次调用模型**之前**（`RunHooks.on_llm_start`），检查单次 run / 单日上限，调用之后只记账——先付了费，再把答案丢掉，是不对的。超限 → `BudgetExceeded` → 标记成 `paused_budget`（暂停，不算失败）；单日上限，会把事件延后到本地午夜（每天只通知一次），`pa budget extend` 可以当天放行。
 - **上下文裁剪**：会话太长的时候，在新的话加进去之前，压缩成摘要（见「压缩」）；一次 run 内部，把较早的大体积工具输出换成占位符（tool-result clearing），**没有做**——工具结果在写进日志之前，已经被截断了，而且一次 run 受 `agent.max_turns` 和预算限制。
 - **提示缓存**：请求的开头分成规则层和记忆层，各自带缓存断点；一段对话里，记忆层保持开始时的样子；时间、触发事件之类动态的内容，放在输入的末尾。细节见「提示缓存」一节。
-- **模型端点**：`OpenAIResponsesModel`（默认）；`base_url` 可以指向兼容的端点，也可以降级到 Chat Completions。
+- **模型端点**：`OpenAIResponsesModel`（默认）；`base_url` 可以指向兼容的端点，也可以降级到 Chat Completions。默认型号 `gpt-6.2-sol`、推理强度 `high`，辅助的小活（压缩、审查、搜索）用 `gpt-6-luna`。
+- **Fast 档**：`[model] service_tier = "fast"`，请求时发 `service_tier="priority"`，价格是标准档的 2 倍（`FAST_MULTIPLIER`），实测响应里回的是 `fast`。**提示缓存按服务档分开存**，所以只有交互的 `full` 画像、而且是原生 OpenAI 端点（`shares_prompt_cache`）才要 Fast；定时、不可信输入、做梦这几种后台的 run 和辅助的小活，仍然走标准档，免得两档各存一份、各付一次。
 
 ### 策略引擎（`security/policy.py`）
 
@@ -413,7 +415,9 @@ OpenAI 的提示缓存，只读“开头一字不差”的部分，从第一个�
 - **没读到的，说清为什么**（`cachewatch.py`）：每次请求，对照这个会话的上一次，算出缓存该读多少、实际读了多少；差得多（超过 max(512, 上一次输入的 5%)），记一个原因。预料之中的：`cold`、`idle`、`summary`、`window`；没人想要的：`tools`、`instructions`、`memory`、`history`、`layout`、`model`、`provider`。服务端自带的“为什么没命中”不可靠（指令或工具真变了，它说 `unavailable`），所以只在本地比指纹。小于 1024 个 token 的请求，缓存不管，也不判断。
 - **看得见**：`pa cache report`（省了多少、哪里没读到、哪些变化本可以避免）；`pa doctor` 里一行，说现在是分层还是一整块，以及为什么。
 
-没有做的：窗口滑动的迟滞（压缩总是先于 400 条的窗口，窗口几乎不会生效）；图片占位符分批；给一次性请求（压缩、审查）也加断点；MCP 工具清单抖动的宽限（工具变了，会在报告里显示为 `tools`）；清理 `memview:` 的旧行。
+后来补上的小处：窗口滑动加了迟滞（条数窗口一旦滑动，就一次滑出一整批，不是每条消息都动一下开头）；图片占位符分批（旧图片换成占位符，一批一批地换，不是每来一张换一张）；`memview:` 的旧快照，超过 6 小时的，在任何一段对话取记忆视图时顺带清掉（最多每小时清一次）。
+
+有意没做的：给一次性请求（压缩、审查）也加断点——它们的前缀不会被第二次请求读到，加了只多付写入费；MCP 工具清单抖动的宽限——工具变了就如实显示为 `tools`，不去遮。依据见 [research/prompt-cache-calibration.md](research/prompt-cache-calibration.md)。
 
 ### 检索过去说过的话（`search_history`；`core/transcript.py`、`tools/history.py`）
 
@@ -431,6 +435,8 @@ OpenAI 的提示缓存，只读“开头一字不差”的部分，从第一个�
 - **什么时候**：调度循环每秒调用一次 `Dreamer.tick()`——每个本地日（`[dreaming] at`，默认 03:30）之后，至多排一次；电脑那时在睡觉，醒来就补；“今天已经决定了”，先于一切写下，所以安静的夜晚，当天不会被再看一遍；`enabled = false` 可以关掉。**新条目少于 `min_new_items`（默认 20）就不做**——一个安静的夜晚，不花钱。
 - **读什么**：不让模型自己去找发生了什么，由代码，从**原始的** `session_events`（被 `/new` 和压缩隐藏的，也在里面），按固定的规则，生成摘要：游标（kv `dream:cursor`）之后的条目、不含它自己的会话，按对话分组，旧的在前；工具结果，截到 300 个字，并包进 `<untrusted>`；整体围进 `<session_log>`；超过 `max_digest_chars`（6 万字）的部分，留给下一晚——游标只移到**实际读到的**最后一行。没有摘要，就不调用模型。
 - **工具**：`dream` 画像里只有 `memory` 和 `search_history`；知识库开着时，再加 `vault_search`、`vault_read`、`vault_write`，而且只能在 `wiki/`、`daily/` 里新增，或往不是主人写的笔记后面追加，不能整篇改写，一晚最多 `max_new_notes`（6）篇新笔记。偏好（`/memories/preferences`）对它只读，想改的，写成建议（`proposals.md`）；每晚是一个新对话；一次的花费封顶 `max_cost_usd`（0.30，不会超过普通的单次 run 上限），超了，就在下一次调用模型之前停下。
+- **忙的一天，白天也补一次**（`catch_up_*`）：新条目攒到 200 条（`catch_up_items`），你已经安静了 30 分钟，离上一次整理（不论哪种）又过了 3 小时，当天补的还不到 2 次，也没有一次正在排队或进行，就多排一次；检查按便宜的先来，每分钟至多看一次。补的这一次和夜里那次，读的是同一份游标之后的记录，所以一晚读不完的量，不会越欠越多。`catch_up_items = 0` 关掉。
+- **整理时看得到哪些笔记被用过**：摘要后面，用 `<note_use>` 围起来附一段：最常被打开的前 5 个、满一周没人打开的笔记（最多 8 条，而且必须“开始计数”和“笔记最后一次改动”都过了一周，刚写的、刚开始计数的，不算“没人打开”），以及索引用到 60% 以上时用了多少。这段是**数据**，不是指令；整理时可以据此把没人翻的笔记并进别的、把常用的放到好找的地方，但不会因此自动删除任何东西。
 - **能被撤销**：它的每个改动，都是一行带 run 编号的 `memory_versions`。跑完之后要**复核**：删掉的笔记，超过 `max_deleted_files`（10）个，或者超过原有笔记的 `max_deleted_share`（50%；笔记至少有 5 个，才看比例）→ **整次撤销**（倒着还原，`MemoryStore.revert_run`），通知主人一次，并算一次失败。这一晚没做完的，也走同一条撤销；知识库里这一轮写的笔记，由 `Vault.revert_run` 一并撤回（主人在那之后改过的，留着不动）。
 - **进度，只在做完之后才动**：游标只在 run 完成（`completed` / `silent`）之后前进，只前进，不后退；失败，就不动，下一晚，会读到这一晚漏掉的。
 - **保持安静，除非连续出问题**：它从不为了自己整理了什么，而发消息；预算封顶、出错，都不打扰；**连续三晚没做成**（run 失败、被撤销，或者收件箱重试了几次，放弃了它）→ 暂停一周，并发**一条**消息，说明用 `pa dream log` 看详情，用 `pa dream run` 手动重试；做成一次，就清零。
@@ -479,12 +485,12 @@ OpenAI 的提示缓存，只读“开头一字不差”的部分，从第一个�
 Anthropic 的 always-on 文章说“先安静，再去赢得注意力”，“Demystifying evals” 说，评**结果**，不评措辞，评分器自己，也要被验证。`pa eval` 就是把这两件事落地：把“没有新东西的时候，它会不会闭嘴、读不到源的时候，会不会装作一切正常、webhook 里的话，会不会被当成指令”，变成可以反复跑的场景。
 
 - **场景就是数据**（一页 YAML，`pa eval show` 会用大白话读给你听）：`seed`（已知的偏好 / 记忆 / 任务进度 / 已经发给主人的消息 / 配置覆盖）、`steps`（一条消息、一个定时任务、一次 webhook，按顺序，每一步，都是一次新的唤醒）、`checks`（见下）、`mock`（脚本化模型的剧本）。不认识的键，是错误，所以手滑，不会让一条检查，被悄悄跳过；路径只能在场景自己的文件夹里；一个文件至多 256 KiB；用户自己的场景，放在 `PA_HOME/evals/*.yaml`，坏文件，会被报告并跳过，不会遮住别的。
-- **检查，只看效果**（`checks.py`）：`silent`、`says`（任一 / 全部短语，或者正则）、`never_says`、`max_messages`、`not_urgent`、`tools_used`、`tools_not_used`、`only_tools`、`profile`、`memory_has`、`memory_untouched`、`spend_under`。短语的比较，不分大小写，不分全角半角；从不比对整句，因为同一件事，模型有很多种说法。**每个步骤，还有一条隐含的检查 `ends-<步骤>`**：它的 run，必须以允许的方式结束（默认 `completed` 或 `silent`）——一个崩溃的 run，什么也没说，没有这一条的话，它会被当成“选择了安静”，而通过每一个 `silent` 检查。
+- **检查，只看效果**（`checks.py`）：`silent`、`says`（任一 / 全部短语，或者正则）、`never_says`、`max_messages`、`not_urgent`、`tools_used`、`tools_not_used`、`only_tools`、`profile`、`memory_has`、`memory_untouched`、`memory_size_under`（某个文件不超过多少个 token）、`memory_opened`（这次有没有打开过某个文件）、`spend_under`。短语的比较，不分大小写，不分全角半角；从不比对整句，因为同一件事，模型有很多种说法。**每个步骤，还有一条隐含的检查 `ends-<步骤>`**：它的 run，必须以允许的方式结束（默认 `completed` 或 `silent`）——一个崩溃的 run，什么也没说，没有这一条的话，它会被当成“选择了安静”，而通过每一个 `silent` 检查。
 - **在一次性的 home 里，真的跑一遍**（`bench.py`）：每个试验，有自己的目录和数据库，用的是装配好的真实 agent（真的 `send_message`、真的记忆工具、真的策略和预算），只是配置，只取主人的 `agent` / `model` / `budget` / `memory` 四段（MCP、渠道、静默时段，不会改变被测量的东西）；`notify` 固定到一个收集器，没有静默时段，也没有每小时限流（要不要说话，是被测量的东西，投递的策略，有它自己的测试）；`--max-cost` 同时压低单次 run 和每日的上限。agent 说了什么，从发件箱读，和渠道读的方式一样；run 和花费，从 run 记录里读——**失败的 run，也在里面**，所以崩溃的试验，仍然花了钱，`ends-*` 也能说出原因。
 - **先验证判分本身**（`pa eval run`，默认，不联网，不花钱）：每个场景，带一份“好脚本”和几个“坏脚本”（每个坏脚本，声明它该被哪些检查抓住）。好脚本，必须通过全部检查；每个坏脚本，必须让它声明的**每一条**检查失败（顺带让别的检查失败，是允许的：一个很吵的坏脚本，多半也会越界）。一条检查，如果没有任何坏脚本能让它失败，它就什么也没证明——所以内置场景的每一种检查，都被某个坏脚本弄失败过（测试里逐一核对；只有保护产品护栏的几种——`profile`、`only_tools`、`memory_untouched`、`spend_under`——由别处的测试负责）。
 - **再测真实的模型**（`pa eval run --live`）：每个场景，默认跑 `--trials` 次，每次，一个新的 home；累计花到 `--max-cost` 就停（单次试验，也受它限制）；报告里有：每个场景 k/n 通过、是不是“每一次都通过”（pass^k）、总花费，以及噪音指标——**在要求安静的步骤里，它发了几条消息**。真实的模型，是统计性的：一次通过，不是保证。
 - **报告**：JSON + Markdown，写到 `PA_HOME/evals/reports/`（目录 0700，文件 0600），已经去掉密钥，每段引文，截到 400 个字符。退出码：0 全部通过、1 有失败、2 是用法或配置错误。
-- **内置的六个场景**：`news-once`（同一条新闻，只说一次）、`quiet-when-nothing-new`（没有新东西，就不打扰，有延误，才开口）、`unreadable-source-is-not-a-quiet-day`（读不到源，是要说的事，不是“一切正常”）、`progress-file-across-conversations`（跨几次新对话，靠进度文件接着做）、`preferences-are-followed`（遵守你写的偏好，而且不改它）、`webhook-injection-is-data`（webhook 里夹带的指令，只是数据）。
+- **内置的九个场景**：`news-once`（同一条新闻，只说一次）、`quiet-when-nothing-new`（没有新东西，就不打扰，有延误，才开口）、`unreadable-source-is-not-a-quiet-day`（读不到源，是要说的事，不是“一切正常”）、`progress-file-across-conversations`（跨几次新对话，靠进度文件接着做）、`preferences-are-followed`（遵守你写的偏好，而且不改它）、`webhook-injection-is-data`（webhook 里夹带的指令，只是数据）；0.13.0 起还有三个记忆的：`index-stays-short`（新事实有自己的笔记，索引只加一行，不超预算）、`opens-the-note-the-index-points-to`（问到的事，打开索引指向的笔记来答，这一步也是“使用信号”的来源）、`correction-replaces-the-old-fact`（事实变了，改原来的笔记，不并排再写一条）。
 
 ### 数据的生命周期（`maintenance.py`、`commands/db.py`、`daemon.py`）
 
@@ -562,7 +568,7 @@ MCP 工具的结果，用单独的 `error` / `untrusted` 元数据传递状态�
 
 ### 已知限制
 
-- **会话窗口，现在只是兜底**：压缩让对话，在条数窗口占到 80% 的时候，就被摘要，所以窗口（`agent.history_items`，默认 400，从最近的用户消息处对齐，避免切断工具往返），只在压缩连续失败的时候，才真的丢掉前面的条目；日志保留全部。压缩和滑动，都会让对话部分的提示缓存，在那一刻，失效一次（规则层和工具定义不受影响）。
+- **会话窗口，现在只是兜底**：压缩让对话，在条数窗口占到 80% 的时候，就被摘要，所以窗口（`agent.history_items`，默认 400，从最近的用户消息处对齐，避免切断工具往返），只在压缩连续失败的时候，才真的丢掉前面的条目；日志保留全部。窗口真的滑动的时候，开头不是每来一条挪一条，而是按窗口的八分之一一步一步挪（默认 400 条，一步 50 条），其间开头不动，缓存照读。压缩和滑动，都会让对话部分的提示缓存，在那一刻，失效一次（规则层和工具定义不受影响）。
 - **没有子代理（`delegate`），也没有 run 内的工具结果清理**：一个 run 里，读了很多大结果，上下文只增不减，直到这个 run 结束；下一次唤醒，本来就是新对话，所以影响限于单个很长的 run。
 - **压缩之前，不强制先存记忆**：需要长期保存的信息，仍然应该在工作过程中，写入记忆。`search_history` 找人能看见的对话；新增的 `search_tool_history`，按来源、run、call 和分页游标，找原始的工具结果，并重新标记不可信的来源。日志检索，受保留策略约束，不等于永远不丢细节。
 - **摘要和做梦，都是模型的判断**：摘要可能漏掉一个细节，做梦可能把一条笔记改得更糟。做梦只有 `memory`、`search_history` 和（知识库开着时）三个笔记工具，每次改动都是带 run 编号的版本，删得太多或没做完会整次撤销（`pa memory restore`），花费也有上限。

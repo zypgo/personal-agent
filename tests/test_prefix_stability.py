@@ -31,7 +31,9 @@ from personal_agent.memory.store import Actor
 from personal_agent.tools.base import Category, ToolDef
 from tooling import Spy, drain, install
 
-LAYERED_CONFIG = Config(model=ModelConfig(cache_layout="layered"))
+# Standard price, so these tests are about the prefix and nothing else (Fast mode has its own file).
+# 标准价，这样这些测试只关心前缀（Fast 模式有自己的测试文件）。
+LAYERED_CONFIG = Config(model=ModelConfig(cache_layout="layered", service_tier="default"))
 
 
 class OpenAILike(ScriptedModel):
@@ -124,7 +126,11 @@ async def test_a_model_that_is_not_openai_keeps_one_block_by_default(make_app):
 
 async def test_a_layered_request_does_not_ask_for_the_older_retention_setting(make_app):
     model = OpenAILike([[assistant_message("hi")]])
-    config = Config(model=ModelConfig(cache_layout="layered", prompt_cache_retention="24h"))
+    config = Config(
+        model=ModelConfig(
+            cache_layout="layered", prompt_cache_retention="24h", service_tier="default"
+        )
+    )
     app = make_app(model, config=config)
     app.inbox.add(owner_message("hello"))
     await drain(app)

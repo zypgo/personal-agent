@@ -6,7 +6,15 @@ FROM python:3.12-slim-bookworm AS builder
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY src/ ./src/
-RUN pip install --no-cache-dir uv==0.13.6 && uv sync --frozen --no-dev --no-editable
+# Bytecode is compiled here, once, and without the column tables that only the carets in a
+# traceback use. The running container never writes bytecode (PYTHONDONTWRITEBYTECODE below), so
+# without this every start would compile everything from source, and what that leaves behind stays
+# in memory for as long as the service runs: about 5 MB of the 147 that an idle service takes.
+# 字节码在这里一次编译好，并且不带只有回溯里的插入符才用的列号表。运行中的容器从不写字节码（见下面的
+# PYTHONDONTWRITEBYTECODE），所以不这样做的话，每次启动都要把一切从源码编译一遍，而它留下的东西会在服务
+# 运行期间一直占着内存：一个空闲的服务占用的 147 MB 里，大约有 5 MB。
+RUN pip install --no-cache-dir uv==0.13.6 \
+    && PYTHONNODEBUGRANGES=1 uv sync --frozen --no-dev --no-editable --compile-bytecode
 
 FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssh-client \
@@ -19,6 +27,7 @@ COPY --from=restic /usr/bin/restic /usr/local/bin/restic
 COPY docs/licenses/restic-BSD-2-Clause.txt /usr/share/doc/restic/LICENSE
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONNODEBUGRANGES=1 \
     PYTHONUNBUFFERED=1 \
     PA_HOME=/data \
     PA_CONTROL_ONLY=1

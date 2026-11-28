@@ -240,7 +240,7 @@ def host(
     model: Annotated[
         str | None,
         typer.Option(
-            help="Codex only: the model for the tasks Qixu dispatches (default gpt-6.1-sol; "
+            help="Codex only: the model for the tasks Qixu dispatches (default gpt-6.2-sol; "
             "'default' leaves it to Codex). Codex's own settings are never changed."
         ),
     ] = None,
@@ -249,6 +249,13 @@ def host(
         typer.Option(
             help="Codex only: the reasoning effort for those tasks (default high; "
             "'default' leaves it to Codex)."
+        ),
+    ] = None,
+    tier: Annotated[
+        str | None,
+        typer.Option(
+            help="Codex only: the service tier for those tasks (default fast, which answers "
+            "sooner at twice the price; 'default' leaves it to Codex)."
         ),
     ] = None,
 ) -> None:
@@ -271,7 +278,7 @@ def host(
         )
         raise typer.Exit(1)
     try:
-        native = provider_for(provider, executable, model=model, effort=effort)
+        native = provider_for(provider, executable, model=model, effort=effort, tier=tier)
     except BridgeError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from None

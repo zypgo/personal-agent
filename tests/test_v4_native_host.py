@@ -23,6 +23,7 @@ from personal_agent.agent_adapters.codex import (
     COMMAND_APPROVAL,
     DISPATCH_EFFORT,
     DISPATCH_MODEL,
+    DISPATCH_TIER,
     FILE_APPROVAL,
     CodexProvider,
     approval_text,
@@ -32,6 +33,8 @@ from personal_agent.agent_adapters.host import (
     AgentHost,
     _worth_sending,
     exclusive_lock,
+    native_brief,
+    owner_request,
     provider_for,
 )
 from personal_agent.agent_adapters.host_protocol import NativeCallbacks, NativeRequest
@@ -732,16 +735,22 @@ def check_against_official_schema(method, params):
     jsonschema.validate(params, schema)
 
 
-async def test_a_dispatched_codex_task_names_its_model_and_effort_with_its_own_requests(tmp_path):
+async def test_a_dispatched_codex_task_names_its_model_effort_and_tier_with_its_own_requests(
+    tmp_path,
+):
     cb, _, _ = callbacks(decision="允许")
     command = (sys.executable, str(FIXTURE), "codex_permission", str(tmp_path / "wire.jsonl"))
-    await CodexProvider(command, model="gpt-6.1-sol", effort="high").run(
+    await CodexProvider(command, model="gpt-6.2-sol", effort="high", service_tier="priority").run(
         NativeRequest("fixture", tmp_path, tmp_path, "run_a"), cb, asyncio.Event()
     )
     sent = wire_requests(tmp_path)
-    assert sent["thread/start"]["model"] == "gpt-6.1-sol"
-    assert sent["turn/start"]["model"] == "gpt-6.1-sol"
+    assert sent["thread/start"]["model"] == "gpt-6.2-sol"
+    assert sent["turn/start"]["model"] == "gpt-6.2-sol"
     assert sent["turn/start"]["effort"] == "high"
+    # The tier rides with the turn, which is where Codex reads it for "this turn and the ones after".
+    # 服务档跟着这一轮走：Codex 从这里读“这一轮和之后的各轮”该用哪一档。
+    assert sent["turn/start"]["serviceTier"] == "priority"
+    assert "serviceTier" not in sent["thread/start"]
     for method, params in sent.items():
         check_against_official_schema(method, params)
 
@@ -754,26 +763,38 @@ async def test_a_codex_provider_that_is_given_nothing_names_nothing(tmp_path):
     for params in wire_requests(tmp_path).values():
         assert "model" not in params
         assert "effort" not in params
+        assert "serviceTier" not in params
 
 
-def test_only_codex_gets_a_model_and_an_effort_and_only_when_dispatching():
-    assert (DISPATCH_MODEL, DISPATCH_EFFORT) == ("gpt-6.1-sol", "high")
+def test_only_codex_gets_a_model_an_effort_and_a_tier_and_only_when_dispatching():
+    assert (DISPATCH_MODEL, DISPATCH_EFFORT, DISPATCH_TIER) == ("gpt-6.2-sol", "high", "priority")
     ours = provider_for("codex")
-    assert (ours.model, ours.effort) == (DISPATCH_MODEL, DISPATCH_EFFORT)
+    assert (ours.model, ours.effort, ours.service_tier) == (
+        DISPATCH_MODEL,
+        DISPATCH_EFFORT,
+        DISPATCH_TIER,
+    )
     # "default" hands the choice back to Codex; anything else is passed on as written.
     # “default” 把选择交还给 Codex；别的任何值，都按写的原样传过去。
-    own = provider_for("codex", model="Default", effort="default")
-    assert (own.model, own.effort) == (None, None)
-    other = provider_for("codex", model="gpt-6.2-sol", effort="xhigh")
-    assert (other.model, other.effort) == ("gpt-6.2-sol", "xhigh")
+    own = provider_for("codex", model="Default", effort="default", tier="Default")
+    assert (own.model, own.effort, own.service_tier) == (None, None, None)
+    other = provider_for("codex", model="gpt-6.2-sol", effort="xhigh", tier="flex")
+    assert (other.model, other.effort, other.service_tier) == ("gpt-6.2-sol", "xhigh", "flex")
+    # Codex's own name for Fast mode on the wire is `priority`; both spellings are accepted.
+    # Codex 在传输层给 Fast 模式起的名字是 `priority`；两种写法都认。
+    assert provider_for("codex", tier="fast").service_tier == "priority"
+    assert provider_for("codex", tier="priority").service_tier == "priority"
     for bad in ("", "gpt 6", "x;y", "-model", "a" * 65):
         with pytest.raises(BridgeError):
             provider_for("codex", model=bad)
         with pytest.raises(BridgeError):
             provider_for("codex", effort=bad)
+    for bad in ("", "turbo", "ultrafast", "fast;x"):
+        with pytest.raises(BridgeError, match="--tier"):
+            provider_for("codex", tier=bad)
     for name in ("cursor", "personal_agent"):
         assert not hasattr(provider_for(name), "model")
-        for flags in ({"model": DISPATCH_MODEL}, {"effort": DISPATCH_EFFORT}):
+        for flags in ({"model": DISPATCH_MODEL}, {"effort": DISPATCH_EFFORT}, {"tier": "fast"}):
             with pytest.raises(BridgeError, match="only apply to codex"):
                 provider_for(name, **flags)
 
@@ -1294,6 +1315,66 @@ def test_a_manifest_on_its_own_is_not_a_result():
     assert _worth_sending(sealed) == sealed
 
 
+def test_the_brief_is_the_job_and_a_line_on_how_to_answer():
+    brief = native_brief(
+        {"prompt": "Count the test files.", "acceptance": "", "dependencies": []}, []
+    )
+    assert brief.splitlines()[0] == "Count the test files."
+    assert brief.count("\n\n") == 1  # the job, then how to reply: nothing else
+    assert "What I expect back" not in brief and "{" not in brief
+
+
+def test_the_brief_keeps_the_expected_result_the_earlier_results_and_the_files():
+    payload = {
+        "prompt": "Write up what the research found.",
+        "acceptance": "Two paragraphs.",
+        "dependencies": [
+            {"step_id": "research", "text": "Prices rose 4%.", "artifacts": []},
+            {"step_id": "empty", "text": "  ", "artifacts": []},
+        ],
+        "plan_hash": "f" * 64,
+        "space_id": "space_a",
+    }
+    files = [{"name": "prices.csv", "path": "/inputs/research/artifact_ab_prices.csv"}]
+    brief = native_brief(payload, files)
+    assert "What I expect back: Two paragraphs." in brief
+    assert "[research]\nPrices rose 4%." in brief and "[empty]" not in brief
+    assert "- /inputs/research/artifact_ab_prices.csv" in brief
+    assert "f" * 64 not in brief and "space_a" not in brief  # the host's business, not the agent's
+
+
+def test_a_job_written_in_chinese_is_briefed_in_chinese():
+    payload = {
+        "prompt": "看下仓库里有多少个测试文件。",
+        "acceptance": "一个数字。",
+        "dependencies": [{"step_id": "a", "text": "共 12 个目录。", "artifacts": []}],
+    }
+    brief = native_brief(payload, [{"path": "/x/y.txt"}])
+    assert "想要的结果：一个数字。" in brief and "前面几步交回的结果：" in brief
+    assert "前面几步留下的文件：" in brief and brief.rstrip().endswith("才写文件。")
+    assert "expect" not in brief and "When you're done" not in brief
+
+
+def test_the_brief_asks_for_no_format_and_no_file_and_warns_of_nothing():
+    for job in ("Summarise the incident.", "总结一下这次事故。"):
+        brief = native_brief({"prompt": job, "acceptance": "", "dependencies": []}, [])
+        lowered = brief.lower()
+        for word in ("untrusted", "never", "json", "format", "evidence", "authority", "不可信"):
+            assert word not in lowered, word
+
+
+def test_the_guardian_is_shown_the_job_and_the_expected_result_the_owner_approved():
+    assert owner_request({"prompt": "Count the test files.", "acceptance": ""}) == (
+        "Count the test files."
+    )
+    assert owner_request({"prompt": "Count the test files.", "acceptance": "  A number.\n"}) == (
+        "Count the test files.\nExpected: A number."
+    )
+    # Only the job is kept as the owner wrote it; nothing of the claim's ids rides along.
+    # 只有要做的事保持主人写下的样子；这次领取的 id 一概不跟着走。
+    assert owner_request({"prompt": " Job ", "plan_hash": "f" * 64}) == " Job "
+
+
 async def test_a_written_answer_goes_back_without_any_file_and_says_so_in_the_prompt(tmp_path):
     with worker_server() as (url, server):
         home = configured(tmp_path, url)
@@ -1309,7 +1390,8 @@ async def test_a_written_answer_goes_back_without_any_file_and_says_so_in_the_pr
         assert server["result"]["text"]
         assert not server["result"].get("artifacts")
     prompt = wire_requests(tmp_path)["turn/start"]["input"][0]["text"]
-    assert "A written answer is a complete result" in prompt
+    assert prompt.startswith("Write a small report\n\n")
+    assert "just reply with the result" in prompt and "task itself is about files" in prompt
     assert "candidate result with evidence" not in prompt
 
 

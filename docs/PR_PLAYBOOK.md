@@ -64,7 +64,7 @@ REVIEWED=$(git rev-parse refs/pr/$N)   # 必须和 status 里记的 head 一样�
 
 ```bash
 WT="${TMPDIR:-/tmp}/pa-integrate-$N"
-git worktree add -b "integrate/pr-$N" "$WT" main && cd "$WT" && uv sync --frozen
+git worktree add -b "integrate/pr-$N" "$WT" main && cd "$WT" && scripts/python_envs.sh
 git rev-list --reverse --no-merges refs/remotes/github/main..refs/pr/$N        # PR 自己的提交
 git cherry-pick <上面的提交>      # 作者或提交者的邮箱不是 GitHub noreply 时，加 --reset-author；是的话，保留原来的署名
 git log --format='%h %ae %ce' main..HEAD                                       # 邮箱必须全是 …@users.noreply.github.com
@@ -102,6 +102,15 @@ git push origin main                                    # origin 保存完整历
 
   **不能**为了放行，自己去改 `~/.config/pa-export/` 下的任何文件，也不能改脚本本身。
   `origin` 已经推送、但 GitHub 拒绝的时候，这个 PR 保持“未答复”，修好之后重跑导出就行（导出重跑多少次，结果都一样）。
+- 导出报“GitHub 的 main 不是要推的提交的祖先”：GitHub 上的历史是改写过的（作者名换过，workflow 文件去掉了），和本地没有共同的提交。
+  这时**停下来问用户**，不要自己动手。把本地的历史整条推上去也行不通：旧提交里有不是 noreply 的提交者邮箱，导出会拒绝（2026-11-28 试过，49 处）。
+  用户同意之后，这样做（同一天做过一次）：
+  1. 在一个临时克隆里，以 GitHub 的 `main` 为起点，用 `git read-tree -u --reset <本地的提交>` 取出本地的文件，去掉 `.github/workflows`，
+     提成**一个**新提交，作者和提交者都用 GitHub 上那个 noreply 身份；
+  2. 删掉这个克隆里的本地标签（不删，脚本会因为标签和 GitHub 上的对不上而拒绝）；
+  3. 在这个克隆里跑脚本，先 `--dry-run`，再去掉它真的推；
+  4. 回到本地：`git fetch github && git merge -s ours --allow-unrelated-histories github/main`，文件不变，只把 GitHub 的历史记进来。
+     之后 `git rev-list main..github/main` 为空，就表示 GitHub 上没有本地没有的东西。
 
 **7. 收尾，同样按顺序：**
 

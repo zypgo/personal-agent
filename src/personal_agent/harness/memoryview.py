@@ -36,6 +36,9 @@ from personal_agent.harness.instructions import memory_layer
 MAX_AGE_S = 6 * 3600.0
 """Even a conversation that never goes quiet takes a fresh copy this often."""
 
+SWEEP_EVERY_S = 3600.0
+"""How often snapshots that nobody can use any more are removed (at most once in this long)."""
+
 MAX_NAMES = 6
 """Task files named in one notice; the rest are counted."""
 
@@ -111,12 +114,35 @@ class MemoryViews:
     每段对话一份快照，放在小型键值表里。
     """
 
+    PREFIX = "memview:"
+
     def __init__(self, db: Database) -> None:
         self.db = db
+        self._swept = 0.0
 
-    @staticmethod
-    def _key(session: str) -> str:
-        return f"memview:{session}"
+    @classmethod
+    def _key(cls, session: str) -> str:
+        return f"{cls.PREFIX}{session}"
+
+    def sweep(self, now: float) -> int:
+        """Remove the snapshots older than `MAX_AGE_S`. Every one of them would be replaced by a
+        fresh look at the notes the next time its conversation speaks, so nothing is lost; without
+        this a conversation that never comes back keeps its copy of the index for ever. Cheap
+        enough to ask at any time: it does its work at most once in `SWEEP_EVERY_S`.
+
+        删除比 `MAX_AGE_S` 更旧的快照。它们每一份，在各自的对话下次开口时，都会被换成对笔记的一次新
+        看；所以什么也不会丢。不这样做，一段再也不会回来的对话，会永远留着它那份索引的副本。随时问都
+        不贵：`SWEEP_EVERY_S` 里最多真的做一次。
+        """
+        if now - self._swept < SWEEP_EVERY_S:
+            return 0
+        self._swept = now
+        with self.db.tx():
+            cur = self.db.execute(
+                "DELETE FROM kv WHERE substr(key, 1, ?) = ? AND updated_at < ?",
+                (len(self.PREFIX), self.PREFIX, now - MAX_AGE_S),
+            )
+        return cur.rowcount
 
     def _load(self, session: str) -> Snapshot | None:
         data = loads(self.db.kv_get(self._key(session)), None)
@@ -186,6 +212,7 @@ class MemoryViews:
         if stored is None or stale:
             taken = Snapshot(epoch=epoch, index=index, tasks=tasks, at=now)
             self._save(session, taken)
+            self.sweep(now)
             return View(memory_layer(index=index, tasks=tasks))
         shown = memory_layer(index=stored.index, tasks=stored.tasks)
         change = describe_change(stored, index, tasks)

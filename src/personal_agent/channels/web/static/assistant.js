@@ -115,7 +115,7 @@ export function nativeCardRequest(card, action, input = {}) {
     if (!step.id || !attempt.id || !task.plan_hash || !Number.isInteger(task.revision)) throw new Error("成果信息已变化，请刷新待办。");
     const body = { step_id: step.id, attempt_id: attempt.id, revision: task.revision, plan_hash: task.plan_hash };
     if (action === "reject") {
-      if (!txt(input.reason).trim()) throw new Error("请说明哪些验收要求尚未满足。");
+      if (!txt(input.reason).trim()) throw new Error("请说明哪里没做到位。");
       body.reason = input.reason.trim();
     }
     return post(`${base}/${action}`, body);
@@ -829,7 +829,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       body.append(head);
       if (step.depends_on?.length) body.append(node("p", `等${after(task, step)}验收通过后开始`, "plan-after"));
       const lines = node("div", "", "plan-lines");
-      for (const [label, text] of [["交办", step.prompt], ["验收", step.acceptance]]) {
+      for (const [label, text] of [["交办", step.prompt], ["预期", step.acceptance]]) {
+        if (!txt(text).trim()) continue;
         const line = node("p", "", "plan-line");
         line.append(node("b", label), node("span", txt(text), "assistant-prewrap"));
         lines.append(line);
@@ -940,8 +941,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const step = data.step || {}, attempt = data.attempt || currentAttempt(step) || {}, result = step.result || attempt.result || {};
       const steps = task.steps || [], at = steps.findIndex(item => item.id === step.id), name = step.agent_name || AGENT_KINDS[step.agent_kind] || "助手";
       frame(entry, { context: `${name} 交回了结果${steps.length > 1 && at >= 0 ? ` · 第 ${at + 1} 步 / 共 ${steps.length} 步` : ""}`, at: attempt.result_received_at || attempt.finished_at });
-      const criteria = node("p", step.acceptance || "未写验收标准。", "assistant-prewrap");
-      entry.node.append(block("验收标准", foldable(`${card.id}:criteria`, criteria, isLong(step.acceptance, { chars: 140, lines: 3 }), ["展开", "收起"])));
+      if (txt(step.acceptance).trim()) {
+        const criteria = node("p", step.acceptance, "assistant-prewrap");
+        entry.node.append(block("预期结果", foldable(`${card.id}:criteria`, criteria, isLong(step.acceptance, { chars: 140, lines: 3 }), ["展开", "收起"])));
+      }
       const delivered = block("交回的成果");
       renderResult(delivered, result, `${card.id}:result`);
       renderArtifacts(delivered, result.artifacts || []);
@@ -975,7 +978,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    */
   function rejectPanel(entry, task, step) {
     const form = node("form", "", "reject-form");
-    const reason = input(entry, "reason", "哪里没达到标准？", "", { multiline: true, required: true, maxLength: 2000, rows: 3, placeholder: "写下没达到哪一条，会记录下来。" });
+    const reason = input(entry, "reason", "哪里没做到位？", "", { multiline: true, required: true, maxLength: 2000, rows: 3, placeholder: "写一句哪里不对，会记录下来。" });
     const chips = node("div", "", "reason-chips");
     for (const text of REASONS) {
       chips.append(register(entry, button(text, () => {
@@ -1063,7 +1066,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       if (said && !result) body.append(node("p", said, "tl-said assistant-prewrap"));
       if (result) { renderResult(body, result, `${entry.card.id}:${step.id}:result`); renderArtifacts(body, result.artifacts || []); }
       if (step.rejection_reason) body.append(block("未通过的原因", node("p", step.rejection_reason, "assistant-prewrap")));
-      body.append(disclosure("交办内容与验收标准", node("p", step.prompt || "", "assistant-prewrap"), node("h5", "验收标准"), node("p", step.acceptance || "", "assistant-prewrap")));
+      body.append(disclosure(txt(step.acceptance).trim() ? "交办内容与预期结果" : "交办内容", node("p", step.prompt || "", "assistant-prewrap"), ...(txt(step.acceptance).trim() ? [node("h5", "预期结果"), node("p", step.acceptance, "assistant-prewrap")] : [])));
       item.append(dot, body); timeline.append(item);
     }
     return timeline;
@@ -1417,7 +1420,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const id = seed.id || `s${generated}`, section = node("fieldset", "", "assistant-step-editor"); section.append(node("legend", `第 ${index + 1} 步`));
       const agent = input(entry, `agent_${index}`, "交给谁", seed.agent_id || agents[0].id, { options: agents.map(item => [item.id, item.name || AGENT_KINDS[item.kind] || "已连接的助手"]), required: true });
       const prompt = input(entry, `prompt_${index}`, "实际发给此助手的内容", seed.prompt || "", { required: true, multiline: true, rows: 4, maxLength: 16000 });
-      const acceptance = input(entry, `acceptance_${index}`, "验收标准", seed.acceptance || "", { required: true, multiline: true, maxLength: 4000 });
+      const acceptance = input(entry, `acceptance_${index}`, "预期结果（选填）", seed.acceptance || "", { multiline: true, maxLength: 4000 });
       section.append(agent.element, prompt.element, acceptance.element);
       const dependencyHost = node("div", "", "assistant-dependencies"); section.append(dependencyHost);
       const required = check(entry, "这是完成任务必须通过的步骤", seed.required !== false); section.append(required.element);

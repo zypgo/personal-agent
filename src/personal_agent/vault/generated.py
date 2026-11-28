@@ -143,7 +143,7 @@ def thread_sections(thread: Thread, tz: tzinfo) -> dict[str, str]:
             f"- **{label(step.agent) if step.agent else '助手'}**：{_clip(step.prompt, _CLIP_PROMPT)}"
         )
         if step.acceptance.strip():
-            todo.append(f"  - 验收标准：{_clip(step.acceptance, _CLIP_ACCEPT)}")
+            todo.append(f"  - 预期结果：{_clip(step.acceptance, _CLIP_ACCEPT)}")
     lines = []
     for item in thread.timeline:
         text = f"- {_clock(item.at, tz, day=created)} {item.text}"

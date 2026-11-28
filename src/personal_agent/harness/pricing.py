@@ -53,6 +53,24 @@ CACHE_WRITE_MULTIPLIER = (
     WRITE_30M_MULTIPLIER  # the name older code and tests use / 旧代码和测试用的名字
 )
 
+# Fast mode (what the API called Priority processing until 2026-07-30) bills every token at twice
+# the standard rate: input, cached input, cache writes and output alike. OpenAI's pricing page
+# lists it that way for gpt-6.2-astra, gpt-6.2-sol, gpt-6-astra and gpt-6.1-sol.
+# Fast 模式（API 在 2026-07-30 之前叫 Priority processing）把每个 token 都按标准费率的两倍计费：输入、
+# 缓存读取、缓存写入和输出都一样。OpenAI 的价格页面对 gpt-6.2-astra、gpt-6.2-sol、gpt-6-astra 和
+# gpt-6.1-sol 都是这样列的。
+FAST_MULTIPLIER = 2.0
+
+
+def tier_multiplier(service_tier: str | None) -> float:
+    """What a request costs, as a multiple of the standard tier: twice for Fast (or its old name
+    Priority), once for everything else. The configuration only allows those tiers.
+
+    请求的花费，是标准档的多少倍：Fast（或者它的旧名字 Priority）是两倍，其余都是一倍。配置里只允许这几档。
+    """
+    return FAST_MULTIPLIER if service_tier in ("fast", "priority") else 1.0
+
+
 _CONSERVATIVE = PRICES["gpt-6-astra"]
 
 
@@ -79,19 +97,22 @@ def cost_usd(
     cached_tokens: int = 0,
     cache_write_tokens: int = 0,
     cache_write_12h_tokens: int = 0,
+    service_tier: str | None = None,
 ) -> float:
     """Estimated cost of one request. Unknown models are priced like the most expensive known
     one, so a typo or a new model can only make budgets stricter, never looser.
 
     `cache_write_tokens` is every input token that was written into the cache, as the API reports
     it; `cache_write_12h_tokens` is the part of those that were kept for 12 hours (the rest for
-    30 minutes). The API reports both, and the two are priced differently.
+    30 minutes). The API reports both, and the two are priced differently. `service_tier` is the
+    tier the request was sent with (see `tier_multiplier`); `None` is the standard tier.
 
     一次请求的估算成本。未知的模型，按已知最贵的那个计价，所以一个拼写错误或一个新模型，只会让预算更
     严，绝不会更松。
 
     `cache_write_tokens` 是 API 报告的、被写进缓存的全部输入 token；`cache_write_12h_tokens` 是其中保留
-    12 小时的那部分（其余保留 30 分钟）。API 两个数都会报告，而且两者的价格不同。
+    12 小时的那部分（其余保留 30 分钟）。API 两个数都会报告，而且两者的价格不同。`service_tier` 是请求发
+    出时用的档（见 `tier_multiplier`）；`None` 就是标准档。
     """
     price = price_for(model) or _CONSERVATIVE
     long_context = input_tokens > LONG_CONTEXT_THRESHOLD
@@ -109,16 +130,20 @@ def cost_usd(
         + long_lived * in_rate * WRITE_12H_MULTIPLIER
         + output_tokens * out_rate
     )
-    return total / 1_000_000
+    return total * tier_multiplier(service_tier) / 1_000_000
 
 
-def uncached_cost_usd(model: str, *, input_tokens: int, output_tokens: int) -> float:
+def uncached_cost_usd(
+    model: str, *, input_tokens: int, output_tokens: int, service_tier: str | None = None
+) -> float:
     """What the same request would have cost with no prompt cache at all: every input token at the
     plain input price. The yardstick for "how much did the cache save".
 
     同一次请求，在完全没有提示词缓存时的成本：每个输入 token 都按普通输入价。用来衡量“缓存省了多少”。
     """
-    return cost_usd(model, input_tokens=input_tokens, output_tokens=output_tokens)
+    return cost_usd(
+        model, input_tokens=input_tokens, output_tokens=output_tokens, service_tier=service_tier
+    )
 
 
 # Speech-to-text is billed by the minute of audio (USD, OpenAI pricing page, 2026-11).

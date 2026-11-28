@@ -152,6 +152,7 @@ class RunLayout:
         session: str,
         profile: str,
         model: str,
+        tier: str = "",
     ) -> None:
         self.prompt = prompt
         self.mode = mode
@@ -161,6 +162,7 @@ class RunLayout:
         self.session = session
         self.profile = profile
         self.model = model
+        self.tier = tier
         self._pending: Pending | None = None
 
     @property
@@ -193,6 +195,7 @@ class RunLayout:
                 shape=shape,
                 at=self.clock.now(),
                 model=self.model,
+                tier=self.tier,
             )
         except Exception:
             log.debug("could not fingerprint a request", exc_info=True)

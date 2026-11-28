@@ -12,8 +12,14 @@ import typer
 from rich.markup import escape
 
 from personal_agent.clock import format_local
-from personal_agent.commands.common import echo, opened, say
-from personal_agent.memory.store import INSTRUCTIONS_PATH, PROFILE_PATH, PROPOSALS_PATH, Actor
+from personal_agent.commands.common import ago, console, echo, opened, say, table
+from personal_agent.memory.store import (
+    INSTRUCTIONS_PATH,
+    PROFILE_PATH,
+    PROPOSALS_PATH,
+    Actor,
+    human_size,
+)
 
 app = typer.Typer(help="Inspect the agent's memory and its change history.", no_args_is_help=True)
 prefs = typer.Typer(
@@ -41,6 +47,34 @@ def history(
                 f"version {row['id']:<5} {row['action']:<8} by {escape(row['actor']):<6} "
                 f"{format_local(row['created_at'], agent.tz)}"
             )
+
+
+@app.command("stats")
+def stats() -> None:
+    """Every note the agent keeps: how big, who changed it last and when, how often it was opened."""
+    with opened() as agent:
+        notes = agent.memory.notes()
+        if not notes:
+            say("[dim]No notes yet.[/dim]")
+            return
+        now = agent.clock.now()
+        out = table("note", "size", "changed", "by", "opened", "last opened")
+        for note in notes:
+            out.add_row(
+                escape(note.path),
+                human_size(note.size),
+                ago(note.changed_at, now),
+                escape(note.changed_by or "-"),
+                str(note.reads),
+                ago(note.last_read_at, now),
+            )
+        console.print(out)
+        used, shown = agent.memory.index_use()
+        say(f"\nMEMORY.md takes about {used:,} of the {shown:,} tokens that go with every request.")
+        say(
+            f"Opens are counted since {format_local(agent.memory.watching_since(), agent.tz)}, "
+            "once for each run that looks at a file; the nightly pass's own reading is left out."
+        )
 
 
 @app.command("restore")

@@ -71,6 +71,14 @@ test("parallel research followed by synthesis waits for every earlier accepted r
   assert.throws(()=>buildCollaborationTask({title:"R",prompt:"P",acceptance:"A",mode:"research_then_synthesis",steps:[{agent_id:"a"}]},"r"),/至少需要两个/);
 });
 
+test("the expected result is optional: a task needs a name and a goal, nothing more",()=>{
+  const task=buildCollaborationTask({title:"Look into it",prompt:"Find out why the build is slow",mode:"parallel",steps:[{agent_id:"a"}]},"r");
+  assert.equal(task.steps[0].acceptance,"");assert.equal(task.steps[0].prompt,"Find out why the build is slow");
+  assert.throws(()=>buildCollaborationTask({title:"x",prompt:"  ",mode:"parallel",steps:[{agent_id:"a"}]},"r"),/任务名称和目标/);
+  const synthesis=buildCollaborationTask({title:"x",prompt:"P",acceptance:"",mode:"research_then_synthesis",steps:[{agent_id:"a"},{agent_id:"b"}]},"r");
+  assert.doesNotMatch(synthesis.steps[1].prompt,/验收标准/);
+});
+
 test("credential references reject raw URLs, secrets and shell expressions",()=>{
   assert.deepEqual(secretReferences(" GROK_ROUTINE_URL ","GROK_KEY"),{webhook_url:"GROK_ROUTINE_URL",webhook_key:"GROK_KEY"});
   for(const raw of ["https://example.invalid/hook","$(cat key)","abc-token-value","secret\nTOKEN"])assert.throws(()=>secretReferences(raw,""),/环境变量名/);

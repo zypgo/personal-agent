@@ -26,7 +26,6 @@ from personal_agent.channels.web.collaboration import V3Api, answer, body
 from personal_agent.collaboration.models import AccessDenied, IdentityError
 from personal_agent.orchestration.artifacts import store_files
 from personal_agent.orchestration.models import (
-    DEFAULT_ACCEPTANCE,
     OrchestrationAccessDenied,
     OrchestrationConflict,
     OrchestrationError,
@@ -235,8 +234,7 @@ class AgentApi:
         data = await body(request, dto.TaskInput)
         steps = [step.model_dump() for step in data.steps]
         for step in steps:
-            if not step["acceptance"].strip():
-                step["acceptance"] = DEFAULT_ACCEPTANCE
+            step["acceptance"] = step["acceptance"].strip()
         result = store.create_task(
             session.principal_id,
             request_id=data.client_request_id,

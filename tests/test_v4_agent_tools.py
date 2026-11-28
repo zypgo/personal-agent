@@ -125,7 +125,30 @@ async def test_proposal_is_durable_private_and_not_executable_without_human_appr
     assert app.db.scalar("SELECT COUNT(*) FROM orchestration_attempts") == 0
     result = await invoke(delegate_agents_tool, rc, **plan(agent["agent"]["id"]))
     assert json.loads(result)["approval_required"] is True
-    assert "no approval" in result
+    assert "nothing has started" in result
+
+
+async def test_a_step_may_come_without_an_expected_result(make_app):
+    """A plain job needs no expected result: empty or blank stays empty, nothing is made up.
+
+    一件普通的活不需要预期结果：留空或只有空白，就还是空的，不替它编一个。
+    """
+    app = make_app()
+    agent = create_agent(app)
+    for key, acceptance in (("empty", ""), ("blank", "  \n")):
+        step = {
+            "id": "look",
+            "agent_id": agent["agent"]["id"],
+            "prompt": "Why is the build slow?",
+            "depends_on": [],
+            "acceptance": acceptance,
+        }
+        rc = context(app, work=key)
+        result = await invoke(
+            delegate_agents_tool, rc, **plan(agent["agent"]["id"], task_key=key, steps=[step])
+        )
+        task = app.orchestration.get_task(json.loads(result)["task_id"], "owner")
+        assert task["steps"][0]["acceptance"] == ""
 
 
 async def test_same_work_key_reuses_deadline_after_clock_advance_and_changed_plan_conflicts(
@@ -346,7 +369,7 @@ async def test_the_owners_answer_reaches_the_agent_that_asked(make_app):
     ask(app, agent, attempt, choices=["Q1", "Q2"])
     result = await invoke(answer_agent_question_tool, rc, task_id=task["id"], answer="Q2")
     assert not isinstance(result, ToolResult) or not result.error
-    assert "do not claim it has been read" in result
+    assert "picks it up the next time it checks" in result
     [question] = app.orchestration.get_task(task["id"], "owner")["questions"]
     assert question["state"] == "answered" and question["answer"] == "Q2"
     bad = await invoke(answer_agent_question_tool, rc, task_id=task["id"], answer="Q3")
@@ -413,4 +436,4 @@ async def test_a_proposal_remembers_where_it_was_handed_out_from(make_app):
     task_id = json.loads(result)["task_id"]
     row = app.db.one("SELECT * FROM threads WHERE task_id = ?", (task_id,))
     assert (row["channel"], row["recipient"], row["session_key"]) == ("telegram", "42", "tg:42")
-    assert "Do not poll" in result and "one or two plain sentences" in result
+    assert "Don't poll" in result and "in a sentence or two" in result

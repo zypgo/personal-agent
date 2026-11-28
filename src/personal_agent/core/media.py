@@ -135,13 +135,39 @@ def _reference(part: Any) -> str | None:
     return None
 
 
-def expand_media(
-    items: list[dict[str, Any]], data_url: Callable[[str], str | None], keep: int
-) -> list[dict[str, Any]]:
-    """The items as the model should see them: the newest `keep` pictures inline, older ones as
-    a note. The stored items are not changed.
+def demoted(count: int, keep: int, slack: int) -> int:
+    """How many of the oldest of `count` pictures are a note instead of a picture.
 
-    模型该看到的那些条目：最新的 `keep` 张图片内嵌，更早的变成一条说明。已存的条目不会被改动。
+    With no slack that is simply everything beyond the newest `keep`, so every new picture turns
+    one more old one into a note, which changes the prompt from that old picture on: a provider's
+    prompt cache reads nothing past the first change. With slack the notes come in batches: the
+    pictures kept go from `keep` up to `keep + slack` and then drop back to `keep` all at once, so
+    the prompt holds still for `slack` pictures out of every `slack + 1`.
+
+    `count` 张图片里，最旧的有多少张是一条说明而不是图片。
+
+    没有宽余时，就是最新的 `keep` 张之外的全部，所以每来一张新图片，就让又一张旧图片变成说明，从那张
+    旧图片起，提示词就变了：服务商的提示词缓存，从第一处变化起就什么也读不到。有宽余时，说明是成批出现
+    的：保留的图片从 `keep` 张涨到 `keep + slack` 张，再一下子落回 `keep` 张，所以每 `slack + 1` 张里，
+    有 `slack` 张，提示词保持不动。
+    """
+    extra = count - keep - slack
+    block = slack + 1
+    return block * -(-extra // block) if extra > 0 else 0
+
+
+def expand_media(
+    items: list[dict[str, Any]],
+    data_url: Callable[[str], str | None],
+    keep: int,
+    slack: int = 0,
+) -> list[dict[str, Any]]:
+    """The items as the model should see them: the newest `keep` pictures inline (up to
+    `keep + slack` between two batches, see `demoted`), older ones as a note. The stored items are
+    not changed.
+
+    模型该看到的那些条目：最新的 `keep` 张图片内嵌（两批之间最多 `keep + slack` 张，见 `demoted`），
+    更早的变成一条说明。已存的条目不会被改动。
     """
     where: list[tuple[int, int, str]] = []
     for i, item in enumerate(items):
@@ -153,7 +179,9 @@ def expand_media(
                     where.append((i, j, media_id))
     if not where:
         return items
-    newest = {(i, j) for i, j, _ in where[len(where) - keep :]} if keep > 0 else set()
+    newest = (
+        {(i, j) for i, j, _ in where[demoted(len(where), keep, slack) :]} if keep > 0 else set()
+    )
     out = list(items)
     for i, j, media_id in where:
         if out[i] is items[i]:

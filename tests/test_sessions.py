@@ -1,9 +1,16 @@
+from itertools import pairwise
+
 import pytest
 from agents import Agent, RunConfig, Runner, function_tool
 from agents.memory import Session
 from agents.testing import ScriptedModel, assistant_message, function_call
 
-from personal_agent.core.sessions import INTERRUPTED_RESULT, SdkSession, SessionStore
+from personal_agent.core.sessions import (
+    INTERRUPTED_RESULT,
+    SdkSession,
+    SessionStore,
+    window_floor,
+)
 
 
 @pytest.fixture
@@ -187,6 +194,60 @@ def test_limit_keeps_a_long_tool_exchange_whole(store, with_user):
     # and hide the request the tools were carrying out.
     # 最新的请求超出了窗口。只保留尾部，会让 c1 的结果成为孤儿，并隐藏工具正在执行的那个请求。
     assert store.items("s", limit=2) == exchange
+
+
+# ---- a window that moves in steps ------------------------------------------------------------
+# ---- 一个一步一步挪的窗口 ----
+def test_the_window_never_holds_more_than_its_limit_and_starts_at_a_user_message(store):
+    for n in range(300):
+        store.append("s", [user(f"q{n}"), {"role": "assistant", "content": f"a{n}"}])
+        shown = store.items("s", limit=40)
+        assert len(shown) <= 40
+        assert shown[0]["role"] == "user"
+
+
+def test_the_start_of_the_window_holds_still_for_a_step_of_new_items(store):
+    """A provider's prompt cache reads nothing once the start of the prompt has moved, so a window
+    that slid by one item per message would miss every time. It moves by a step instead.
+
+    提示词的开头一动，服务商的缓存就什么也读不到，所以每来一条消息就滑一条的窗口，每次都会落空。
+    它改成一步一步地挪。
+    """
+    firsts = []
+    for n in range(200):
+        store.append("s", [user(f"q{n}")])
+        shown = store.items("s", limit=80)
+        firsts.append(shown[0]["content"])
+    moves = [a != b for a, b in pairwise(firsts)]
+    # 200 items in a window of 80, moved in steps of 10: about a dozen moves, not a hundred
+    assert 8 <= sum(moves) <= 14
+    # and whenever it holds still it is the same text, not just the same length
+    runs = sum(1 for flag in moves if not flag)
+    assert runs > 150
+
+
+def test_the_window_moves_by_a_whole_step_when_it_moves(store):
+    seen = []
+    for n in range(120):
+        store.append("s", [user(f"q{n}")])
+        shown = store.items("s", limit=80)
+        seen.append(int(shown[0]["content"][1:]))
+    jumps = {b - a for a, b in pairwise(seen) if b != a}
+    assert jumps == {10}
+
+
+@pytest.mark.parametrize(("total", "limit"), [(81, 80), (95, 80), (400, 400), (401, 400), (20, 20)])
+def test_the_floor_is_a_whole_step_and_leaves_at_most_the_limit(total, limit):
+    floor = window_floor(total, limit)
+    assert total - floor <= limit
+    if total > limit and limit // 8 > 1:
+        assert floor % (limit // 8) == 0 and total - floor > limit - limit // 8
+
+
+def test_a_window_too_small_to_move_in_steps_is_exactly_as_long_as_asked():
+    assert [window_floor(n, 6) for n in (7, 8, 12)] == [1, 2, 6]
+    # a step of two rounds the cut up to an even number of items
+    assert [window_floor(n, 20) for n in (21, 22, 23)] == [2, 2, 4]
 
 
 def test_repair_dangling_calls(store):

@@ -14,7 +14,6 @@ from mcp.types import LATEST_PROTOCOL_VERSION
 from starlette.testclient import TestClient
 
 from personal_agent.agent_adapters.cloud import WakeReceipt
-from personal_agent.orchestration.models import DEFAULT_ACCEPTANCE
 from personal_agent.orchestration.service import OrchestrationService
 from web_fake import Web
 
@@ -538,16 +537,16 @@ def test_project_visibility_and_worker_grants_are_independent(site):
         assert ungranted.status_code == 403
 
 
-def test_a_step_with_no_acceptance_criteria_is_judged_by_a_written_answer(site, agents):
-    """Left blank or left out, the criteria ask for words and for files only if the job needs them.
+def test_a_step_may_leave_the_expected_result_empty(site, agents):
+    """Left blank or left out, the step simply has no expected result: nothing is made up for it.
 
-    A step with nothing written used to be judged by whatever the agent happened to hand back, and
-    the default that was there asked for files. A written answer is a complete result.
+    The service used to fill in a sentence asking for a written answer with its sources, which was
+    one more thing every agent had to be told. A plain answer needs no contract.
 
-    留空或者省略的验收标准，要的是文字，只有在工作需要时，才要文件。
+    留空或者省略，这一步就是没有预期结果：不替它编一个。
 
-    一个什么都没写的步骤，过去是按 agent 碰巧交回来的东西来判断的，而当时存在的那个默认值，要的是文
-    件。一份写下来的回答，就是一个完整的结果。
+    服务过去会填上一句话，要一份带依据的文字回答，那是每个 agent 都得多被告知的一件事。直白的回答，不需
+    要合同。
     """
     agent, _worker, _path = agents()
     for key, step in (
@@ -567,8 +566,7 @@ def test_a_step_with_no_acceptance_criteria_is_judged_by_a_written_answer(site, 
         )
         assert created.status_code == 201, created.text
         shown = site.client.get(f"/api/v4/tasks/{created.json()['task']['id']}").json()["task"]
-        assert shown["steps"][0]["acceptance"] == DEFAULT_ACCEPTANCE, key
-    assert "文字" in DEFAULT_ACCEPTANCE and "文件" in DEFAULT_ACCEPTANCE
+        assert shown["steps"][0]["acceptance"] == "", key
 
     written = create_task(site, [agent["agent"]["id"]], key="has-its-own")
     assert written["steps"][0]["acceptance"] == "Provide a sourced result."

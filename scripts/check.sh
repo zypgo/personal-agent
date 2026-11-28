@@ -5,11 +5,11 @@
 #   scripts/check.sh              format, lint, types, offline tests, frontend contract/build/tests
 #   scripts/check.sh --fast       the same without the tests (a few seconds)
 #   scripts/check.sh --python 3.11  the offline tests on another interpreter (default 3.11, the
-#                                 oldest one `requires-python` allows), in a private environment
+#                                 oldest one `requires-python` allows), from conda, in a private environment
 #   PA_TEST_WORKERS=2 scripts/check.sh  reduce parallel workers on memory-limited machines
 #
 # 上面各条依次是：完整检查（格式、lint、类型、离线测试、前端契约/构建/测试）、不跑测试的快速检查（几秒钟）、
-# 在另一个解释器上跑离线测试（默认 3.11，`requires-python` 允许的最旧版本，用私有环境），以及在内存有限的机器上减少并行进程数。
+# 在另一个解释器上跑离线测试（默认 3.11，`requires-python` 允许的最旧版本，解释器来自 conda，用私有环境），以及在内存有限的机器上减少并行进程数。
 #
 # Not part of it, because they cost money or time:
 #   PA_LIVE=1 uv run pytest tests/live                                  the real model (about $0.65)
@@ -29,15 +29,22 @@ case "${1:-}" in
     # library differs between 3.11 and 3.13, and the default environment only has one of them.
     # 声明了什么，就必须测试什么：asyncio 和标准库的一些行为，在 3.11 和 3.13 之间不同，而默认环境只有其中一个。
     version="${2:-3.11}"
-    # That environment sits in the system temp folder. Once, after some days, it was damaged (the
-    # import of `agents` failed with "'NoneType' object has no attribute 'partition'"; the cause
-    # was not confirmed): delete the folder named below and run this again.
-    # 那个环境放在系统临时文件夹里。有一次过了几天，它坏了（导入 `agents` 失败，报
+    # The interpreter comes from conda: scripts/python_envs.sh makes its environment when it is
+    # missing. Where conda is not installed (a CI machine, say), uv finds one by the version.
+    # 解释器来自 conda：环境不存在时，scripts/python_envs.sh 会建好它。没有装 conda 的机器（比如 CI），
+    # 由 uv 按版本号找一个。
+    python="$(scripts/python_envs.sh path "$version")" || python="$version"
+    tag=conda
+    [ "$python" = "$version" ] && tag=uv
+    # The dependencies sit in a private environment in the system temp folder. Once, after some days,
+    # one was damaged (the import of `agents` failed with "'NoneType' object has no attribute
+    # 'partition'"; the cause was not confirmed): delete the folder named below and run this again.
+    # 依赖放在系统临时文件夹里的一个私有环境里。有一次过了几天，它坏了（导入 `agents` 失败，报
     # "'NoneType' object has no attribute 'partition'"，原因没有确认）：删掉下面说的那个文件夹，再运行一次。
-    printf '\n== tests on python %s\n' "$version"
-    UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/personal-agent-venv-py$version" \
+    printf '\n== tests on python %s (%s)\n' "$version" "$python"
+    UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/personal-agent-venv-$tag-py$version" \
       HYPOTHESIS_PROFILE=ci \
-      uv run --python "$version" --frozen pytest tests -q -p no:cacheprovider -n "$workers"
+      uv run --python "$python" --frozen pytest tests -q -p no:cacheprovider -n "$workers"
     printf '\npython %s: all tests passed\n' "$version"
     exit 0
     ;;

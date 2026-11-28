@@ -252,7 +252,7 @@ def _one_row_in_every_table(conn: sqlite3.Connection) -> dict[str, int]:
     return filled
 
 
-@pytest.mark.parametrize("version", [1, 5, 8, 9, 14, 15])
+@pytest.mark.parametrize("version", [1, 5, 8, 9, 14, 15, 16])
 def test_a_database_from_an_older_version_keeps_every_row_when_it_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     old = _database_at(path, version)
@@ -267,5 +267,28 @@ def test_a_database_from_an_older_version_keeps_every_row_when_it_is_upgraded(tm
         for table in stored:
             # 有些是预先放进去的
             assert db.scalar(f"SELECT COUNT(*) FROM {table}") >= 1, table  # some are seeded
+    finally:
+        db.close()
+
+
+def test_calls_from_before_the_service_tier_was_recorded_count_as_standard(tmp_path):
+    """Migration 17 adds the column to a ledger that already has rows: they were all standard.
+
+    迁移 17 给已经有数据的账本加这一列：那些行全都是标准档。
+    """
+    path = tmp_path / "old.db"
+    old = _database_at(path, 16)
+    old.execute(
+        "INSERT INTO usage_events (run_id, at, requests, input_tokens, cost_usd, source, model)"
+        " VALUES ('r1', 1.0, 1, 100, 0.001, 'agent', 'gpt-6.1-sol')"
+    )
+    old.commit()
+    old.close()
+    db = open_database(path)
+    try:
+        assert db.version == SCHEMA_VERSION >= 17
+        [row] = db.query("SELECT tier, cost_usd FROM usage_events")
+        assert row["tier"] == "" and row["cost_usd"] == 0.001
+        assert db.scalar("SELECT COUNT(*) FROM memory_usage") == 0
     finally:
         db.close()

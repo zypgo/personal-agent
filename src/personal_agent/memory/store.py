@@ -24,7 +24,9 @@ resolves symlinks, and a version record for every change.
 
 from __future__ import annotations
 
+import logging
 import os
+import sqlite3
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -34,12 +36,15 @@ from typing import Any
 
 from personal_agent.clock import Clock, SystemClock
 from personal_agent.config import MemoryConfig
+from personal_agent.core.tokens import estimate_tokens
 from personal_agent.db import Database
 from personal_agent.memory.journal import MISSING, MemoryJournal
 from personal_agent.memory.tasks import TaskHead, task_index
 from personal_agent.paths import Paths
 from personal_agent.security.redact import find_secrets, injection_hints
 from personal_agent.security.sanitize import scrub_surrogates
+
+log = logging.getLogger(__name__)
 
 ROOT = "/memories"
 PREFERENCES = "preferences"
@@ -54,6 +59,8 @@ PROPOSALS_PATH = f"{ROOT}/{STATE}/proposals.md"
 INDEX_PATH = f"{ROOT}/{STATE}/MEMORY.md"
 INSTRUCTIONS_PATH = f"{ROOT}/{PREFERENCES}/instructions.md"
 PROFILE_PATH = f"{ROOT}/{PREFERENCES}/profile.md"
+USAGE_SINCE = "memory:usage_since"
+"""The kv key holding when counting how often notes are opened began."""
 
 
 class Actor(StrEnum):
@@ -99,6 +106,24 @@ class Preferences:
 
 
 @dataclass(frozen=True)
+class NoteInfo:
+    """What the store knows about one of the agent's own notes without reading it to a model.
+
+    store 在不把它读给模型的前提下，知道的一篇 agent 自己的笔记的情况。
+    """
+
+    path: str
+    size: int
+    created_at: float | None
+    created_by: str | None
+    changed_at: float | None
+    changed_by: str | None
+    reads: int
+    """How many runs have opened it since counting began (`MemoryStore.watching_since`)."""
+    last_read_at: float | None
+
+
+@dataclass(frozen=True)
 class _Target:
     virtual: str
     mount: str | None
@@ -141,6 +166,16 @@ def human_size(n: int) -> str:
         if size < 1024 or unit == "T":
             return f"{size:.1f}{unit}"
     raise AssertionError("unreachable")
+
+
+def index_tokens(text: str) -> int:
+    """What state/MEMORY.md costs the model, counted line by line the way `load_index` cuts it, so
+    that the cut, `pa doctor` and the tidy-up pass always agree about where it falls.
+
+    state/MEMORY.md 要花模型多少 token，逐行数，和 `load_index` 切的方式一致，这样切口、`pa doctor`
+    和整理的那一遍，对它落在哪里总是看法一致。
+    """
+    return sum(estimate_tokens(line) for line in text.split("\n"))
 
 
 def numbered(lines: list[str], start: int = 1) -> str:
@@ -343,6 +378,7 @@ class MemoryStore:
         进程停止之后，把已提交的文件投影做完；重复调用是安全的。
         """
         self._journal.recover()
+        self.watching_since()
 
     def known(self, virtual_path: str) -> bool:
         """Whether this path already has durable state, including an intentional deletion.
@@ -397,7 +433,10 @@ class MemoryStore:
         name = command.get("command")
         try:
             if name == "view":
-                return self.view(command.get("path"), command.get("view_range"))
+                result = self.view(command.get("path"), command.get("view_range"))
+                if actor is Actor.AGENT:
+                    self._opened(command.get("path"), result, run_id)
+                return result
             if name == "create":
                 return self.create(
                     command.get("path"), _need(command, "file_text"), actor=actor, run_id=run_id
@@ -431,6 +470,70 @@ class MemoryStore:
         except OSError as exc:
             return f"Error: {name} failed: {exc.strerror or exc}"
         return f"Error: unknown command {name}"
+
+    def _opened(self, path: Any, result: str, run_id: str | None) -> None:
+        """Count one run opening one file: the tidy-up pass learns from it which notes are used.
+
+        A directory listing, an error, a second look inside the same run and the pass's own reading
+        (it is `Actor.DREAM`, which never gets here) count for nothing. A failure to count never
+        becomes a failed `view`.
+
+        记一次运行打开了一个文件：整理的那一遍靠它知道哪些笔记在被用。目录列表、错误、同一次运行里的
+        第二次查看、以及整理自己的阅读（它是 `Actor.DREAM`，到不了这里），都不算。数不上，绝不会变成
+        一次失败的 `view`。
+        """
+        if not result.startswith("Here's the content of "):
+            return
+        try:
+            virtual = self._parse(path).virtual
+            self.watching_since()
+            with self.db.tx():
+                row = self.db.one("SELECT last_run_id FROM memory_usage WHERE path = ?", (virtual,))
+                if row is not None and run_id is not None and row["last_run_id"] == run_id:
+                    return
+                self.db.execute(
+                    """INSERT INTO memory_usage(path, reads, last_read_at, last_run_id)
+                       VALUES (?, 1, ?, ?)
+                       ON CONFLICT(path) DO UPDATE SET reads = reads + 1,
+                           last_read_at = excluded.last_read_at, last_run_id = excluded.last_run_id""",
+                    (virtual, self.clock.now(), run_id),
+                )
+        except (PathError, sqlite3.Error):
+            log.debug("could not count a read of %r", path, exc_info=True)
+
+    def watching_since(self) -> float:
+        """When counting how often notes are opened began: the first time anything asked.
+
+        Without it, a note that nobody has opened could be a note that was opened last year, before
+        there was a count.
+
+        开始数“笔记被打开几次”的时间：第一次有东西来问的时候。没有它，一篇没人打开过的笔记，可能是
+        去年（那时还没有计数）被打开过的。
+        """
+        raw = self.db.kv_get(USAGE_SINCE)
+        try:
+            if raw is not None:
+                return float(raw)
+        except ValueError:
+            pass
+        now = self.clock.now()
+        self.db.kv_set(USAGE_SINCE, repr(now), now=now)
+        return now
+
+    def _forget_use(self, virtual: str) -> None:
+        prefix = virtual.rstrip("/") + "/"
+        self.db.execute(
+            "DELETE FROM memory_usage WHERE path = ? OR substr(path, 1, ?) = ?",
+            (virtual, len(prefix), prefix),
+        )
+
+    def _move_use(self, old: str, new: str) -> None:
+        prefix = old.rstrip("/") + "/"
+        self.db.execute(
+            """UPDATE OR REPLACE memory_usage SET path = ? || substr(path, ?)
+               WHERE path = ? OR substr(path, 1, ?) = ?""",
+            (new, len(old) + 1, old, len(prefix), prefix),
+        )
 
     MUTATING = frozenset({"create", "str_replace", "insert", "delete", "rename"})
 
@@ -690,6 +793,7 @@ class MemoryStore:
                 except UnicodeDecodeError:
                     old = None
                 self._save(target, "delete", old, None, actor, run_id)
+            self._forget_use(target.virtual)
         return f"Successfully deleted {target.virtual}"
 
     # ---- rename ---------------------------------------------------------------------------
@@ -719,6 +823,7 @@ class MemoryStore:
                 self._journal.stage(new_path, snapshot)
                 self._journal.stage(path, MISSING)
             self._record(dest.virtual, "rename", source.virtual, dest.virtual, actor, run_id)
+            self._move_use(source.virtual, dest.virtual)
         return f"Successfully renamed {source.virtual} to {dest.virtual}"
 
     # ------------------------------------------------------------------------------------
@@ -779,9 +884,10 @@ class MemoryStore:
             raise PreferencesUnavailable(f"could not read the owner's preferences: {exc}") from exc
 
     def load_index(self) -> str:
-        """First lines of state/MEMORY.md, capped; this is the only memory injected into every run.
+        """First lines of state/MEMORY.md, capped in lines, bytes and tokens; this is the only memory
+        injected into every run.
 
-        state/MEMORY.md 的开头几行，有上限；这是唯一会注入每一次运行的记忆。
+        state/MEMORY.md 的开头几行，行数、字节数和 token 数都有上限；这是唯一会注入每一次运行的记忆。
         """
         try:
             text = self.read_text(INDEX_PATH)
@@ -791,10 +897,11 @@ class MemoryStore:
             return ""
         lines = text.split("\n")
         kept: list[str] = []
-        used = 0
+        used = tokens = 0
         for line in lines[: self.cfg.index_max_lines]:
             used += len(line.encode()) + 1
-            if used > self.cfg.index_max_bytes:
+            tokens += estimate_tokens(line)
+            if used > self.cfg.index_max_bytes or tokens > self.cfg.index_max_tokens:
                 break
             kept.append(line)
         if len(kept) < len(lines):
@@ -803,6 +910,63 @@ class MemoryStore:
                 "index; move detail into other files and link to them.]"
             )
         return "\n".join(kept)
+
+    def index_use(self) -> tuple[int, int]:
+        """(tokens the whole of state/MEMORY.md would take, the most of it that is shown).
+
+        `pa doctor` and the tidy-up pass tell the owner and the agent when it is nearly full.
+
+        （整份 state/MEMORY.md 要多少 token，最多显示多少。）`pa doctor` 和整理的那一遍，会在它快满
+        时告诉主人和 agent。
+        """
+        try:
+            text = self.read_text(INDEX_PATH) or ""
+        except (OSError, UnicodeDecodeError):
+            return 0, self.cfg.index_max_tokens
+        return index_tokens(text), self.cfg.index_max_tokens
+
+    def notes(self) -> list[NoteInfo]:
+        """Every file in the agent's own memory (state/) with what is known about it: size, when it
+        was first written and last changed and by whom (from the version log), and how often runs
+        have opened it. Metadata for the owner and the tidy-up pass; nothing is added to the files,
+        so a note stays plain Markdown. Sorted by path.
+
+        agent 自己的记忆（state/）里的每个文件，连同关于它的已知情况：大小、第一次写入和最近一次改动
+        的时间和是谁（来自版本日志）、运行打开过它几次。给主人和整理的那一遍看的元数据；文件里什么也
+        不加，笔记仍是纯 Markdown。按路径排序。
+        """
+        directory = self._mount_dir(STATE)
+        usage = {
+            row["path"]: row
+            for row in self.db.query("SELECT path, reads, last_read_at FROM memory_usage")
+        }
+        out: list[NoteInfo] = []
+        for path, (kind, data) in sorted(self._journal.entries(directory).items()):
+            if kind != "file":
+                continue
+            virtual = self._virtual_of(f"{ROOT}/{STATE}", path.relative_to(directory))
+            first = self.db.one(
+                "SELECT created_at, actor FROM memory_versions WHERE path = ? ORDER BY id LIMIT 1",
+                (virtual,),
+            )
+            last = self.db.one(
+                "SELECT created_at, actor FROM memory_versions WHERE path = ? ORDER BY id DESC LIMIT 1",
+                (virtual,),
+            )
+            used = usage.get(virtual)
+            out.append(
+                NoteInfo(
+                    path=virtual,
+                    size=len(data or b""),
+                    created_at=first["created_at"] if first else None,
+                    created_by=first["actor"] if first else None,
+                    changed_at=last["created_at"] if last else None,
+                    changed_by=last["actor"] if last else None,
+                    reads=int(used["reads"]) if used else 0,
+                    last_read_at=used["last_read_at"] if used else None,
+                )
+            )
+        return out
 
     def load_task_index(self) -> str:
         """One line for each unfinished task file in state/tasks/, newest first (see `tasks.py`).

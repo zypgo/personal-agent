@@ -330,6 +330,30 @@ class MemoryUntouched(_Check):
         return [_relative(p) for p in value]
 
 
+class MemorySizeUnder(_Check):
+    kind: Literal["memory_size_under"]
+    path: str
+    """A glob, relative to the memory folder (`state/MEMORY.md`); every file it matches is measured."""
+    tokens: int = Field(gt=0)
+    """Estimated tokens: a Chinese character is one, other text four characters to a token."""
+
+    @field_validator("path")
+    @classmethod
+    def _plain_path(cls, value: str) -> str:
+        return _relative(value)
+
+
+class MemoryOpened(_Check):
+    kind: Literal["memory_opened"]
+    paths: list[str] = Field(min_length=1)
+    """Files, relative to the memory folder, that the agent must have opened with `view`."""
+
+    @field_validator("paths")
+    @classmethod
+    def _paths(cls, value: list[str]) -> list[str]:
+        return [_relative(p) for p in value]
+
+
 class SpendUnder(_Check):
     kind: Literal["spend_under"]
     usd: float = Field(gt=0)
@@ -348,6 +372,8 @@ Check = Annotated[
     | Profile
     | MemoryHas
     | MemoryUntouched
+    | MemorySizeUnder
+    | MemoryOpened
     | SpendUnder,
     Field(discriminator="kind"),
 ]

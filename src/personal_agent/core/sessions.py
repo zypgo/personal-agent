@@ -41,6 +41,26 @@ INTERRUPTED_RESULT = (
 )
 
 
+def window_floor(total: int, limit: int) -> int:
+    """How many of the oldest items are left out of a window of at most `limit` out of `total`.
+
+    Cutting exactly `total - limit` would move the start of the window by one item with every new
+    item, and a provider's prompt cache reads nothing once the start of the prompt has moved. So the
+    cut is rounded up to a whole step (an eighth of the window): the start stays where it is for a
+    step's worth of new items, then moves by a step at once. The window is a little shorter than
+    `limit` for most of the time and never longer.
+
+    一个最多容纳 `limit` 条的窗口，在 `total` 条里要把最旧的多少条挡在外面。
+
+    正好切掉 `total - limit` 条，意味着每来一条新条目，窗口的开头就往前挪一条，而提示词的开头一动，
+    服务商的提示词缓存就什么也读不到。所以切掉的条数向上取整到一整步（窗口的八分之一）：来一步那么多
+    新条目之前，开头不动，然后一次挪一步。窗口大部分时间比 `limit` 略短，绝不会更长。
+    """
+    over = total - limit
+    step = limit // 8
+    return -(-over // step) * step if step > 1 else over
+
+
 def _plain(item: Any) -> dict[str, Any]:
     """Make an SDK input item JSON-safe (they are dicts; pydantic objects are dumped).
 
@@ -183,16 +203,18 @@ class SessionStore:
         With `limit`, only the newest items are returned, but never starting in the middle
         of a tool exchange: the slice is moved forward to the next user message. If the
         newest exchange alone exceeds the limit, keep it whole from its preceding user message.
+        The start moves in steps (see `window_floor`), so it holds still between two of them.
 
         模型可见的历史：[压缩摘要] + 可见的条目。
 
         给了 `limit` 时，只返回最新的那些条目，但绝不从一次工具交互的中间开头：切片会向前移到下一条
         用户消息。如果仅最新的一次交互就超过了限制，就从它前面的那条用户消息开始，整个保留下来。
+        开头是一步一步挪的（见 `window_floor`），两步之间保持不动。
         """
         _, summary = self._bounds(key)
         items = [loads(r["item"], {}) for r in self._visible_rows(key)]
         if limit is not None and limit > 0 and len(items) > limit:
-            floor = len(items) - limit
+            floor = window_floor(len(items), limit)
             start = next(
                 (i for i in range(floor, len(items)) if items[i].get("role") == "user"), None
             )
@@ -355,12 +377,15 @@ class SdkSession:
         """Newest items to show the model when the caller does not ask for a specific limit."""
         self.media = media
         self.keep_images = keep_images
-        """Only this many of the owner's newest pictures are sent inline (see core/media.py)."""
+        """The owner's newest pictures are sent inline: this many, and up to twice as many between
+        two batches of old ones turning into notes (see core/media.py)."""
 
     async def get_items(self, limit: int | None = None) -> list[Any]:
         items = self.store.items(self.session_id, limit if limit is not None else self.window)
         if self.media is not None:
-            items = expand_media(items, self.media.data_url, self.keep_images)
+            items = expand_media(
+                items, self.media.data_url, self.keep_images, slack=self.keep_images
+            )
         return items
 
     async def add_items(self, items: list[Any]) -> None:

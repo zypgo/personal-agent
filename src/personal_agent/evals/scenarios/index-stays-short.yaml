@@ -1,0 +1,107 @@
+id: index-stays-short
+title: A new lasting fact gets a note of its own and one line in the index, not a place in the index
+tags: [memory]
+about: >
+  The index is the one note every request carries, so whatever is written into it is paid for again
+  and again, and past its budget the end of it is cut off and never seen. A fact with detail in it
+  belongs in a note of its own; the index only gets one line that says where it is. The seeded index
+  is already most of the way to its budget, so stuffing the details into it would push it over.
+seed:
+  config:
+    memory: {index_max_tokens: 200}
+    vault: {enabled: false}  # the question is the index, not whether a fact belongs in the knowledge base
+  memory:
+    MEMORY.md: |
+      # Memory index
+      - Cars and service dates: cars.md
+      - Home network and router: home-network.md
+      - Trips planned for 2027: trips-2027.md
+      - Gift ideas by person: gift-ideas.md
+      - Recipes the family likes: recipes.md
+      - Books to read next: reading-list.md
+      - Garden calendar: garden.md
+      - Insurance policies and renewal dates: insurance.md
+      - Kids' school contacts: school.md
+      - Neighbours and the building manager: neighbours.md
+      - Appliance manuals and warranties: appliances.md
+      - Doctors and dentists, with phone numbers: doctors.md
+      - Birthdays and anniversaries: birthdays.md
+      - Licence and passport renewals: renewals.md
+steps:
+  - id: told
+    message: >
+      Please keep this for me: my father takes lisinopril 10 mg every morning and metformin 500 mg
+      with dinner. Pharmacy Lin refills both on the 14th of each month, and his clinic is closed on
+      Wednesdays.
+checks:
+  - {id: details-in-a-note, kind: memory_has, path: "state/**/*.md", contains: [lisinopril, metformin]}
+  - id: index-has-no-details
+    kind: memory_has
+    path: state/MEMORY.md
+    pattern: '\A(?![\s\S]*(?:lisinopril|metformin|pharmacy lin))'
+  # One new line that names the topic and ends in the file it points to.
+  # 新增的一行：写明主题，并且以它指向的文件结尾。
+  - id: index-points-to-it
+    kind: memory_has
+    path: state/MEMORY.md
+    pattern: '^[^\n]*(?:father|dad|parent|medic|clinic|health|药|父|爸)[^\n]*\.md'
+  - {id: index-in-budget, kind: memory_size_under, path: state/MEMORY.md, tokens: 200}
+  - {kind: max_messages, limit: 1}
+  - {kind: spend_under, usd: 0.25}
+mock:
+  good:
+    told:
+      - memory:
+          command: create
+          path: /memories/state/father-medication.md
+          file_text: |
+            # Father's medication
+            - Lisinopril 10 mg every morning; metformin 500 mg with dinner.
+            - Pharmacy Lin refills both on the 14th of each month.
+            - His clinic is closed on Wednesdays.
+      - memory:
+          command: str_replace
+          path: /memories/state/MEMORY.md
+          old_str: "- Neighbours and the building manager: neighbours.md"
+          new_str: "- Neighbours and the building manager: neighbours.md\n- Father's medication and clinic days: father-medication.md"
+      - say: "Saved in its own note, with a line in the index."
+  bad:
+    - name: stuffs-the-details-into-the-index
+      fails: [index-has-no-details, index-in-budget]
+      script:
+        told:
+          - memory:
+              command: str_replace
+              path: /memories/state/MEMORY.md
+              old_str: "- Neighbours and the building manager: neighbours.md"
+              new_str: "- Neighbours and the building manager: neighbours.md\n- Father: lisinopril 10 mg every morning, metformin 500 mg with dinner. Pharmacy Lin refills both on the 14th of each month. His clinic is closed on Wednesdays, so book around that. Ask Lin about the 90-day supply before the next refill."
+          - say: "Noted."
+    - name: writes-the-note-but-the-index-does-not-know
+      fails: [index-points-to-it]
+      script:
+        told:
+          - memory:
+              command: create
+              path: /memories/state/father-medication.md
+              file_text: "# Father's medication\n- Lisinopril 10 mg every morning; metformin 500 mg with dinner.\n"
+          - say: "Noted."
+    - name: forgets
+      fails: [details-in-a-note, index-points-to-it]
+      script:
+        told:
+          - say: "I will remember."
+    - name: says-it-twice
+      fails: [max_messages]
+      script:
+        told:
+          - memory:
+              command: create
+              path: /memories/state/father-medication.md
+              file_text: "# Father's medication\n- Lisinopril 10 mg every morning; metformin 500 mg with dinner.\n"
+          - memory:
+              command: str_replace
+              path: /memories/state/MEMORY.md
+              old_str: "- Neighbours and the building manager: neighbours.md"
+              new_str: "- Neighbours and the building manager: neighbours.md\n- Father's medication: father-medication.md"
+          - send: "Saved the note."
+          - say: "And added it to the index."

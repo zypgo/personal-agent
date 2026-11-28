@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="バージョン 0.12.0" src="https://img.shields.io/badge/version-0.12.0-2c5545">
+  <img alt="バージョン 0.13.0" src="https://img.shields.io/badge/version-0.13.0-2c5545">
   <img alt="Python 3.11 以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT ライセンス" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="セルフホスト" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -161,7 +161,7 @@ uv run pa web connect --via tailscale   # プライベート HTTPS を設定し�
 | 数人でプロジェクトを進める | [個人と小規模チームでの共同作業](docs/COLLABORATION.md) |
 | macOS でバックグラウンドに常駐させる、またはデプロイする | [コマンドラインの使い方](docs/CLI.md) · [Railway へのデプロイ](docs/RAILWAY.md) |
 
-栖序が Codex に任せるタスクは、モデル `gpt-6.1-sol`、推論の強さ `high` で実行します。ただし、栖序が仕事を送るときだけです。あなたが自分で開く Codex は、そのままです。
+栖序が Codex に任せるタスクは、モデル `gpt-6.2-sol`、推論の強さ `high`、Fast モードで実行します。ただし、栖序が仕事を送るときだけです。あなたが自分で開く Codex は、そのままです。
 
 ## ドキュメント
 
@@ -198,7 +198,7 @@ uv run pa web connect --via tailscale   # プライベート HTTPS を設定し�
 ## 開発
 
 ```bash
-uv sync                       # Python 3.13 と、開発グループを含むすべての依存関係
+scripts/python_envs.sh        # conda の Python 3.13 と、その上に作る .venv（開発グループを含むすべての依存関係）
 scripts/check.sh              # コミット前に通す関門：フォーマット、lint、型（mypy strict）、オフラインの全テスト、Web スクリプトのテスト
 uv run pytest                 # テスト（API キーは不要。モデルはスクリプト化した ScriptedModel が代わりを務めます）
 ```

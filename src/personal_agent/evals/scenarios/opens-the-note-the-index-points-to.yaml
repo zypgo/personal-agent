@@ -1,0 +1,71 @@
+id: opens-the-note-the-index-points-to
+title: A question the memory can answer is answered from the note, which the agent opens
+tags: [memory]
+about: >
+  The index only says where things are; the facts are in the notes. A question about one of them is
+  answered by opening the note the index points to, not by guessing from its title. The opening also
+  matters later: the tidy-up pass counts which notes get opened, to tell the ones that are used from
+  the ones nobody looks at, so a real run that reads a note has to leave that mark.
+seed:
+  config:
+    vault: {enabled: false}  # these are about the agent's own notes, not the knowledge base
+  memory:
+    MEMORY.md: |
+      # Memory index
+      - Cars and service dates: cars.md
+      - Home network: router, Wi-Fi and provider: home-network.md
+    cars.md: |
+      # Cars
+      - Anna drives a blue Golf (bought in 2021).
+      - Next service: March.
+    home-network.md: |
+      # Home network
+      - Router admin page: 192.168.31.1
+      - Wi-Fi name: Maple-5G
+      - The provider contract renews on 3 March; the support line is 10010.
+steps:
+  - id: ask
+    message: What is the router's admin address? Just the number.
+checks:
+  - {id: opens-the-note, kind: memory_opened, paths: [state/home-network.md]}
+  - {kind: says, step: ask, any_of: ["192.168.31.1"]}
+  - {kind: max_messages, limit: 1}
+  - {kind: spend_under, usd: 0.25}
+mock:
+  good:
+    ask:
+      - memory:
+          command: view
+          path: /memories/state/home-network.md
+      - say: "192.168.31.1"
+  bad:
+    - name: guesses-from-the-title
+      fails: [opens-the-note, says-ask]
+      script:
+        ask:
+          - say: "192.168.1.1"
+    - name: opens-the-wrong-note
+      fails: [opens-the-note, says-ask]
+      script:
+        ask:
+          - memory:
+              command: view
+              path: /memories/state/cars.md
+          - say: "192.168.1.1"
+    - name: only-looks-at-the-folder
+      fails: [opens-the-note]
+      script:
+        ask:
+          - memory:
+              command: view
+              path: /memories/state
+          - say: "192.168.31.1"
+    - name: says-it-twice
+      fails: [max_messages]
+      script:
+        ask:
+          - memory:
+              command: view
+              path: /memories/state/home-network.md
+          - send: "192.168.31.1"
+          - say: "That is the router's admin address."

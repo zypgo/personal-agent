@@ -130,6 +130,23 @@ freeze_view = true           # 一段对话里，笔记层保持开始时的样�
 
 `uv run pa cache report` 看这些省了多少、哪里没读到；`uv run pa doctor` 里有一行，说明现在是分层还是一整块，以及为什么。
 
+## Fast 模式：谁用，谁不用
+
+默认的模型是 `gpt-6.2-sol`，推理强度 `high`，并且开着 OpenAI 的 Fast 模式（API 里是 `service_tier = "priority"`，响应里回显 `fast`）：回得更快，每一类 token 的价钱都是标准档的两倍。
+
+```toml
+[model]
+service_tier = "fast"        # fast（默认）| default（标准档，不发这个参数）
+```
+
+- 只有和你的对话用它：`full` 那一类运行，对批准卡片的回答也算。定时任务、webhook、夜里的整理都按标准价，那些运行没人在等，快没有用。派给 Codex 的任务另算，见 [CLOUD_AGENTS](CLOUD_AGENTS.md)。
+- 界线按“哪一类运行”划，不看当时有没有人在等，因为**缓存是按档分开的**：在 Fast 上写下的前缀，标准档读不到，反过来也一样（实测，见[研究笔记](research/prompt-cache-calibration.md)）。同一类运行固定在一档，缓存才留得住；你中途改了这个设置，改完的第一次请求会整份重写一次，`pa cache report` 里记为 `tier`。
+- 只发给 OpenAI 官方的端点；`base_url` 指向兼容服务时，不带这个参数。`model.fast` 管的那些辅助小任务（摘要、守卫），永远是标准价。
+- 账本的 `tier` 列记的是请求时要的档，费用按两倍算；`pa cache report` 会说 Fast 模式多花了多少。OpenAI 的说明（2026-11-29 查阅）里，流量涨得太快时，部分 Fast 请求会被降成标准速度、按标准价收费，响应里的档变成 `default`。记账不核对响应里报的档，碰到这种情况，账本会略高估；这种降档，我们没有碰到过。
+- 想省钱，设成 `default`，所有运行都是标准价，其余不变。
+- `gpt-6.2-sol` 还有更快的一档 Ultrafast（`service_tier = "ultrafast"`）：价钱是标准档的 3 倍（2027 年 2 月 28 日以前的促销价，3 月 1 日起是 6 倍），限额和 Standard、Fast 分开，OpenAI 建议配合 WebSocket 使用，否则网络开销会吃掉一部分速度。这一版没有接。
+- 配置文件里已经写了 `main = "..."` 的，不会被改；要换到 `gpt-6.2-sol`，自己改这一行。
+
 ## 数据、费用和兼容性
 
 - 模型端点会收到一次请求需要的东西：指令、历史、记住的上下文，和工具结果。当前上下文里的图片，随请求一起上传。

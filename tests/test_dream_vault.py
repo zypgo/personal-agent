@@ -317,7 +317,7 @@ async def test_the_night_is_told_how_to_use_the_notes_only_when_it_has_them(make
     chatter(app)
     await night(app, clock)
     told = model.calls[0].system_instructions
-    assert "The knowledge base, at night" in told and "You can add; you cannot change" in told
+    assert "# The knowledge base" in told and "You can add; you can't change" in told
     # 那是给主人的对话用的
     assert "Look before you answer" not in told  # that is for the owner's conversations
 

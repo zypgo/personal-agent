@@ -145,12 +145,14 @@ class RunStore:
         source: str = "",
         model: str = "",
         cache: CacheNote | None = None,
+        tier: str = "",
     ) -> None:
         """Add the cost of one call. `source` says what spent it (`agent`, `compaction`,
-        `guardian`, `search`); `cache` is what the prompt cache did, for calls that carry it.
+        `guardian`, `search`); `cache` is what the prompt cache did, for calls that carry it; `tier`
+        is the service tier the request asked for (empty: the standard one).
 
         加上一次调用的花费。`source` 说明是什么花的（`agent`、`compaction`、`guardian`、`search`）；
-        `cache` 是提示词缓存做了什么，给带着它的调用用。
+        `cache` 是提示词缓存做了什么，给带着它的调用用；`tier` 是请求要求的服务档（空：标准档）。
         """
         note = cache or CacheNote(layout="")
         with self.db.tx():
@@ -158,8 +160,9 @@ class RunStore:
                 """INSERT INTO usage_events(run_id, at, requests, input_tokens, cached_tokens,
                                              output_tokens, reasoning_tokens, cost_usd, source, model,
                                              cache_write_tokens, cache_write_12h_tokens, layout,
-                                             tools_fp, static_fp, memory_fp, items_n, miss, lost_tokens)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                             tools_fp, static_fp, memory_fp, items_n, miss, lost_tokens,
+                                             tier)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     self.clock.now(),
@@ -180,6 +183,7 @@ class RunStore:
                     note.items,
                     note.miss,
                     note.lost,
+                    tier,
                 ),
             )
             self.db.execute(

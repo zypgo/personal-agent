@@ -22,6 +22,7 @@ from personal_agent.harness.cachewatch import (
     MODEL,
     PROVIDER,
     SUMMARY,
+    TIER,
     TOOLS,
     WINDOW,
     CacheWatch,
@@ -230,8 +231,11 @@ def verdict(
     session: str = "s",
     profile: str = "full",
     model: str = "m",
+    tier: str = "",
 ) -> CacheNote:
-    pending = watch.before(session=session, profile=profile, shape=shape_, at=at, model=model)
+    pending = watch.before(
+        session=session, profile=profile, shape=shape_, at=at, model=model, tier=tier
+    )
     return watch.after(
         pending,
         input_tokens=input_tokens,
@@ -293,6 +297,29 @@ def test_a_different_model_is_named_before_anything_else():
     verdict(watch, shape_=shape(), input_tokens=20_000, cached=0, at=0, model="a")
     note = verdict(watch, shape_=shape(tools="t2"), input_tokens=20_000, cached=0, at=10, model="b")
     assert note.miss == MODEL
+
+
+def test_another_service_tier_is_named_because_each_tier_reads_only_its_own_cache():
+    """Measured on the real API: a prefix written on Fast is not read by a standard request.
+
+    在真实 API 上量过：在 Fast 上写下的前缀，标准档的请求读不到。
+    """
+    watch = CacheWatch()
+    verdict(watch, shape_=shape(), input_tokens=20_000, cached=0, at=0, tier="priority")
+    note = verdict(watch, shape_=shape(), input_tokens=20_300, cached=0, at=10, tier="")
+    assert note.miss == TIER and note.lost == 20_000
+    # the next request, on the same tier as that one, is back to reading the cache
+    again = verdict(watch, shape_=shape(), input_tokens=20_600, cached=20_300, at=20, tier="")
+    assert again.miss is None
+
+
+def test_a_request_that_still_read_the_cache_is_not_blamed_on_its_tier():
+    watch = CacheWatch()
+    verdict(watch, shape_=shape(), input_tokens=20_000, cached=0, at=0, tier="")
+    note = verdict(
+        watch, shape_=shape(), input_tokens=20_300, cached=20_000, at=10, tier="priority"
+    )
+    assert note.miss is None
 
 
 def test_requests_too_small_to_be_cached_get_no_verdict():

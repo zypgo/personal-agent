@@ -114,7 +114,7 @@ export function createDescription(agent) {
 
 /** Build the task from the form fields.  由表单字段构建任务。 */
 export function buildCollaborationTask({title,prompt,acceptance,mode,steps,visibility="private",timeout_s=3600}, requestId) {
-  if (!title?.trim() || !prompt?.trim() || !acceptance?.trim()) throw new Error("请填写任务名称、目标与验收标准。");
+  if (!title?.trim() || !prompt?.trim()) throw new Error("请填写任务名称和目标。");
   if (!steps?.length || steps.length > 16) throw new Error("请选择 1 至 16 个 Agent。");
   if(mode==="research_then_synthesis" && steps.length<2)throw new Error("并行后汇总至少需要两个 Agent，最后一个负责汇总。");
   const ids = steps.map((_,index)=>`s${index + 1}`);
@@ -122,10 +122,10 @@ export function buildCollaborationTask({title,prompt,acceptance,mode,steps,visib
     client_request_id:requestId,title:title.trim(),visibility,timeout_s:Number(timeout_s),
     steps:steps.map((step,index)=>{
       const synthesis=mode==="research_then_synthesis" && index===steps.length-1;
-      const instructions=[synthesis ? "汇总全部已验收的前序成果，并满足下方验收标准。" : "",step.instruction?.trim() || ""].filter(Boolean).join("\n");
+      const instructions=[synthesis ? "汇总全部已验收的前序成果。" : "",step.instruction?.trim() || ""].filter(Boolean).join("\n");
       const text=instructions ? `${prompt.trim()}\n\n本步骤要求：\n${instructions}` : prompt.trim();
-      const criteria=step.acceptance?.trim() || acceptance.trim();
-      if(text.length>16000 || criteria.length>4000)throw new Error("每步外发内容请控制在 16000 字符内，验收标准在 4000 字符内。");
+      const criteria=step.acceptance?.trim() || acceptance?.trim() || "";
+      if(text.length>16000 || criteria.length>4000)throw new Error("每步外发内容请控制在 16000 字符内，预期结果在 4000 字符内。");
       return {id:ids[index],agent_id:step.agent_id,prompt:text,acceptance:criteria,depends_on:synthesis ? ids.slice(0,index) : mode === "sequential" && index > 0 ? [ids[index - 1]] : [],required:true};
     }),
   };
@@ -553,8 +553,8 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const form=node("form");form.id="collaboration-task-form";
     const title=input("title",{required:true,maxLength:200,placeholder:"例如：研究竞品并给出产品建议"});
     const prompt=textarea("prompt","写明目标和背景资料，会发给每个选中的 Agent。",5,12000);prompt.required=true;
-    const acceptance=textarea("acceptance","例如：注明来源和日期；交付一份可下载的报告；列明未确认事项。",3,4000);acceptance.required=true;
-    form.append(label("任务名称",title),label("目标与外发内容（最多 12000 字符）",prompt),label("验收标准（最多 4000 字符）",acceptance));
+    const acceptance=textarea("acceptance","想要什么样的结果，一句话就行；不填也可以。",3,4000);
+    form.append(label("任务名称",title),label("目标与外发内容（最多 12000 字符）",prompt),label("预期结果（选填，最多 4000 字符）",acceptance));
     const mode=select("mode",[["parallel","并行研究 · 各自独立完成"],["sequential","按顺序接力 · 前一步验收后继续"],["research_then_synthesis","并行后汇总 · 最后一个 Agent 汇总成果"]]);
     form.append(label("协作方式",mode));
     const choices=node("div","","or-agent-choices"),steps=node("div","","or-selected-steps");
@@ -680,7 +680,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
   }
   function renderPlanReview(root,task) {
     const review=node("section","","or-plan-review");review.append(node("h3","确认这份派发计划"));
-    review.append(node("p","下面是每一步发给 Agent 的内容和验收标准。","hint"));
+    review.append(node("p","下面是每一步发给 Agent 的内容和预期结果。","hint"));
     if(canApproveTask(task)) {
       const form=node("form");
       const approve=node("button","批准并派发","primary");approve.type="submit";form.append(approve);
@@ -704,7 +704,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       const prior=step.depends_on.map(id=>{const at=(task.steps || []).findIndex(item=>item.id===id);return at>=0?`第 ${at+1} 步`:"前序步骤";});
       section.append(node("p",`依赖：${prior.join("、")}验收通过${step.required===false ? " · 可选步骤" : ""}`,"hint"));
     }
-    const plan=node("details","","or-disclosure");plan.open=PLAN_STATES.has(task.state);plan.append(node("summary","外发内容与验收标准"),node("p","外发内容","eyebrow"),node("pre",step.prompt || ""),node("p","验收标准","eyebrow"),node("p",step.acceptance || "","or-prewrap"));section.append(plan);
+    const plan=node("details","","or-disclosure");plan.open=PLAN_STATES.has(task.state);plan.append(node("summary","外发内容与预期结果"),node("p","外发内容","eyebrow"),node("pre",step.prompt || ""),...(step.acceptance ? [node("p","预期结果","eyebrow"),node("p",step.acceptance,"or-prewrap")] : []));section.append(plan);
     const attempt=currentAttempt(step),result=step.result || attempt?.result;
     const event=state.progress.get(task.id)?.items.findLast(item=>item.step_id===step.id && item.attempt_id===attempt?.id);
     const message=event?.data.text || attempt?.progress_text || attempt?.progress?.message || step.progress_text;
@@ -727,7 +727,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
         const actions=node("div","","actions");if(canAcceptTask(task) && result.outcome==="succeeded" && attempt.result_eligible!==false)actions.append(action(node("button","验收通过","primary"),async()=>{
           await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/accept`,{method:"POST",body:{step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash}});notice("该步骤已验收。");await loadTasks(true);
         }));section.append(actions);
-        const rejection=node("details","","or-disclosure");rejection.append(node("summary","不通过…"));const form=node("form"),reason=textarea("reason","说明哪里没达到标准。",2,2000);reason.required=true;
+        const rejection=node("details","","or-disclosure");rejection.append(node("summary","不通过…"));const form=node("form"),reason=textarea("reason","说明哪里没做到位。",2,2000);reason.required=true;
         // What a "no" does is said before it is pressed, in the words the decision card uses.
         // 「不通过」会怎样，在按下之前就说清楚，用的是决定卡片里的那几句话。
         const submit=node("button","确认不通过","danger");submit.type="submit";form.append(label("未通过的原因",reason),node("p",rejectImpact(task,step),"hint"),submit);

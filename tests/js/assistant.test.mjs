@@ -393,6 +393,22 @@ test("task forms preserve forward dependencies and never treat creation as appro
   assert.equal(s.calls.filter(item => item.path.endsWith("/approve")).length, 0);
 });
 
+test("a plan may leave the expected result empty: nothing is required, shown or invented for it", async () => {
+  const bare = planCard(); bare.data.task.steps[0].acceptance = "";
+  const s = setup({ cards: [bare] }); await s.ui.refresh();
+  assert.ok(button(s.ui.element, "批准并派发"));
+  assert.doesNotMatch(toHtml(s.ui.element), /预期|验收标准/);
+  const form = setup({ cards: [proposal("create_agent_task", { title: "查一下", steps: [{ id: "only", agent_id: "agent-a", prompt: "查一下构建为什么慢", acceptance: "", depends_on: [], required: true }] })] });
+  await form.ui.refresh(); await click(button(form.ui.element, "填写"));
+  assert.equal(field(form.ui.element, "acceptance_0").required, false, "the box is optional");
+  await submit(find(form.ui.element, "form")[0]);
+  const body = form.calls.find(item => item.path === "/api/v4/tasks").json;
+  assert.equal(body.steps[0].acceptance, "");
+  const done = { id: "result-b", kind: "agent_result", title: "查一下", status: "result_reported", actions: [{ id: "accept" }, { id: "reject" }], data: { task: task(), step: { id: "s1" }, attempt: { id: "attempt-a", result: { outcome: "succeeded", text: "是缓存没命中。" } } } };
+  const r = setup({ cards: [done] }); await r.ui.refresh();
+  assert.doesNotMatch(toHtml(r.ui.element), /预期结果|未写/); assert.match(toHtml(r.ui.element), /是缓存没命中/);
+});
+
 test("failed refresh disables the previous view until server state is verified again", async () => {
   let fail = false;
   const s = setup({ cards: [planCard()], respond: path => path === "/api/assistant/cards" && fail ? Promise.reject(new Error("offline")) : undefined });
@@ -578,7 +594,7 @@ test("a task opens in place: its steps, a way back, and it stays open while its 
   assert.equal(board.dataset.pane, "detail");
   assert.equal(s.document.activeElement.className, "task-detail-title", "focus moves to the title of what was opened");
   const first = detail(s);
-  assert.match(toHtml(first), /家里的 Codex/); assert.match(toHtml(first), /交办内容与验收标准/);
+  assert.match(toHtml(first), /家里的 Codex/); assert.match(toHtml(first), /交办内容与预期结果/);
   assert.match(toHtml(first), /仅自己 · 更新于 5 分钟前/);
   s.state.cards[0].data.task.steps[0].progress_text = "读到第三章";
   await s.ui.refresh();
@@ -770,7 +786,7 @@ test("turning a result down needs a reason, says what it will do first, and the 
   await click(button(card, "没做完")); assert.equal(reason.value, "没做完", "the same words are not written twice");
   await click(button(card, "有错误")); assert.equal(reason.value, "没做完；有错误");
   reason.value = "  "; await submit(find(card, "form")[0]);
-  assert.equal(posted(s).length, 0, "without a reason nothing is sent"); assert.match(toHtml(card), /请说明哪些验收要求尚未满足/);
+  assert.equal(posted(s).length, 0, "without a reason nothing is sent"); assert.match(toHtml(card), /请说明哪里没做到位/);
   reason.value = "没做完；有错误"; await submit(find(card, "form")[0]);
   assert.deepEqual(posted(s).map(item => [item.path, item.json]), [["/api/v4/tasks/task-a/reject", { step_id: "s1", attempt_id: "attempt-a", revision: 3, plan_hash: "f".repeat(64), reason: "没做完；有错误" }]]);
   assert.match(toHtml(card), /已记为不通过/);

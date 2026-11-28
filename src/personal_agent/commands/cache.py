@@ -75,6 +75,12 @@ def render(report: Report, days: float) -> None:
             f"\nReading from the cache saved about {_usd(total.saved_usd)} "
             f"({_percent(total.saved_usd / total.uncached_usd)} of what it would have cost)."
         )
+    if report.fast_requests:
+        say(
+            f"Fast mode answered {report.fast_requests} of the requests; the premium for it is "
+            f'about {_usd(report.fast_premium_usd)} of that cost (`service_tier = "default"` in '
+            "[model] turns it off)."
+        )
     _tallies("By kind of call", report.by_source)
     _tallies("By model", report.by_model)
     _tallies(

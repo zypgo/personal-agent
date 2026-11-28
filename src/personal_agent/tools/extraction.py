@@ -14,13 +14,10 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from configparser import ConfigParser
 from threading import BoundedSemaphore
-from typing import Literal
-
-from trafilatura import extract
-from trafilatura.meta import reset_caches
-from trafilatura.settings import DEFAULT_CONFIG
+from typing import Any, Literal
 
 from personal_agent.tools.htmltext import html_to_text
 
@@ -54,11 +51,49 @@ def _silence_parser_logs() -> None:
             logging.getLogger(name).disabled = True
 
 
+def _load() -> None:
+    """Import the article library now, before `_silence_parser_logs` looks for its loggers: they
+    only exist once the modules that create them have been imported.
+
+    现在就导入文章库，赶在 `_silence_parser_logs` 去找它的日志器之前：创建日志器的模块被导入之后，它
+    们才存在。
+    """
+    import trafilatura
+    import trafilatura.meta
+    import trafilatura.settings  # noqa: F401
+
+
+def extract(*args: Any, **kwargs: Any) -> Any:
+    """Trafilatura's `extract`, with the library imported by the first page that needs it. With the
+    parsers it pulls in (HTML, dates, language data) it is about a tenth of the server's memory,
+    and most days not one page needs it.
+
+    Trafilatura 的 `extract`，库由第一个需要它的页面导入。连同它带进来的解析器（HTML、日期、语言数
+    据），它大约占服务器内存的十分之一，而大多数日子里，没有一个页面需要它。
+    """
+    from trafilatura import extract as upstream
+
+    return upstream(*args, **kwargs)
+
+
+def reset_caches() -> None:
+    """Clear the library's caches, if it has been loaded at all: there is nothing to clear
+    otherwise, and the clean-up must never be what imports it.
+
+    清掉库的缓存，如果它被加载过的话：否则没有什么可清的，而且清理动作绝不能是导入它的那一步。
+    """
+    meta = sys.modules.get("trafilatura.meta")
+    if meta is not None:
+        meta.reset_caches()
+
+
 def _settings() -> ConfigParser:
     """Each extraction gets its own options; no cross-space mutable cache or configuration.
 
     每次提取有自己的选项；没有跨空间的可变缓存或配置。
     """
+    from trafilatura.settings import DEFAULT_CONFIG
+
     config = ConfigParser()
     config.read_dict({"DEFAULT": dict(DEFAULT_CONFIG.defaults())})
     config.set("DEFAULT", "MAX_FILE_SIZE", str(MAX_ARTICLE_CHARS * 4))
@@ -101,6 +136,7 @@ def extract_html(html: str, base_url: str = "", *, backend: Extractor = "auto") 
     if not _slots.acquire(blocking=False):
         return basic
     try:
+        _load()
         _silence_parser_logs()
         selected = extract(
             html,

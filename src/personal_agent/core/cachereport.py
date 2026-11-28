@@ -19,7 +19,12 @@ from typing import Any
 
 from personal_agent.db import Database
 from personal_agent.harness.cachewatch import EXPECTED, REASONS
-from personal_agent.harness.pricing import price_for, uncached_cost_usd
+from personal_agent.harness.pricing import (
+    FAST_MULTIPLIER,
+    price_for,
+    tier_multiplier,
+    uncached_cost_usd,
+)
 
 BEFORE_LEDGER = "earlier"
 """The source shown for rows written before the ledger knew which call they were."""
@@ -35,6 +40,7 @@ MEANING = {
     "history": "earlier messages changed in some other way",
     "layout": "the prompt was laid out differently from the request before",
     "model": "a different model answered",
+    "tier": "the request asked for another service tier (Fast or standard); each reads only its own",
     "provider": "nothing on our side changed: the provider did not serve what it had stored",
 }
 """What each reason a request read less than expected means, in the words `pa cache report` uses."""
@@ -120,6 +126,10 @@ class Report:
     """Agent requests that read what they should have, or were too small for the cache."""
     unpriced_requests: int = 0
     """Requests whose model is not known to the ledger, counted at what they cost."""
+    fast_requests: int = 0
+    """Requests sent in Fast mode (twice the standard price, answered sooner)."""
+    fast_premium_usd: float = 0.0
+    """What those requests cost on top of the standard price."""
 
     @property
     def judged(self) -> int:
@@ -147,6 +157,8 @@ class Report:
             "misses": [{**asdict(m), "expected": m.expected} for m in self.misses],
             "ok_requests": self.ok_requests,
             "unpriced_requests": self.unpriced_requests,
+            "fast_requests": self.fast_requests,
+            "fast_premium_usd": round(self.fast_premium_usd, 6),
         }
 
 
@@ -159,27 +171,35 @@ def build_report(db: Database, *, since: float, until: float) -> Report:
     misses: dict[str, Miss] = {}
     rows = db.query(
         """SELECT requests, input_tokens, cached_tokens, output_tokens, cost_usd, source, model,
-                  cache_write_tokens, layout, miss, lost_tokens
+                  cache_write_tokens, layout, miss, lost_tokens, tier
            FROM usage_events WHERE at >= ? AND at <= ? ORDER BY at""",
         (since, until),
     )
     for row in rows:
         source = row["source"] or BEFORE_LEDGER
         model = row["model"] or ""
+        tier = row["tier"] or ""
         cost = float(row["cost_usd"])
         priced = bool(model) and price_for(model) is not None
-        # What the call would have cost with no cache. A call whose model is not known has nothing
-        # to compare with, so it claims no saving.
-        # 这次调用在没有缓存时会花多少。模型未知的调用没有可比较的东西，所以它不声称省了钱。
+        # What the call would have cost with no cache, at the tier it was sent at. A call whose
+        # model is not known has nothing to compare with, so it claims no saving.
+        # 这次调用在没有缓存时会花多少，按它发出时的服务档算。模型未知的调用没有可比较的东西，所以它不
+        # 声称省了钱。
         uncached = (
             uncached_cost_usd(
-                model, input_tokens=row["input_tokens"], output_tokens=row["output_tokens"]
+                model,
+                input_tokens=row["input_tokens"],
+                output_tokens=row["output_tokens"],
+                service_tier=tier,
             )
             if priced and row["input_tokens"]
             else cost
         )
         if row["requests"] and not priced:
             report.unpriced_requests += int(row["requests"])
+        if tier_multiplier(tier) > 1.0:
+            report.fast_requests += int(row["requests"])
+            report.fast_premium_usd += cost * (1.0 - 1.0 / FAST_MULTIPLIER)
         call = Call(
             requests=int(row["requests"]),
             input_tokens=int(row["input_tokens"]),
@@ -203,7 +223,12 @@ def build_report(db: Database, *, since: float, until: float) -> Report:
             miss.lost_tokens += int(row["lost_tokens"])
             price = price_for(model) if model else None
             if price is not None:
-                miss.extra_usd += row["lost_tokens"] * (price.input - price.cached_input) / 1e6
+                miss.extra_usd += (
+                    row["lost_tokens"]
+                    * (price.input - price.cached_input)
+                    * tier_multiplier(tier)
+                    / 1e6
+                )
     order = {reason: i for i, reason in enumerate(REASONS)}
     report.misses = sorted(misses.values(), key=lambda m: order.get(m.reason, len(order)))
     return report

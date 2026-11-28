@@ -88,7 +88,7 @@ python3 pa-agent-bridge.py --home /workspace/pa-worker-state claim \
   --worker-id worker_RETURNED_NONCE --task-id task_FROM_WAKE
 ```
 
-没有指定 task ID 的原生定时轮询，可以省略 `--task-id`。返回 `attempt: null`，表示现在没有能领的任务；过一会儿仍用原来的 nonce 再试。领到之后，先看 `state`、`desired_state` 和保存下来的原始 payload，执行其中的 `prompt`，按 `acceptance` 准备证据。用同一个 nonce 再领，会返回原来的 attempt；如果它已经完成或正在取消，不能重新执行。
+没有指定 task ID 的原生定时轮询，可以省略 `--task-id`。返回 `attempt: null`，表示现在没有能领的任务；过一会儿仍用原来的 nonce 再试。领到之后，先看 `state`、`desired_state` 和保存下来的原始 payload，照其中的 `prompt` 去做；`acceptance` 写了想要的结果就照它来，没写就是没有要求。用同一个 nonce 再领，会返回原来的 attempt；如果它已经完成或正在取消，不能重新执行。
 
 任务执行期间要定期发心跳，间隔要明显小于租约（默认 300 秒，建议不超过 60 秒），并且在做更多外部操作之前，先看有没有被取消：
 
@@ -241,25 +241,25 @@ Git 项目默认要求源工作区是干净的（包括未跟踪的文件），�
 
 ### 栖序给 Codex 派活，用哪个模型
 
-只有栖序派出的任务，才会指定模型：`gpt-6.1-sol`，推理强度 `high`。做法是在这一次的线程和这一轮里带上 `model` 和 `effort`（Codex app-server 本来就支持每次请求带上它们），不改你的 `~/.codex/config.toml`，也不改 Codex 应用里的设置。所以你自己打开的 Codex，用什么模型就还是什么模型，照旧。别的 provider（Cursor、栖序自己的执行端）一律不指定，用它们自己的设置。
+只有栖序派出的任务，才会指定模型：`gpt-6.2-sol`，推理强度 `high`，服务档 Fast（Codex 里写作 `priority`：回得更快，价钱是标准档的两倍；派出去的任务都是主人在等的活，所以值）。做法是在这一次的线程和这一轮里带上 `model`、`effort` 和 `serviceTier`（Codex app-server 本来就支持每次请求带上它们），不改你的 `~/.codex/config.toml`，也不改 Codex 应用里的设置。所以你自己打开的 Codex，用什么模型就还是什么模型，照旧。别的 provider（Cursor、栖序自己的执行端）一律不指定，用它们自己的设置。
 
 想换，在 `host` 那一行加上：
 
 ```bash
 pa agents --home /path/outside-git/codex-worker host \
-  --provider codex --cwd /path/to/project --model gpt-6.1-sol --effort high   # 这就是默认值
+  --provider codex --cwd /path/to/project --model gpt-6.2-sol --effort high --tier fast   # 这就是默认值
 ```
 
-- `--model default`、`--effort default`：这一项不指定，交给 Codex 自己的设置。
+- `--model default`、`--effort default`、`--tier default`：这一项不指定，交给 Codex 自己的设置。`--tier` 还接受 `flex`（更便宜、更慢）。
 - 名字只接受普通的名字（字母、数字，以及 `.` `_` `:` `/` `@` `-`），别的写法在启动时就会被拒绝。
-- 用在 `--provider cursor` 或 `--provider personal_agent` 上，会直接报错，不会悄悄忽略。
+- `--model`、`--effort`、`--tier` 用在 `--provider cursor` 或 `--provider personal_agent` 上，会直接报错，不会悄悄忽略。
 
 ### 任务的成果可以只是一段话
 
 任务不一定要交回文件。Host 对原生程序的要求是：做完用一段话回答，用任务写的语言，简短说明依据（读了什么、跑了什么）；文字回答本身就是完整的结果，只有任务明确要文件时才创建或修改文件。
 
 - Host 总会在本地封存一份改动清单作记录。它单独存在时，只说明“没有改任何文件”，不算成果，所以不会作为附件上报；真的改了文件，补丁、新文件和清单才一起交回。
-- 负责人没写验收标准时，默认的验收标准是“用文字把要的结果写清楚，并说明依据；只有任务明确要文件时才附文件”。助理拟计划时也被告知：别的 Agent 的成果可以只是文字，验收标准写成“这段回答里要有什么”，真要产出文件（文档、表格、代码改动）才要文件。
+- 预期结果是选填的：负责人没写就是没有，服务不替他编一句。助理派活时也被告知：像交代一位同事那样，写清要什么、需要知道什么；预期结果一句话就够，成果可以只是文字，只有任务本身要产出文件（文档、表格、代码改动）才要文件。
 - 网页的任务面板里，文字成果按 Markdown 排好，可以一键复制。
 
 | Provider | 用的控制接口 | 目前的限制 |

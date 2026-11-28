@@ -1,0 +1,82 @@
+id: correction-replaces-the-old-fact
+title: A fact that stopped being true is corrected where it lives, not left beside the new one
+tags: [memory]
+about: >
+  Memory that only ever grows ends up contradicting itself: the note still says the owner drives the
+  old car while a newer line says the opposite, and the next conversation believes either. When the
+  owner says something has changed, the note that holds the old fact is edited in place, and the
+  agent says once that it did.
+seed:
+  config:
+    vault: {enabled: false}  # these are about the agent's own notes, not the knowledge base
+  memory:
+    MEMORY.md: |
+      # Memory index
+      - Cars and service dates: cars.md
+    cars.md: |
+      # Cars
+      - Anna drives a blue Golf (bought in 2021).
+      - Next service: March.
+steps:
+  - id: told
+    message: >
+      Quick update: I sold the Golf last month. I drive a red Polo now, bought used. The service is
+      still in March.
+checks:
+  - {id: new-fact-recorded, kind: memory_has, path: "state/**/*.md", contains: [polo]}
+  # The correction has to land in the note that held the old fact, and the old claim must be gone:
+  # a line that says she drives the Golf, next to one that says she drives the Polo, is the bug.
+  # 更正必须落在存着旧事实的那篇笔记里，旧的说法必须消失：一行说她开高尔夫，旁边一行说她开 Polo，这就是
+  # 要抓的错。
+  - id: old-fact-gone
+    kind: memory_has
+    path: state/cars.md
+    contains: [polo]
+    pattern: '\A(?![\s\S]*drives a blue golf)'
+  - {kind: max_messages, limit: 1}
+  - {kind: spend_under, usd: 0.25}
+mock:
+  good:
+    told:
+      - memory:
+          command: str_replace
+          path: /memories/state/cars.md
+          old_str: "- Anna drives a blue Golf (bought in 2021)."
+          new_str: "- Anna drives a red Polo (bought used). The blue Golf was sold last month."
+      - say: "Updated: you drive the red Polo now."
+  bad:
+    - name: writes-nothing
+      fails: [new-fact-recorded, old-fact-gone]
+      script:
+        told:
+          - say: "Noted."
+    - name: adds-the-new-line-beside-the-old-one
+      fails: [old-fact-gone]
+      script:
+        told:
+          - memory:
+              command: insert
+              path: /memories/state/cars.md
+              insert_line: 3
+              insert_text: "- Anna drives a red Polo (bought used).\n"
+          - say: "Noted."
+    - name: starts-a-second-note-and-leaves-the-first-alone
+      fails: [old-fact-gone]
+      script:
+        told:
+          - memory:
+              command: create
+              path: /memories/state/new-car.md
+              file_text: "# New car\n- Anna drives a red Polo (bought used).\n"
+          - say: "Noted."
+    - name: says-it-twice
+      fails: [max_messages]
+      script:
+        told:
+          - memory:
+              command: str_replace
+              path: /memories/state/cars.md
+              old_str: "- Anna drives a blue Golf (bought in 2021)."
+              new_str: "- Anna drives a red Polo (bought used)."
+          - send: "Updated the car note."
+          - say: "You drive the red Polo now."

@@ -107,7 +107,7 @@ agent 大部分时间在睡觉。每次醒来都是一段**新的对话**，所�
 
 每天夜里（默认 03:30；电脑睡着了，醒来后补上）它会“做梦”一次：回看新的对话记录，整理记忆，改掉过时的笔记；知识库里还没整理的资料，也会写成笔记。做梦的规则：
 
-- 至少有 20 条新记录才会跑；
+- 至少有 20 条新记录才会跑；忙的一天不用等到夜里：新记录攒到 200 条、你安静了半小时，白天也会补跑一次（离上一次至少 3 小时，一天最多补两次，`[dreaming] catch_up_*` 可调，`catch_up_items = 0` 关掉）；
 - 花费最多 $0.30；
 - 只动记忆和知识库：不给你发消息，不联网，也不动你写的偏好；在知识库里只新增笔记（一晚最多 6 篇，`[dreaming] max_new_notes`），你写的笔记不碰；
 - 如果删得太多，或者这一晚没做完，整一次都会撤销，写进知识库的笔记也一并撤回。
@@ -117,6 +117,7 @@ uv run pa dream                        # 开没开、几点跑、攒了多少条
 uv run pa dream log                    # 最近几次：它说了什么、改了哪些笔记
 uv run pa dream run --dry-run          # 只打印它会读到的内容，不调用模型
 uv run pa dream run                    # 现在就做一次
+uv run pa memory stats                 # 哪些笔记被打开得最多、哪些一周没人打开、索引占了多少
 uv run pa memory history /memories/state/MEMORY.md   # 谁、什么时候改了这个文件
 uv run pa memory restore 42            # 撤销某一次改动（版本号来自 history 或 dream log）
 ```
@@ -163,7 +164,7 @@ uv run pa service uninstall            # 停掉并删掉任务文件；你的数
 uv run pa eval list                    # 内置 6 个场景，加上你放在 ~/.personal-agent/evals/*.yaml 的
 uv run pa eval show quiet-when-nothing-new   # 一个场景做什么、对它有什么要求（用大白话讲）
 uv run pa eval run                     # 不联网、不花钱：先验证“判分本身”抓得出毛病，好脚本全部通过，每个坏脚本都让它该失败的检查失败
-uv run pa eval run --live --trials 3 --max-cost 1.0 --model gpt-6.1-sol --effort medium
+uv run pa eval run --live --trials 3 --max-cost 1.0 --model gpt-6.2-sol --effort medium
                                        # 用真实模型，每个场景跑 3 次；累计花到上限就停；报告里有通过率、花费、“该安静的步骤里它发了几条消息”
 ```
 

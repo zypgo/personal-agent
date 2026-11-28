@@ -5,6 +5,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 
 from helpers import invoke
 from personal_agent.commands import conversation
+from personal_agent.memory.store import Actor
 
 
 # ---- setup commands ---------------------------------------------------------------------
@@ -236,6 +237,27 @@ def test_memory_view_history_and_restore(wired):
     version = app.memory.history("/memories/state/n.md")[0]["id"]
     assert "Restored" in invoke("memory", "restore", str(version)).output
     assert app.memory.read_text("/memories/state/n.md") == "v1"
+
+
+def test_memory_stats_lists_the_notes_with_how_often_they_were_opened(wired):
+    app = wired()
+    app.memory.create("/memories/state/n.md", "v1")
+    app.memory.create("/memories/state/quiet.md", "nobody reads this")
+    app.memory.execute({"command": "view", "path": "/memories/state/n.md"}, run_id="r1")
+    app.memory.execute({"command": "view", "path": "/memories/state/n.md"}, run_id="r2")
+    out = invoke("memory", "stats").output
+    lines = {line.split()[0]: line.split() for line in out.splitlines() if "/memories/" in line}
+    assert lines["/memories/state/n.md"][-4:-2] == ["agent", "2"]
+    assert lines["/memories/state/quiet.md"][-3:] == ["agent", "0", "-"]
+    assert "MEMORY.md takes about" in out and "tokens that go with every request" in out
+    assert "Opens are counted since" in out
+
+
+def test_memory_stats_with_no_notes_says_so(wired):
+    app = wired()
+    for path in ("/memories/state/MEMORY.md", "/memories/state/proposals.md"):
+        app.memory.delete(path, actor=Actor.USER)
+    assert "No notes yet." in invoke("memory", "stats").output
 
 
 def test_prefs_show_and_proposals(wired):

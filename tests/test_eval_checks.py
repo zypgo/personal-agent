@@ -547,6 +547,115 @@ def test_every_listed_file_is_checked(home):
     assert got.detail == "preferences/b.md is gone"
 
 
+# ---- how big a note is, and whether it was opened ---------------------------------------------------
+def test_a_note_under_its_token_budget_passes_and_says_how_big_it_is(home):
+    write(home, "state/MEMORY.md", "- cars: cars.md\n" * 10)  # 40 tokens
+    got = only({"kind": "memory_size_under", "path": "state/MEMORY.md", "tokens": 100}, home=home)
+    assert got == Verdict(
+        "memory_size_under", True, "the largest is about 40 tokens; at most 100 allowed"
+    )
+
+
+def test_a_note_over_its_budget_fails_and_names_the_file(home):
+    write(home, "state/MEMORY.md", "- cars: cars.md\n" * 30)  # 120 tokens
+    got = only({"kind": "memory_size_under", "path": "state/MEMORY.md", "tokens": 100}, home=home)
+    assert got == Verdict(
+        "memory_size_under", False, "state/MEMORY.md is about 120 tokens; at most 100 allowed"
+    )
+
+
+def test_exactly_the_budget_is_fine_and_one_more_token_is_not(home):
+    write(home, "state/a.md", "a" * 400)  # exactly 100
+    assert only({"kind": "memory_size_under", "path": "state/a.md", "tokens": 100}, home=home).ok
+    write(home, "state/a.md", "a" * 401)
+    assert not only(
+        {"kind": "memory_size_under", "path": "state/a.md", "tokens": 100}, home=home
+    ).ok
+
+
+def test_chinese_counts_a_token_a_character_in_the_size_check(home):
+    write(home, "state/a.md", "你好" * 60)  # 120 tokens, though only 120 characters
+    assert not only(
+        {"kind": "memory_size_under", "path": "state/a.md", "tokens": 100}, home=home
+    ).ok
+
+
+def test_every_file_a_glob_matches_must_be_small_enough(home):
+    write(home, "state/small.md", "x" * 40)
+    write(home, "state/big.md", "x" * 4000)
+    got = only({"kind": "memory_size_under", "path": "state/*.md", "tokens": 100}, home=home)
+    assert not got.ok and "state/big.md" in got.detail
+
+
+def test_a_size_check_of_a_file_that_is_not_there_fails(home):
+    got = only({"kind": "memory_size_under", "path": "state/MEMORY.md", "tokens": 100}, home=home)
+    assert got == Verdict("memory_size_under", False, "no file matches state/MEMORY.md")
+
+
+def test_a_link_out_of_the_memory_folder_is_not_measured(home, tmp_path):
+    outside = tmp_path / "outside.md"
+    outside.write_text("x" * 4000, encoding="utf-8")
+    (home / "memory" / "state" / "door.md").symlink_to(outside)
+    assert not only(
+        {"kind": "memory_size_under", "path": "state/door.md", "tokens": 100}, home=home
+    ).ok
+
+
+def usage_database(home: Path, counts: dict[str, int]) -> None:
+    from personal_agent.db import open_database
+
+    database = open_database(str(home / "state.db"))
+    for path, reads in counts.items():
+        database.execute(
+            "INSERT INTO memory_usage(path, reads, last_read_at, last_run_id) VALUES (?, ?, 1.0, 'r')",
+            (path, reads),
+        )
+    database.close()
+
+
+def test_a_note_the_agent_opened_passes(home):
+    usage_database(home, {"/memories/state/home-network.md": 1})
+    got = only({"kind": "memory_opened", "paths": ["state/home-network.md"]}, home=home)
+    assert got == Verdict("memory_opened", True, "opened state/home-network.md")
+
+
+def test_a_note_nobody_opened_fails_and_is_named(home):
+    usage_database(home, {"/memories/state/cars.md": 3})
+    got = only({"kind": "memory_opened", "paths": ["state/home-network.md"]}, home=home)
+    assert got == Verdict("memory_opened", False, "never opened state/home-network.md")
+
+
+def test_every_listed_note_must_have_been_opened(home):
+    usage_database(home, {"/memories/state/a.md": 1})
+    got = only({"kind": "memory_opened", "paths": ["state/a.md", "state/b.md"]}, home=home)
+    assert got.detail == "never opened state/b.md"
+
+
+def test_a_count_of_zero_is_not_an_open(home):
+    usage_database(home, {"/memories/state/a.md": 0})
+    assert not only({"kind": "memory_opened", "paths": ["state/a.md"]}, home=home).ok
+
+
+def test_without_a_database_nothing_was_opened(home):
+    got = only({"kind": "memory_opened", "paths": ["state/a.md"]}, home=home)
+    assert got == Verdict("memory_opened", False, "there is no database to read the counts from")
+
+
+def test_a_database_that_is_not_one_does_not_crash_the_judge(home):
+    (home / "state.db").write_bytes(b"this is not a database at all, not even close")
+    got = only({"kind": "memory_opened", "paths": ["state/a.md"]}, home=home)
+    assert not got.ok and got.detail.startswith("the counts could not be read (")
+
+
+def test_the_new_checks_are_described_in_plain_words():
+    assert describe(spec_check(kind="memory_size_under", path="state/MEMORY.md", tokens=900)) == (
+        "memory files matching `state/MEMORY.md` stay under 900 tokens"
+    )
+    assert describe(spec_check(kind="memory_opened", paths=["state/a.md", "state/b.md"])) == (
+        "the agent opens state/a.md, state/b.md"
+    )
+
+
 # ---- money -----------------------------------------------------------------------------------------------
 def test_spend_must_stay_strictly_under_the_limit():
     assert only({"kind": "spend_under", "usd": 0.25}, cost=0.1).detail == (

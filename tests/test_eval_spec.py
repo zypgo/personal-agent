@@ -259,6 +259,8 @@ def test_paths_in_a_scenario_stay_inside_its_own_folder(bad):
     refuses("plain relative path", seed={"preferences": {bad: "x"}})
     refuses("plain relative path", checks=[{"kind": "memory_has", "path": bad}])
     refuses("plain relative path", checks=[{"kind": "memory_untouched", "paths": [bad]}])
+    refuses("plain relative path", checks=[{"kind": "memory_size_under", "path": bad, "tokens": 9}])
+    refuses("plain relative path", checks=[{"kind": "memory_opened", "paths": [bad]}])
 
 
 def test_a_path_of_the_longest_allowed_length_is_fine():
@@ -311,6 +313,33 @@ def test_untouched_files_must_be_ones_the_seed_creates():
         checks=[{"kind": "memory_untouched", "paths": ["preferences/other.md"]}],
     )
     refuses("at least 1", checks=[{"kind": "memory_untouched", "paths": []}])
+
+
+def test_a_size_budget_is_a_positive_number_of_tokens_for_a_plain_path():
+    ok = build(checks=[{"kind": "memory_size_under", "path": "state//MEMORY.md", "tokens": 900}])
+    assert (ok.checks[0].path, ok.checks[0].tokens) == ("state/MEMORY.md", 900)
+    refuses("greater than 0", checks=[{"kind": "memory_size_under", "path": "a.md", "tokens": 0}])
+    refuses("Field required", checks=[{"kind": "memory_size_under", "path": "a.md"}])
+
+
+def test_an_opened_check_needs_a_file_to_look_for():
+    ok = build(checks=[{"kind": "memory_opened", "paths": ["state//a.md"]}])
+    assert ok.checks[0].paths == ["state/a.md"]
+    refuses("at least 1", checks=[{"kind": "memory_opened", "paths": []}])
+
+
+def test_the_new_checks_get_names_like_any_other_and_can_be_named_by_a_bad_run():
+    sc = build(
+        checks=[
+            {"kind": "memory_opened", "paths": ["state/a.md"]},
+            {"kind": "memory_size_under", "path": "state/a.md", "tokens": 50, "id": "small"},
+        ],
+        mock={
+            "good": {},
+            "bad": [{"name": "x", "fails": ["memory_opened", "small"], "script": {}}],
+        },
+    )
+    assert [name for name, _ in sc.labelled_checks()] == ["memory_opened", "small"]
 
 
 # ---- scripts for the scripted model ---------------------------------------------------------------

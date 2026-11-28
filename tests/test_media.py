@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import os
 import stat
+from itertools import pairwise
 
 import pytest
 
@@ -12,6 +13,7 @@ from personal_agent.core.media import (
     SCHEME,
     MediaError,
     MediaStore,
+    demoted,
     expand_media,
     image_part,
     sniff_image,
@@ -142,6 +144,77 @@ def test_only_the_newest_pictures_are_sent_and_older_ones_become_a_note():
         p["text"] for p in shown[0]["content"] + shown[2]["content"] if p["type"] == "input_text"
     ]
     assert older.count(OLD_PICTURE) == 2  # "a" and "b"
+
+
+def inline_ids(shown):
+    """The ids of the pictures that went to the model as pictures, oldest first."""
+    return [
+        part["image_url"].rsplit(",", 1)[1]
+        for it in shown
+        if isinstance(it["content"], list)
+        for part in it["content"]
+        if part["type"] == "input_image"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("count", "keep", "slack", "gone"),
+    [
+        (1, 2, 0, 0),
+        (3, 2, 0, 1),
+        (9, 2, 0, 7),
+        # with slack: up to keep + slack stay, then all but keep go at once
+        (4, 2, 2, 0),
+        (5, 2, 2, 3),
+        (7, 2, 2, 3),
+        (8, 2, 2, 6),
+        (11, 2, 2, 9),
+    ],
+)
+def test_old_pictures_become_notes_in_batches(count, keep, slack, gone):
+    assert demoted(count, keep, slack) == gone
+
+
+def test_with_slack_the_old_pictures_are_left_alone_until_a_batch_is_due():
+    """Each new picture used to turn one old one into a note, which changed the prompt from that
+    point on and cost the whole conversation its cache. Now that happens once in three pictures.
+
+    以前每来一张新图片，就让一张旧的变成说明，提示词从那里往后全变了，整段对话的缓存就丢了。现在三张
+    里才有一次。
+    """
+    ids = "abcdefghijklmnopqrstuvwxyz"
+
+    def shown_for(count, slack):
+        items = [item(ids[i]) for i in range(count)]
+        return inline_ids(expand_media(items, fake_urls(ids), keep=2, slack=slack))
+
+    def moves(slack):
+        starts = [shown_for(n, slack)[0] for n in range(1, 21)]
+        return sum(1 for a, b in pairwise(starts) if a != b)
+
+    assert moves(0) == 18  # every new picture from the third on moves the oldest one that is kept
+    assert moves(2) == 6  # only at the 5th, 8th, 11th, 14th, 17th and 20th
+    for n in range(5, 21):
+        shown = shown_for(n, 2)
+        assert 2 <= len(shown) <= 4
+        assert shown == list(ids[n - len(shown) : n])  # always the newest ones
+
+
+async def test_a_conversation_sends_up_to_twice_the_pictures_it_is_set_to_between_batches(
+    db, clock, store
+):
+    from personal_agent.core.sessions import SdkSession, SessionStore
+
+    sessions = SessionStore(db, clock)
+    pictures = [store.put(PNG + bytes([n])).id for n in range(6)]
+    for media_id in pictures:
+        sessions.append("s", [item(media_id)])
+    session = SdkSession(sessions, "s", media=store, keep_images=2)
+
+    shown = await session.get_items()
+    assert len([1 for it in shown for part in it["content"] if part["type"] == "input_image"]) == 3
+    notes = [part for it in shown for part in it["content"] if part.get("text") == OLD_PICTURE]
+    assert len(notes) == 3
 
 
 def test_keeping_none_turns_every_picture_into_a_note():

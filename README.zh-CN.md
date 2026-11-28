@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.12.0" src="https://img.shields.io/badge/version-0.12.0-2c5545">
+  <img alt="版本 0.13.0" src="https://img.shields.io/badge/version-0.13.0-2c5545">
   <img alt="Python 3.11 及以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT 许可" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -159,7 +159,7 @@ uv run pa web connect --via tailscale   # 配好私有 HTTPS，并打印一次�
 | 和几个人一起做项目 | [个人与小团队协作](docs/COLLABORATION.md) |
 | 在 macOS 上让它一直在后台跑，或者部署出去 | [命令行常用功能](docs/CLI.md) · [部署到 Railway](docs/RAILWAY.md) |
 
-栖序派给 Codex 的任务，用 `gpt-6.1-sol`、推理强度 `high`，只在栖序派活的时候这样；你自己打开的 Codex 保持原样。
+栖序派给 Codex 的任务，用 `gpt-6.2-sol`、推理强度 `high`、Fast 模式，只在栖序派活的时候这样；你自己打开的 Codex 保持原样。
 
 ## 文档
 
@@ -194,7 +194,7 @@ uv run pa web connect --via tailscale   # 配好私有 HTTPS，并打印一次�
 ## 开发
 
 ```bash
-uv sync                       # Python 3.13 加全部依赖（含开发组）
+scripts/python_envs.sh        # conda 的 Python 3.13，加上建在它上面的 .venv 和全部依赖（含开发组）
 scripts/check.sh              # 提交前要过的一关：格式、lint、类型（mypy strict）、全部离线测试、网页脚本测试
 uv run pytest                 # 测试（不需要 API key，模型由脚本化的 ScriptedModel 代替）
 ```

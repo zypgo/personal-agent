@@ -486,6 +486,25 @@ ALTER TABLE usage_events ADD COLUMN miss TEXT;
 ALTER TABLE usage_events ADD COLUMN lost_tokens INTEGER NOT NULL DEFAULT 0;
 """
 
+# ---- which service tier a call was billed at, and what the memory files are used for (0.13.0) ----
+# ---- 一次调用按哪个服务档计费，以及记忆文件被用来做什么（0.13.0） ----
+# `tier` is what the request asked for (`priority` is OpenAI's Fast mode, which costs twice the
+# standard price); an empty value is the standard tier, and rows from before keep it. `memory_usage`
+# counts, per memory file, how often a real run opened it and when it did last: the nightly tidy-up
+# uses it to tell the notes that earn their place from the ones nobody opens.
+# `tier` 是请求要求的档位（`priority` 是 OpenAI 的 Fast 模式，价钱是标准档的两倍）；空值就是标准档，以前
+# 的行保持原样。`memory_usage` 按记忆文件记下：真正的运行打开过它几次、最近一次是什么时候：夜间整理靠它
+# 分清哪些笔记配得上它的位置、哪些没人翻。
+SERVICE_TIER_AND_MEMORY_USE = """
+ALTER TABLE usage_events ADD COLUMN tier TEXT NOT NULL DEFAULT '';
+CREATE TABLE memory_usage (
+    path TEXT PRIMARY KEY,
+    reads INTEGER NOT NULL DEFAULT 0 CHECK(reads >= 0),
+    last_read_at REAL,
+    last_run_id TEXT
+);
+"""
+
 MIGRATIONS.extend(
     [
         migrate_collaboration,
@@ -495,6 +514,7 @@ MIGRATIONS.extend(
         migrate_agent_artifacts,
         migrate_notes_and_threads,
         CACHE_LEDGER,
+        SERVICE_TIER_AND_MEMORY_USE,
     ]
 )
 SCHEMA_VERSION = len(MIGRATIONS)

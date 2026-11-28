@@ -73,7 +73,12 @@ from personal_agent.harness.layers import (
     rejected_breakpoints,
 )
 from personal_agent.harness.memoryview import View
-from personal_agent.harness.models import cache_key_for, model_settings, shares_prompt_cache
+from personal_agent.harness.models import (
+    cache_key_for,
+    model_settings,
+    shares_prompt_cache,
+    wire_service_tier,
+)
 from personal_agent.harness.pricing import cost_usd
 from personal_agent.harness.runctx import Origin, RunContext
 from personal_agent.harness.streaming import consume_stream
@@ -121,10 +126,14 @@ class RunAccounting(RunHooks[RunContext]):
     一次调用。
     """
 
-    def __init__(self, app: App, model_name: str, layout: RunLayout | None = None) -> None:
+    def __init__(
+        self, app: App, model_name: str, layout: RunLayout | None = None, tier: str = ""
+    ) -> None:
         self.app = app
         self.model_name = model_name
         self.layout = layout
+        self.tier = tier
+        """The service tier the requests asked for (`priority` is Fast mode); empty: standard."""
 
     async def on_llm_start(
         self,
@@ -178,10 +187,12 @@ class RunAccounting(RunHooks[RunContext]):
                 cached_tokens=cached,
                 cache_write_tokens=written,
                 cache_write_12h_tokens=written_12h,
+                service_tier=self.tier,
             ),
             source="agent",
             model=self.model_name,
             cache=note,
+            tier=self.tier,
         )
 
     async def on_tool_start(
@@ -189,6 +200,15 @@ class RunAccounting(RunHooks[RunContext]):
     ) -> None:
         self.app.runs.add_tool_call(context.context.run_id)
         self.app.live.tool_started(str(getattr(tool, "name", "")))
+
+
+def _tier_of(agent: Agent[RunContext]) -> str:
+    """The service tier an agent's requests ask for, as the API is told (empty: the standard one).
+
+    一个 agent 的请求所要求的服务档，按告诉 API 的写法（空：标准档）。
+    """
+    extra = agent.model_settings.extra_args or {}
+    return str(extra.get("service_tier") or "")
 
 
 def _written_for_12h(response: ModelResponse) -> int:
@@ -580,6 +600,7 @@ class Harness:
             session=ctx.session_key,
             profile=ctx.profile,
             model=model_name,
+            tier=self._service_tier(ctx, model) or "",
         )
 
     async def _prepare_plugins(self) -> None:
@@ -656,6 +677,25 @@ class Harness:
         )
         return [*builtin, *others]
 
+    def _service_tier(self, ctx: RunContext, model: Model) -> str | None:
+        """The service tier to ask OpenAI for: Fast mode, but only where it buys something. It
+        answers sooner and costs twice as much, so it is for the conversation with the owner (the
+        `full` profile, approvals included); a timer, a webhook or the night's tidy-up gets the
+        standard price. The line is drawn by profile, not by who happens to be waiting, because a
+        prefix cached at one tier is invisible to the other (measured, see
+        docs/research/prompt-cache-calibration.md): one kind of run on one tier keeps its cache.
+        Another provider's endpoint never sees the parameter.
+
+        向 OpenAI 要的服务档：Fast 模式，但只用在买得到东西的地方。它回答得更快，价钱是两倍，所以只给
+        和主人的对话（`full` profile，批准的回答也算）；定时器、webhook、夜里的整理，都按标准价。界线按
+        profile 划，而不是看当时碰巧有没有人在等，因为在一档上缓存的前缀，另一档看不见（实测，见
+        docs/research/prompt-cache-calibration.md）：同一类运行固定在一档，缓存才留得住。别家服务商的
+        端点永远看不到这个参数。
+        """
+        if ctx.profile != "full" or not shares_prompt_cache(model):
+            return None
+        return wire_service_tier(self.app.config.model.service_tier)
+
     def _agent(
         self, ctx: RunContext, prompt: Prompt, model: Model, *, layered: bool = False
     ) -> Agent[RunContext]:
@@ -671,7 +711,11 @@ class Harness:
             instructions=prompt.joined(),
             model=model,
             model_settings=model_settings(
-                cfg.model, hosted_search=bool(hosted), cache_key=cache_key, layered=layered
+                cfg.model,
+                hosted_search=bool(hosted),
+                cache_key=cache_key,
+                layered=layered,
+                service_tier=self._service_tier(ctx, model),
             ),
             tools=[
                 *(
@@ -825,7 +869,7 @@ class Harness:
                     keep_images=cfg.media.images_in_context,
                 ),
                 context=None if resuming else ctx,
-                hooks=RunAccounting(app, model_name, layout),
+                hooks=RunAccounting(app, model_name, layout, _tier_of(agent)),
                 max_turns=cfg.agent.max_turns,
                 run_config=RunConfig(
                     tracing_disabled=True,
