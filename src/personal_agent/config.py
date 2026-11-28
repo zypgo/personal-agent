@@ -110,8 +110,26 @@ class ModelConfig(_Section):
     prompt_cache_retention: Literal["in_memory", "24h"] | None = None
     """How long OpenAI may keep the processed static start of the prompt (instructions and tool
     definitions, thousands of tokens) so the next run pays a tenth for it. `None`: OpenAI's own
-    default, minutes. `"24h"` keeps it for a day, which suits an agent that wakes up now and then,
-    at the price of OpenAI holding data derived from the prompt that long."""
+    default, minutes. `"24h"` is meant to keep it for a day, at the price of OpenAI holding data
+    derived from the prompt that long. Measured on 2026-11-28 with gpt-6.1-sol
+    (docs/research/prompt-cache-calibration.md): `"in_memory"` is rejected (HTTP 400) and `"24h"`
+    changes nothing, the write is still recorded as kept for 30 minutes. So set it only for an
+    older model that you have checked yourself. Not sent with a layered request (see
+    `cache_layout`), which says how long each part is kept itself."""
+    cache_layout: Literal["auto", "layered", "classic"] = "auto"
+    """How the start of each request is laid out for OpenAI's prompt cache (harness/layers.py).
+    `layered`: the rules and tools, and the agent's own notes, are two parts with a cache
+    lifetime each, so taking a note no longer makes the next request pay for the rules again.
+    `classic`: one block of instructions, which every endpoint accepts. `auto` (the default) is
+    `layered` for OpenAI's own Responses API with a model that accepts it (gpt-5.6 and later),
+    `classic` for everything else. Set `layered` only for a compatible endpoint that you know
+    understands `prompt_cache_breakpoint`."""
+    cache_ttl: Literal["30m", "12h"] = "12h"
+    """How long a layered request asks OpenAI to keep its static part (the tools and the rules,
+    about ten thousand tokens). 12 hours costs twice the price of 30 minutes to write and the
+    same to read: with two conversations in 12 hours (each after half an hour of quiet) it is
+    about even, with three or more it is cheaper. The memory layer and the conversation are
+    always kept for 30 minutes."""
     timeout_s: float = Field(180.0, gt=0)
     """Per model call attempt."""
     max_retries: int = Field(3, ge=0, le=10)
@@ -135,6 +153,12 @@ class MemoryConfig(_Section):
     a new conversation, so that it does not tell them the same thing twice. 0 shows none."""
     recent_message_chars: int = Field(400, ge=60, le=2_000)
     """Each of those messages is cut to this many characters."""
+    freeze_view: bool = True
+    """Show the model the index and the task list as they were when the conversation began, until
+    it is summarised, has been quiet for half an hour, or is six hours old, and tell it in a line
+    of the next message what changed meanwhile. Off: every run shows them as they are now, which
+    is simpler but makes each note the agent takes (or a timer closing a task) cost the whole
+    conversation again."""
     task_index_lines: int = Field(20, ge=0, le=100)
     """How many unfinished task files (state/tasks/) are listed at the start of every run. 0 lists
     none; the files stay where they are and the agent can still open them."""
@@ -950,7 +974,9 @@ reasoning_effort = "medium"      # none | minimal | low | medium | high | xhigh 
 # capabilities = { hosted_web_search = false }  # auto by default: only the native OpenAI endpoint
 store = false                    # ask the API not to keep responses
 # reasoning_item_ids = "omit"    # fallback if `pa doctor --live` says replayed reasoning is rejected
-# prompt_cache_retention = "24h" # keep the prompt's static start cached for a day: much cheaper runs after pauses
+# prompt_cache_retention = "24h" # no effect on gpt-6.1-sol (measured): only for an older model you have checked
+# cache_layout = "classic"       # auto | layered | classic: how the prompt's start is laid out for OpenAI's cache
+# cache_ttl = "30m"              # how long a layered request keeps the tools and rules cached: 30m | 12h (default)
 timeout_s = 180
 max_retries = 3
 
@@ -964,6 +990,7 @@ index_max_bytes = 25000
 recent_messages = 5              # your last messages to the owner, shown to a background run so it does not repeat itself
 recent_message_chars = 400
 task_index_lines = 20            # unfinished task files (memory/state/tasks/) listed at the start of every run
+# freeze_view = false            # show the index and tasks as they are now on every run, not as the conversation began
 
 [vault]
 enabled = true                   # a folder of notes that Obsidian opens as it is (see docs/KNOWLEDGE_BASE.md)

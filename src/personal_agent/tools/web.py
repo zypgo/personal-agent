@@ -613,6 +613,9 @@ def record_hosted_search(app: App, rc: RunContext, response: Any) -> int:
     if calls:
         rc.taint(f"tool:{HOSTED_SEARCH}")
         app.runs.add_usage(
-            rc.run_id, requests=0, cost_usd=len(calls) * app.config.tools.web_search_call_usd
+            rc.run_id,
+            requests=0,
+            cost_usd=len(calls) * app.config.tools.web_search_call_usd,
+            source="search",
         )
     return len(calls)

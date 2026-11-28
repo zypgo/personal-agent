@@ -54,22 +54,31 @@ from personal_agent.core.approvals import (
 from personal_agent.core.budget import BudgetExceeded
 from personal_agent.core.events import Batch, Event, Kind, Trust
 from personal_agent.core.sessions import SdkSession
+from personal_agent.harness.cachewatch import SUMMARY
 from personal_agent.harness.compaction import Compactor
 from personal_agent.harness.dreaming import Dreamer
 from personal_agent.harness.errors import PreferencesProblem, RunTimedOut, classify
 from personal_agent.harness.instructions import (
-    build_instructions,
+    Prompt,
     context_block,
     describe_trigger,
     event_to_item,
     recent_messages_block,
+    static_layer,
 )
+from personal_agent.harness.layers import (
+    CLASSIC,
+    RunLayout,
+    choose_layout,
+    rejected_breakpoints,
+)
+from personal_agent.harness.memoryview import View
 from personal_agent.harness.models import cache_key_for, model_settings, shares_prompt_cache
 from personal_agent.harness.pricing import cost_usd
 from personal_agent.harness.runctx import Origin, RunContext
 from personal_agent.harness.streaming import consume_stream
 from personal_agent.memory.store import PreferencesUnavailable
-from personal_agent.tools.base import FULL, SCHEDULED
+from personal_agent.tools.base import FULL, SCHEDULED, ToolDef
 from personal_agent.tools.guard import ToolGuard, parse_args, summarize
 from personal_agent.tools.skills import shell_dir
 from personal_agent.tools.urls import find_urls
@@ -112,9 +121,10 @@ class RunAccounting(RunHooks[RunContext]):
     一次调用。
     """
 
-    def __init__(self, app: App, model_name: str) -> None:
+    def __init__(self, app: App, model_name: str, layout: RunLayout | None = None) -> None:
         self.app = app
         self.model_name = model_name
+        self.layout = layout
 
     async def on_llm_start(
         self,
@@ -138,11 +148,22 @@ class RunAccounting(RunHooks[RunContext]):
         details = getattr(usage, "input_tokens_details", None)
         cached = getattr(details, "cached_tokens", 0) or 0
         written = getattr(details, "cache_write_tokens", 0) or 0
+        written_12h = _written_for_12h(response)
         reasoning = (
             getattr(getattr(usage, "output_tokens_details", None), "reasoning_tokens", 0) or 0
         )
         run_id = context.context.run_id
         record_hosted_search(self.app, context.context, response)
+        note = (
+            self.layout.note(
+                input_tokens=usage.input_tokens,
+                cached_tokens=cached,
+                written=written,
+                written_12h=written_12h,
+            )
+            if self.layout is not None
+            else None
+        )
         self.app.runs.add_usage(
             run_id,
             requests=1,
@@ -156,7 +177,11 @@ class RunAccounting(RunHooks[RunContext]):
                 output_tokens=usage.output_tokens,
                 cached_tokens=cached,
                 cache_write_tokens=written,
+                cache_write_12h_tokens=written_12h,
             ),
+            source="agent",
+            model=self.model_name,
+            cache=note,
         )
 
     async def on_tool_start(
@@ -164,6 +189,24 @@ class RunAccounting(RunHooks[RunContext]):
     ) -> None:
         self.app.runs.add_tool_call(context.context.run_id)
         self.app.live.tool_started(str(getattr(tool, "name", "")))
+
+
+def _written_for_12h(response: ModelResponse) -> int:
+    """How many of the input tokens written into the cache are kept for 12 hours. Only the
+    provider's own usage record says (the SDK's normalised one does not); 0 when it is absent.
+
+    写进缓存的输入 token 里，有多少保留 12 小时。只有服务商自己的用量记录会说明（SDK 规范化之后的没有
+    这一项）；没有这份记录就是 0。
+    """
+    raw = getattr(response, "raw_usage", None)
+    details = raw.get("input_tokens_details") if isinstance(raw, dict) else None
+    split = details.get("cache_write_tokens_details") if isinstance(details, dict) else None
+    if not isinstance(split, dict):
+        return 0
+    try:
+        return max(0, int(split.get("ttl_12h_tokens") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _call_info(item: Any) -> tuple[str, str, str]:
@@ -479,7 +522,11 @@ class Harness:
             if resuming and ctx.profile == "dream":
                 Dreamer(app).finish_run(ctx.run_id, notify_interrupted=True)
 
-    def _instructions(self, profile: str) -> str:
+    def _static(self, profile: str) -> str:
+        """The rules and the owner's standing instructions, as they are right now.
+
+        规则和主人的长期指令，按它们现在的样子。
+        """
         app, cfg = self.app, self.app.config
         # The owner's rules are re-read at the start of every run. If they exist but cannot be
         # read, doing nothing is the only safe choice.
@@ -488,14 +535,51 @@ class Harness:
             prefs = app.memory.load_preferences()
         except PreferencesUnavailable as exc:
             raise PreferencesProblem(str(exc)) from exc
-        return build_instructions(
+        return static_layer(
             agent=cfg.agent,
             profile=profile,
             prefs=prefs,
-            index=app.memory.load_index(),
             skills=self._skills_block(profile),
-            tasks=app.memory.load_task_index(),
             knowledge=self._offers("vault_search", profile),
+        )
+
+    def _memory_view(self, key: str, last_activity: float | None) -> View:
+        """The agent's own notes as this conversation is to be shown them (see `memoryview.py`).
+
+        这段对话应该看到的、agent 自己的笔记（见 `memoryview.py`）。
+        """
+        app = self.app
+        return app.memory_views.resolve(
+            key,
+            index=app.memory.load_index(),
+            tasks=app.memory.load_task_index(),
+            epoch=app.sessions.epoch(key),
+            last_activity=last_activity,
+            now=app.clock.now(),
+            freeze=app.config.memory.freeze_view,
+        )
+
+    def _layout(self, ctx: RunContext, prompt: Prompt, model: Model, model_name: str) -> RunLayout:
+        """How this run lays out the start of its requests (see `layers.py`).
+
+        这次运行怎么排布请求的开头（见 `layers.py`）。
+        """
+        app, cfg = self.app, self.app.config.model
+        # The nightly pass is the one kind of run nobody follows within twelve hours, so a lifetime
+        # that long would only make writing the rules twice as dear.
+        # 夜间整理，是唯一一种十二小时之内没有下一次的运行，所以那么长的寿命，只会让写入规则贵一倍。
+        ttl = "30m" if ctx.profile == "dream" else cfg.cache_ttl
+        return RunLayout(
+            prompt=prompt,
+            mode=choose_layout(
+                cfg.cache_layout, model, model_name, refused=app.cache_watch.refused
+            ),
+            ttl=ttl,
+            watch=app.cache_watch,
+            clock=app.clock,
+            session=ctx.session_key,
+            profile=ctx.profile,
+            model=model_name,
         )
 
     async def _prepare_plugins(self) -> None:
@@ -557,22 +641,48 @@ class Harness:
             )
         return "\n\n".join(blocks)
 
-    def _agent(self, ctx: RunContext, instructions: str, model: Model) -> Agent[RunContext]:
+    @staticmethod
+    def _tool_order(tools: list[ToolDef]) -> list[ToolDef]:
+        """The built-in tools in the order they were registered, then the others by where they
+        come from and their name. The API renders the tools before anything else, so an order that
+        depended on which server connected first would make every request a miss.
+
+        内置工具按注册的顺序，然后是其余的，按来源和名字排。API 把工具渲染在一切之前，所以如果顺序取决
+        于哪个服务器先连上，每个请求都会落空。
+        """
+        builtin = [t for t in tools if t.source == "builtin"]
+        others = sorted(
+            (t for t in tools if t.source != "builtin"), key=lambda t: (t.source, t.name)
+        )
+        return [*builtin, *others]
+
+    def _agent(
+        self, ctx: RunContext, prompt: Prompt, model: Model, *, layered: bool = False
+    ) -> Agent[RunContext]:
         app, cfg = self.app, self.app.config
         hosted = hosted_tools(app, ctx.profile)
         cache_key = cache_key_for(ctx.profile) if shares_prompt_cache(model) else None
         return Agent(
             name=cfg.agent.name,
-            instructions=instructions,
+            # The one block of instructions. A layered run replaces it, in the request, by the
+            # two layers (see `RunLayout`); the SDK still needs something to ask the model.
+            # 那一整块指令。分层的运行会在请求里用两层把它换掉（见 `RunLayout`）；SDK 仍然需要有东西可
+            # 以拿去问模型。
+            instructions=prompt.joined(),
             model=model,
             model_settings=model_settings(
-                cfg.model, hosted_search=bool(hosted), cache_key=cache_key
+                cfg.model, hosted_search=bool(hosted), cache_key=cache_key, layered=layered
             ),
             tools=[
                 *(
                     self.guard.wrap(t)
-                    for t in app.tools.for_profile(ctx.profile)
-                    if self.guard.offered(t, ctx.profile)
+                    for t in self._tool_order(
+                        [
+                            t
+                            for t in app.tools.for_profile(ctx.profile)
+                            if self.guard.offered(t, ctx.profile)
+                        ]
+                    )
                 ),
                 *hosted,
             ],
@@ -584,12 +694,17 @@ class Harness:
 
         await self._prepare_plugins()
         ctx.require_authorized()
-        instructions = self._instructions(ctx.profile)
+        static = self._static(ctx.profile)
         # Build the model before touching any state: with no API key this raises, and a later
         # retry must find the session exactly as it was.
         # 在碰任何状态之前先构建模型：没有 API 密钥时这里会抛出异常，而之后的重试必须发现会话和原来
         # 一模一样。
         model = app.model_factory(model_name)
+        # Read before anything is appended below: how long the conversation has been quiet decides
+        # whether the memory it was shown can still be kept (see `memoryview.py`).
+        # 在下面追加任何东西之前读取：对话安静了多久，决定它看到的记忆还能不能保持不变（见
+        # `memoryview.py`）。
+        last_activity = app.sessions.last_activity(key)
 
         # A new message from the owner means they moved on: requests still waiting for an answer
         # are closed (never executed) so the log has no unanswered tool calls.
@@ -620,46 +735,75 @@ class Harness:
             and not app.sessions.is_blank(key)
         ):
             app.sessions.clear(key)
+            app.cache_watch.forget(key)
         elif len(fresh) == len(batch.events):
             # A conversation that carries on and has grown long is summarised before the new
             # words are added, so that the summary never covers them.
             # 一个继续进行、且已经变得很长的对话，在加入新的话之前先做总结，这样摘要就不会把新的话也
             # 包括进去。
-            await Compactor(app).compact(key, run_id, authorize=ctx.require_authorized)
+            done = await Compactor(app).compact(key, run_id, authorize=ctx.require_authorized)
+            if done is not None:
+                app.cache_watch.rewrote(key, SUMMARY)
             ctx.require_authorized()
 
+        # The agent's own notes, as this conversation is to be shown them: the copy it began with
+        # while that is still cheap to keep, and a line about what changed since.
+        # agent 自己的笔记，按这段对话该看到的样子：在保持不变还便宜的时候，是它开始时的那一份，外加
+        # 一行说明之后变了什么。
+        view = self._memory_view(key, last_activity)
+
         # Persist the triggering events first (idempotently), then run on the log alone. A retry
-        # after a crash therefore resumes instead of duplicating the owner's message.
+        # after a crash therefore resumes instead of duplicating the owner's message. The line
+        # about what changed in memory is marked as told in the same commit as the message that
+        # carries it, so it is said once, and never lost with a message that did not get stored.
         # 先持久地（幂等地）保存触发它的事件，再只靠日志运行。这样崩溃后的重试会接着做，而不是把主人
-        # 的消息重复一遍。
+        # 的消息重复一遍。那一行关于记忆变了什么的说明，和带着它的消息在同一次提交里被标记为“已经说
+        # 过”，所以它只说一次，也不会随着一条没存下来的消息一起丢掉。
         context = context_block(
             now=app.clock.now(),
             tz=app.tz,
             trigger=describe_trigger(batch.events),
             session_key=key,
-            notes=[*self._outbox_notes(), *app.mcp.notes()],
+            notes=[*self._outbox_notes(), *app.mcp.notes(), *view.notice],
             recent=[*self._recently_sent(batch), *self._threads_block(ctx)],
         )
-        if fresh:
-            for position, event in enumerate(fresh):
-                item = event_to_item(
+        items = [
+            (
+                event,
+                event_to_item(
                     event,
                     context=context if position == 0 else None,
                     extra=self._requested_skills(event),
-                )
-                app.sessions.append(key, [item], event_id=event.id, run_id=run_id)
-        else:
-            app.sessions.append(
-                key, [{"role": "user", "content": f"{context}\n\n{RESUME_NOTE}"}], run_id=run_id
+                ),
             )
+            for position, event in enumerate(fresh)
+        ]
+        with app.db.tx():
+            if items:
+                for event, item in items:
+                    app.sessions.append(key, [item], event_id=event.id, run_id=run_id)
+            else:
+                app.sessions.append(
+                    key,
+                    [{"role": "user", "content": f"{context}\n\n{RESUME_NOTE}"}],
+                    run_id=run_id,
+                )
+            app.memory_views.told(key, view.token)
 
-        agent = self._agent(ctx, instructions, model)
-        return await self._drive(agent, [], ctx, model_name)
+        prompt = Prompt(static, view.memory)
+        layout = self._layout(ctx, prompt, model, model_name)
+        agent = self._agent(ctx, prompt, model, layered=layout.layered)
+        return await self._drive(agent, [], ctx, model_name, layout)
 
     # ---- driving the SDK loop ----------------------------------------------------------------
     # ---- 驱动 SDK 的循环 ----
     async def _drive(
-        self, agent: Agent, run_input: Any, ctx: RunContext, model_name: str
+        self,
+        agent: Agent,
+        run_input: Any,
+        ctx: RunContext,
+        model_name: str,
+        layout: RunLayout | None = None,
     ) -> RunOutcome:
         app, cfg = self.app, self.app.config
         resuming = isinstance(run_input, RunState)
@@ -681,13 +825,14 @@ class Harness:
                     keep_images=cfg.media.images_in_context,
                 ),
                 context=None if resuming else ctx,
-                hooks=RunAccounting(app, model_name),
+                hooks=RunAccounting(app, model_name, layout),
                 max_turns=cfg.agent.max_turns,
                 run_config=RunConfig(
                     tracing_disabled=True,
                     trace_include_sensitive_data=False,
                     tool_not_found_behavior="return_error_to_model",
                     reasoning_item_id_policy=cfg.model.reasoning_item_ids,
+                    call_model_input_filter=layout,
                 ),
             )
             result: RunResult | RunResultStreaming
@@ -702,6 +847,31 @@ class Harness:
             if exc.scope == "run":
                 return self._finish_run_budget(ctx, exc)
             raise
+        except Exception as exc:
+            # A model that was guessed to take cache breakpoints (by its name) and does not: say so
+            # once, remember it for this process, and send the same run again as one block of
+            # instructions. Only for a fresh run; a resumed one already got an answer to a layered
+            # request, so its model does take them.
+            # 一个按名字被猜成接受缓存断点、其实不接受的模型：说一次，在本进程里记住它，然后把同一次运
+            # 行换成一整块指令再发一遍。只针对新开始的运行；被恢复的运行已经得到过一次分层请求的答
+            # 案，说明它的模型是接受的。
+            model = agent.model
+            if (
+                layout is None
+                or not layout.layered
+                or resuming
+                or not isinstance(model, Model)
+                or not rejected_breakpoints(exc)
+            ):
+                raise
+            log.warning(
+                "%s does not take cache breakpoints; sending one block of instructions instead",
+                model_name,
+            )
+            app.cache_watch.refused.add(model_name)
+            layout.mode = CLASSIC
+            plain = self._agent(ctx, layout.prompt, model, layered=False)
+            return await self._drive(plain, run_input, ctx, model_name, layout)
 
         if result.interruptions:
             return self._suspend(ctx, result)
@@ -776,9 +946,17 @@ class Harness:
         app = self.app
         await self._prepare_plugins()
         ctx.require_authorized()
-        instructions = self._instructions(ctx.profile)
+        static = self._static(ctx.profile)
         model = app.model_factory(model_name)
-        agent = self._agent(ctx, instructions, model)
+        # The same conversation carries on: it keeps the memory it was shown, unless it has been
+        # waiting long enough for that to cost nothing. What changed since is not announced here;
+        # the next message will.
+        # 同一段对话继续：它保留看到过的那份记忆，除非它已经等了那么久、保持不变也不再省钱。之后变了
+        # 什么，这里不宣布；下一条消息会宣布。
+        view = self._memory_view(ctx.session_key, app.sessions.last_activity(ctx.session_key))
+        prompt = Prompt(static, view.memory)
+        layout = self._layout(ctx, prompt, model, model_name)
+        agent = self._agent(ctx, prompt, model, layered=layout.layered)
         state = await RunState.from_string(
             agent, state_text, context_override=RunContextWrapper(context=ctx)
         )
@@ -805,7 +983,7 @@ class Harness:
             app.audit.set_outcome(
                 ctx.run_id, call_id, "expired" if status == EXPIRED else "rejected"
             )
-        return await self._drive(agent, state, ctx, model_name)
+        return await self._drive(agent, state, ctx, model_name, layout)
 
     def _supersede(self, key: str, run_id: str) -> None:
         """The owner sent a new message while a request was waiting: close it, never run it.

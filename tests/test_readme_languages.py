@@ -91,7 +91,9 @@ def test_the_four_versions_show_the_same_pictures() -> None:
         name: {t for t in local_targets(read(name)) if t.endswith((".png", ".svg"))}
         for name in LANGUAGES
     }
-    assert len(pictures["README.md"]) == 4
+    # The icon, the three screenshots and the still of the product film.
+    # 图标、三张截图，和产品短片的封面图。
+    assert len(pictures["README.md"]) == 5
     assert all(found == pictures["README.md"] for found in pictures.values())
 
 

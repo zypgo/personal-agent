@@ -476,6 +476,8 @@ class Compactor:
             output_tokens=spent.output_tokens,
             reasoning_tokens=spent.reasoning_tokens,
             cost_usd=spent.cost_usd,
+            source="compaction",
+            model=self.app.config.context.model or self.app.config.model.fast,
         )
 
     def wanted(self, key: str) -> bool:

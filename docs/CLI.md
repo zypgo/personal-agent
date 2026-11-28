@@ -179,6 +179,23 @@ uv run pa eval run --live --trials 3 --max-cost 1.0 --model gpt-6.1-sol --effort
 
 报告（JSON 加 Markdown）写在 `~/.personal-agent/evals/reports/`。
 
+## 看缓存省了多少钱
+
+模型请求开头那几千个 token（工具、规则、笔记），OpenAI 会缓存：读一次只付十分之一。但只有开头一字不差，才读得到；差一个字，后面全部重付。`pa cache report` 把每次请求读到了多少、写进去多少、花了多少记下来，并说明没读到的请求为什么没读到。
+
+```bash
+uv run pa cache report                 # 最近 7 天：请求数、读到的比例、花了多少、不用缓存会花多少
+uv run pa cache report --days 1        # 只看最近一天
+uv run pa cache report --json          # 给脚本用
+```
+
+报告里“没读到”的原因，分两类：
+
+- **预料之中的**：`cold`（一段对话的第一条请求）、`idle`（安静了超过缓存的寿命）、`summary`（刚被摘要）、`window`（最早的消息滑出了窗口）；
+- **没人想要的变化**：`tools`（工具清单变了，比如一个 MCP 服务器连上或者断了）、`instructions`（规则或你的长期指令变了）、`memory`（笔记变了）、`history`（更早的消息被改了）、`layout`、`model`、`provider`。
+
+出现第二类，报告末尾会点名。升级到 0.12.0 之前的请求，仍然算进花费，但没有指纹，不参与“没读到”的判断。怎么分层、什么时候冻结笔记，见[模型、语音和搜索服务](PROVIDERS.md#提示缓存什么时候分层)。
+
 ## 控制数据库大小
 
 数据库不会无限变大（`pa db`）。agent 常驻时每天整理一次，只删“已经结束、而且够旧”的记录：处理完的事件、送达的消息、触发过的定时任务、过期的配对码和网页会话、结束的 run、工具调用的审计、记忆文件的旧版本。

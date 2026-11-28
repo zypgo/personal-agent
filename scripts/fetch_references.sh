@@ -58,6 +58,10 @@ REFS=(
   "acpx|https://github.com/openclaw/acpx.git||Headless ACP client (MIT): -32000 plus the wording means sign in first; authenticate only with configured credentials"
   "pycursor-acp|https://github.com/Marcelo-Barella/pycursor-acp.git||Python library for Cursor ACP (MIT): the counter-example, authenticates unconditionally and approves every permission by itself"
   "open-artifact|https://github.com/JimLiu/open-artifact.git|artifact-types/design artifact-types/design-system|Design and interaction craft rules (Apache-2.0, formerly baoyu-design): design system first, 44px targets, 4.5:1 contrast, real controls, no fake chrome, fluid layouts that collapse on a phone"
+  "codex|https://github.com/openai/codex.git|codex-rs/codex-api codex-rs/core/src codex-rs/ext/memories codex-rs/memories codex-rs/protocol/src|OpenAI's coding agent (Apache-2.0): keeping the prompt start cacheable (tool order, memory as a short developer fragment, a cache lifetime per request)"
+  "letta-code|https://github.com/letta-ai/letta-code.git|docs src/agent src/backend/local src/cli/helpers src/skills|Memory as git-versioned files (Apache-2.0); background reflection after compaction or every few steps, with an order of what to keep first"
+  "mem0|https://github.com/mem0ai/mem0.git||Memory layer (Apache-2.0): add-only extraction, entity links, hybrid search; read to see why retrieval is not injected into every request"
+  "claude-mem|https://github.com/thedotmack/claude-mem.git||Memory for coding agents (Apache-2.0): a compact index at the start of a session, then search, timeline and details on demand"
 )
 
 LOCK="references/SOURCES.lock"

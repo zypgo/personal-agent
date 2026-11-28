@@ -32,6 +32,8 @@ from personal_agent.db import SCHEMA_VERSION
 from personal_agent.harness.endpoints import (
     DEFAULT_KEY_ENV,
     Endpoint,
+    breakpoints_supported,
+    is_native_openai,
     model_endpoint,
     supports_hosted_search,
     transcription_endpoint,
@@ -137,6 +139,40 @@ def _model_checks(cfg: Config) -> list[Check]:
             detail = f"{name}: no price on file, so cost estimates assume the highest rate"
             checks.append(Check(role, "warn", detail))
     return checks
+
+
+def _cache_check(cfg: Config) -> Check:
+    """How the start of each request is laid out for the provider's prompt cache, and why. Nothing
+    here is wrong when the answer is "one block of instructions": that is the layout every endpoint
+    accepts, and it only loses the finer cache lifetimes.
+
+    每个请求的开头，为服务商的提示词缓存怎么排布，以及为什么这样排。答案是“一整块指令”的时候，这里没有
+    什么是错的：那是每个端点都接受的布局，只是少了更细的缓存寿命。
+    """
+    model = cfg.model
+    if model.cache_layout == "layered":
+        return Check(
+            "prompt cache",
+            "ok",
+            f"layered, as set in config.toml: rules kept {model.cache_ttl}, notes 30m "
+            "(the endpoint has to understand prompt_cache_breakpoint)",
+        )
+    why = ""
+    if model.cache_layout == "classic":
+        why = "set in config.toml"
+    elif model.api != "responses":
+        why = "the chat completions API has no cache breakpoints"
+    elif not is_native_openai(model_endpoint(model).base_url):
+        why = "not OpenAI's own endpoint"
+    elif not breakpoints_supported(model.main):
+        why = f"{model.main} does not take cache breakpoints"
+    if why:
+        return Check("prompt cache", "ok", f"one block of instructions ({why})")
+    return Check(
+        "prompt cache",
+        "ok",
+        f"layered: rules kept {model.cache_ttl}, notes 30m ({model.main})",
+    )
 
 
 def _timezone_check(cfg: Config) -> Check:
@@ -248,6 +284,7 @@ def static_checks(paths: Paths) -> list[Check]:
         _key_check(paths, cfg),
         *_speech_checks(paths, cfg),
         *_model_checks(cfg),
+        _cache_check(cfg),
         _timezone_check(cfg),
         _sqlite_check(),
         _database_check(paths),

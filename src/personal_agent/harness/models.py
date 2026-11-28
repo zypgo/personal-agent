@@ -110,15 +110,22 @@ def cache_key_for(profile: str) -> str:
 
 
 def model_settings(
-    cfg: ModelConfig, *, hosted_search: bool = False, cache_key: str | None = None
+    cfg: ModelConfig,
+    *,
+    hosted_search: bool = False,
+    cache_key: str | None = None,
+    layered: bool = False,
 ) -> ModelSettings:
     """`hosted_search`: also return the sources of OpenAI's web searches, so the addresses the
     model was shown can be told apart from ones it made up (see `tools/urls.py`).
     `cache_key`: see `cache_key_for`; `None` leaves the SDK's own per-conversation key in place.
+    `layered`: the request carries its own cache breakpoints (see `layers.py`). Those say how long
+    each part is kept, so the older `prompt_cache_retention` setting is not sent next to them.
 
     `hosted_search`：同时返回 OpenAI 网页搜索的来源，这样展示给模型的地址，就能和它自己编出来的地址
     区分开（见 `tools/urls.py`）。`cache_key`：见 `cache_key_for`；`None` 表示保留 SDK 自己按对话生
-    成的 key。
+    成的 key。`layered`：请求自带缓存断点（见 `layers.py`）。断点已经说明了每一部分保留多久，所以旧的
+    `prompt_cache_retention` 设置不会再跟着发。
     """
     reasoning = Reasoning(effort=cfg.reasoning_effort)
     if cfg.reasoning_context is not None:
@@ -135,7 +142,12 @@ def model_settings(
         # 无状态模式：要求返回加密的推理内容，这样就能从我们自己的日志重放它。
         response_include=include or None,
         extra_args={"prompt_cache_key": cache_key} if cache_key else None,
-        prompt_cache_retention=cfg.prompt_cache_retention if cache_key else None,
+        prompt_cache_retention=cfg.prompt_cache_retention if cache_key and not layered else None,
+        # Keep the provider's own usage record: it says how much of what was written is kept for
+        # 12 hours and how much for 30 minutes, which the SDK's normalised usage leaves out.
+        # 保留服务商自己的用量记录：它说明写进去的东西里，多少保留 12 小时、多少保留 30 分钟，而 SDK
+        # 规范化之后的用量里没有这一项。
+        preserve_raw_usage=True,
         timeout=cfg.timeout_s,
         retry=ModelRetrySettings(
             max_retries=cfg.max_retries,

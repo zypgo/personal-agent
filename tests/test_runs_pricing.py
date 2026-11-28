@@ -39,6 +39,102 @@ def test_cache_writes_cost_more():
     assert with_write == pytest.approx(base * 1.25)
 
 
+def test_a_write_kept_for_twelve_hours_costs_twice_as_much_as_one_kept_for_thirty_minutes():
+    """The price of writing depends on how long the entry is kept: 1.25x the input price for 30
+    minutes, 2.5x for 12 hours (measured against the API's `cache_write_tokens_details`).
+
+    写入的价格取决于条目保留多久：30 分钟是输入价的 1.25 倍，12 小时是 2.5 倍（对照 API 的
+    `cache_write_tokens_details` 量过）。
+    """
+    plain = cost_usd("gpt-6.1-sol", input_tokens=100_000, output_tokens=0)
+    short = cost_usd(
+        "gpt-6.1-sol", input_tokens=100_000, cache_write_tokens=100_000, output_tokens=0
+    )
+    long = cost_usd(
+        "gpt-6.1-sol",
+        input_tokens=100_000,
+        cache_write_tokens=100_000,
+        cache_write_12h_tokens=100_000,
+        output_tokens=0,
+    )
+    assert short == pytest.approx(plain * 1.25)
+    assert long == pytest.approx(plain * 2.5)
+
+
+def test_a_write_is_split_between_the_two_lifetimes():
+    mixed = cost_usd(
+        "gpt-6.1-sol",
+        input_tokens=100_000,
+        cached_tokens=20_000,
+        cache_write_tokens=30_000,
+        cache_write_12h_tokens=20_000,
+        output_tokens=0,
+    )
+    fresh, cached, short, long = 50_000, 20_000, 10_000, 20_000
+    assert mixed == pytest.approx(
+        (fresh * 2.0 + cached * 0.10 + short * 2.0 * 1.25 + long * 2.0 * 2.5) / 1_000_000
+    )
+
+
+def test_a_12h_figure_larger_than_the_write_is_not_taken_at_face_value():
+    """A broken usage record must not make a request cost more than writing all of it for 12 hours.
+
+    一份坏掉的用量记录，不能让一次请求的花费，超过把它全部按 12 小时写入的价钱。
+    """
+    capped = cost_usd(
+        "gpt-6.1-sol",
+        input_tokens=10_000,
+        cache_write_tokens=1000,
+        cache_write_12h_tokens=999_999,
+        output_tokens=0,
+    )
+    assert capped == pytest.approx((9000 * 2.0 + 1000 * 2.0 * 2.5) / 1_000_000)
+
+
+@pytest.mark.parametrize(
+    ("model", "input_price", "cached_price", "output_price"),
+    [
+        ("gpt-6.2-astra", 8.0, 0.40, 40.0),
+        ("gpt-6.2-sol", 2.0, 0.10, 10.0),
+        ("gpt-6-astra", 10.0, 1.0, 50.0),
+        ("gpt-6.1-terra", 1.0, 0.05, 5.0),
+        ("gpt-6-luna", 0.10, 0.01, 0.50),
+        ("gpt-6-sol", 2.0, 0.20, 10.0),
+        ("gpt-5.6-terra", 2.0, 0.20, 12.0),
+        ("gpt-5.6-luna", 0.20, 0.02, 1.20),
+    ],
+)
+def test_the_models_on_the_price_list_cost_what_the_price_page_says(
+    model, input_price, cached_price, output_price
+):
+    price = price_for(model)
+    assert price is not None
+    assert (price.input, price.cached_input, price.output) == (
+        input_price,
+        cached_price,
+        output_price,
+    )
+
+
+def test_a_model_with_no_published_price_is_priced_like_the_dearest_one():
+    """gpt-5.6-sol is only listed at a promotional rate that ends on 2026-11-30."""
+    assert not is_known("gpt-5.6-sol")
+    assert cost_usd("gpt-5.6-sol", input_tokens=1000, output_tokens=1000) == cost_usd(
+        "gpt-6-astra", input_tokens=1000, output_tokens=1000
+    )
+
+
+def test_what_a_request_would_have_cost_without_a_cache():
+    from personal_agent.harness.pricing import uncached_cost_usd
+
+    assert uncached_cost_usd("gpt-6.1-sol", input_tokens=200_000, output_tokens=1000) == (
+        cost_usd("gpt-6.1-sol", input_tokens=200_000, output_tokens=1000)
+    )
+    assert uncached_cost_usd("gpt-6.1-sol", input_tokens=200_000, output_tokens=0) > cost_usd(
+        "gpt-6.1-sol", input_tokens=200_000, cached_tokens=150_000, output_tokens=0
+    )
+
+
 def test_long_context_surcharge_applies_to_the_whole_request():
     n = LONG_CONTEXT_THRESHOLD + 1
     normal = cost_usd("gpt-6.1-sol", input_tokens=n - 2, output_tokens=1000)

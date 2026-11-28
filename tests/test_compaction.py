@@ -469,6 +469,39 @@ async def test_the_summary_is_paid_for_by_the_run_that_asked_for_it(make_app):
     run = app.runs.get(finished.outcome.run_id)
     assert run.requests == 2  # the summary and the answer / 总结和回答
     assert run.cost_usd > 0.01 and run.input_tokens == 1300 and run.output_tokens == 160
+    # the ledger tells the two apart, and the summary is the cheap model's
+    # 账本能分清这两笔，总结用的是便宜的那个模型
+    rows = app.db.query("SELECT source, model FROM usage_events ORDER BY id")
+    assert [(r["source"], r["model"]) for r in rows] == [
+        ("compaction", app.config.model.fast),
+        ("agent", app.config.model.main),
+    ]
+
+
+async def test_the_request_after_a_summary_is_said_to_read_less_because_of_it(make_app):
+    """The summary replaces the old part of the conversation, so the request that follows cannot
+    read what the one before it had stored. That is the summary's doing, not a mystery.
+
+    总结替换了对话的旧的部分，所以接下来的那个请求，读不到它前一个请求存下来的东西。这是总结造成的，不是
+    一个谜。
+    """
+    app = make_app(
+        ScriptedModel(
+            [
+                ModelStep(output=[assistant_message("one")], usage=usage(5000, 50)),
+                ModelStep(output=[assistant_message("two")], usage=usage(5000, 50, cached=0)),
+            ]
+        ),
+        config=config(),
+    )
+    app.summarizer = FakeSummarizer()
+
+    await wake(app, "hello")
+    seed(app)
+    await wake(app)
+
+    rows = app.db.query("SELECT miss FROM usage_events WHERE source = 'agent' ORDER BY id")
+    assert [r["miss"] for r in rows] == ["cold", "summary"]
 
 
 async def test_a_short_conversation_is_left_alone(make_app):

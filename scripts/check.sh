@@ -12,10 +12,10 @@
 # 在另一个解释器上跑离线测试（默认 3.11，`requires-python` 允许的最旧版本，用私有环境），以及在内存有限的机器上减少并行进程数。
 #
 # Not part of it, because they cost money or time:
-#   PA_LIVE=1 uv run pytest tests/live                                  the real model (about $0.35)
+#   PA_LIVE=1 uv run pytest tests/live                                  the real model (about $0.65)
 #   uv run python scripts/mutation/run.py scripts/mutation/lists/X.py   break the code on purpose
 #   HYPOTHESIS_PROFILE=thorough uv run pytest tests -q -n 4             many more random cases
-# 不在关口里的，是花钱或花时间的几项：用真实模型的测试（约 0.35 美元）、故意破坏代码的变异测试、跑多得多的随机用例。
+# 不在关口里的，是花钱或花时间的几项：用真实模型的测试（约 0.65 美元）、故意破坏代码的变异测试、跑多得多的随机用例。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

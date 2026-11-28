@@ -238,6 +238,14 @@ async def test_auto_mode_lets_the_reviewer_approve(make_app):
     assert run.requests == 3  # two main-model calls plus the reviewer / 两次主模型调用，加上审阅者
     # 审阅者的花费也算在内
     assert abs(run.cost_usd - (0.003 + 0.00006)) < 1e-9  # the reviewer's cost is counted too
+    # and the ledger says which call was whose, and with which model
+    # 账本里写明了哪次调用是谁的、用的哪个模型
+    rows = app.db.query("SELECT source, model FROM usage_events ORDER BY id")
+    assert [(r["source"], r["model"]) for r in rows] == [
+        ("agent", app.config.model.main),
+        ("guardian", app.config.model.fast),
+        ("agent", app.config.model.main),
+    ]
 
 
 async def test_auto_mode_lets_the_reviewer_deny(make_app):

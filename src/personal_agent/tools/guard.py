@@ -198,6 +198,8 @@ class ToolGuard:
                 input_tokens=review.input_tokens,
                 output_tokens=review.output_tokens,
                 cost_usd=review.cost_usd,
+                source="guardian",
+                model=app.config.model.fast,
             )
         verdict = {"approve": Verdict.ALLOW, "deny": Verdict.DENY}.get(review.verdict, Verdict.ASK)
         return Decision(verdict, "guardian", review.reason or "reviewed")

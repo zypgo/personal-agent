@@ -19,6 +19,7 @@ from personal_agent import __version__
 from personal_agent.commands import (
     agents,
     budget,
+    cache,
     channels,
     chat,
     db,
@@ -76,6 +77,7 @@ GROUPS = {
     "outbox": outbox.app,
     "timers": timers.app,
     "budget": budget.app,
+    "cache": cache.app,
     "db": db.app,
     "memory": memory.app,
     "prefs": memory.prefs,

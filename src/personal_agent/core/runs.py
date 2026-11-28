@@ -50,6 +50,30 @@ class RunRecord:
     error: str | None
 
 
+@dataclass(frozen=True)
+class CacheNote:
+    """What the prompt cache did for one model call of the agent loop (see harness/cachewatch.py).
+
+    agent 循环里一次模型调用中，提示词缓存做了什么（见 harness/cachewatch.py）。
+    """
+
+    layout: str
+    """`classic` (one block of instructions) or `layered` (static and memory layers apart)."""
+    tools: str = ""
+    static: str = ""
+    memory: str = ""
+    """Short fingerprints of the tool list, the static layer and the memory layer."""
+    items: int = 0
+    """How many conversation items the call carried."""
+    written: int = 0
+    written_12h: int = 0
+    """Input tokens written into the cache, and the part of them kept for 12 hours."""
+    miss: str | None = None
+    """Why the call did not read what the one before it had written; `None` when it did."""
+    lost: int = 0
+    """Tokens that the previous call had in the cache and this one paid for again."""
+
+
 def _run(row: sqlite3.Row) -> RunRecord:
     return RunRecord(
         id=row["id"],
@@ -118,12 +142,24 @@ class RunStore:
         output_tokens: int = 0,
         reasoning_tokens: int = 0,
         cost_usd: float = 0.0,
+        source: str = "",
+        model: str = "",
+        cache: CacheNote | None = None,
     ) -> None:
+        """Add the cost of one call. `source` says what spent it (`agent`, `compaction`,
+        `guardian`, `search`); `cache` is what the prompt cache did, for calls that carry it.
+
+        加上一次调用的花费。`source` 说明是什么花的（`agent`、`compaction`、`guardian`、`search`）；
+        `cache` 是提示词缓存做了什么，给带着它的调用用。
+        """
+        note = cache or CacheNote(layout="")
         with self.db.tx():
             self.db.execute(
                 """INSERT INTO usage_events(run_id, at, requests, input_tokens, cached_tokens,
-                                             output_tokens, reasoning_tokens, cost_usd)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                                             output_tokens, reasoning_tokens, cost_usd, source, model,
+                                             cache_write_tokens, cache_write_12h_tokens, layout,
+                                             tools_fp, static_fp, memory_fp, items_n, miss, lost_tokens)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     self.clock.now(),
@@ -133,6 +169,17 @@ class RunStore:
                     output_tokens,
                     reasoning_tokens,
                     cost_usd,
+                    source,
+                    model,
+                    note.written,
+                    note.written_12h,
+                    note.layout,
+                    note.tools,
+                    note.static,
+                    note.memory,
+                    note.items,
+                    note.miss,
+                    note.lost,
                 ),
             )
             self.db.execute(

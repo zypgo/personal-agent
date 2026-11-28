@@ -350,8 +350,8 @@ M = [
     (
         "ru compaction: never",
         RU,
-        "            await Compactor(app).compact(key, run_id, authorize=ctx.require_authorized)",
-        "            pass",
+        "            done = await Compactor(app).compact(key, run_id, authorize=ctx.require_authorized)",
+        "            done = None",
         ["tests/test_compaction.py"],
     ),
     (

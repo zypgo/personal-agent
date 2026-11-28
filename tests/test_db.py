@@ -252,7 +252,7 @@ def _one_row_in_every_table(conn: sqlite3.Connection) -> dict[str, int]:
     return filled
 
 
-@pytest.mark.parametrize("version", [1, 5, 8, 9, 14])
+@pytest.mark.parametrize("version", [1, 5, 8, 9, 14, 15])
 def test_a_database_from_an_older_version_keeps_every_row_when_it_is_upgraded(tmp_path, version):
     path = tmp_path / "old.db"
     old = _database_at(path, version)

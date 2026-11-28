@@ -18,7 +18,7 @@ import time
 
 from agents.testing import ScriptedModel, assistant_message
 
-from helpers import owner_message
+from helpers import owner_message, text_of, timer
 from personal_agent.config import Config, MemoryConfig
 from personal_agent.memory.store import Actor
 from tooling import drain
@@ -280,6 +280,28 @@ async def test_without_tasks_the_instructions_have_no_section(make_app):
 
 
 async def test_a_new_task_file_is_there_for_the_next_wake_up(make_app):
+    """A wake-up starts a new conversation, and a new conversation is shown the tasks as they are.
+
+    一次唤醒开启一段新对话，而新对话看到的，是任务现在的样子。
+    """
+    model = ScriptedModel([[assistant_message("one")], [assistant_message("two")]])
+    app = make_app(model)
+    app.inbox.add(timer("check", "Look around."))
+    await drain(app)
+    task(app, "later.md", "# Later job\nstatus: in progress\n")
+    app.inbox.add(timer("check", "Look around again."))
+    await drain(app)
+    assert "Later job" not in model.calls[0].system_instructions
+    assert "Later job" in model.calls[1].system_instructions
+
+
+async def test_a_conversation_keeps_the_tasks_it_began_with_and_is_told_what_changed(make_app):
+    """Within one conversation the start of the prompt does not move (the provider's cache reads it
+    only while it is identical); what changed is said in the next message instead.
+
+    在同一段对话里，提示词的开头不动（服务商的缓存只有在它完全相同时才会读它）；变了什么，改在下一条消息里
+    说。
+    """
     model = ScriptedModel([[assistant_message("one")], [assistant_message("two")]])
     app = make_app(model)
     app.inbox.add(owner_message("first"))
@@ -287,8 +309,31 @@ async def test_a_new_task_file_is_there_for_the_next_wake_up(make_app):
     task(app, "later.md", "# Later job\nstatus: in progress\n")
     app.inbox.add(owner_message("second"))
     await drain(app)
-    assert "Later job" not in model.calls[0].system_instructions
-    assert "Later job" in model.calls[1].system_instructions
+
+    assert model.calls[1].system_instructions == model.calls[0].system_instructions
+    assert "Later job" not in model.calls[1].system_instructions
+    last = text_of(model.calls[1].input[-1])
+    assert "note: your notes changed after this conversation began" in last
+    assert "new open tasks: tasks/later.md" in last
+    assert "note: your notes changed" not in text_of(model.calls[0].input[0])
+
+
+async def test_the_notice_about_changed_notes_is_given_once(make_app):
+    model = ScriptedModel(
+        [[assistant_message("one")], [assistant_message("two")], [assistant_message("three")]]
+    )
+    app = make_app(model)
+    app.inbox.add(owner_message("first"))
+    await drain(app)
+    task(app, "later.md", "# Later job\nstatus: in progress\n")
+    app.inbox.add(owner_message("second"))
+    await drain(app)
+    app.inbox.add(owner_message("third"))
+    await drain(app)
+
+    assert "your notes changed" in text_of(model.calls[1].input[-1])
+    # the second message still carries it, being part of the history; the third adds no new one
+    assert text_of(model.calls[2].input[-1]).count("your notes changed") == 0
 
 
 async def test_a_title_cannot_close_the_fence_and_speak_as_the_prompt(make_app):

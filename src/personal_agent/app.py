@@ -33,7 +33,9 @@ from personal_agent.core.sessions import SessionStore
 from personal_agent.core.timers import Timers
 from personal_agent.core.transcript import Transcript
 from personal_agent.db import Database, open_database
+from personal_agent.harness.cachewatch import CacheWatch
 from personal_agent.harness.compaction import LLMSummarizer, Summarizer
+from personal_agent.harness.memoryview import MemoryViews
 from personal_agent.harness.models import ModelFactory, OpenAIModels
 from personal_agent.maintenance import Janitor
 from personal_agent.memory.store import MemoryStore
@@ -120,6 +122,14 @@ class App:
     orchestration: OrchestrationStore | None = None
     threads: ThreadKeeper | None = None
     vault: Vault | None = None
+
+    cache_watch: CacheWatch = field(default_factory=CacheWatch)
+    """What the last request of each conversation looked like (see harness/cachewatch.py)."""
+    memory_views: MemoryViews = field(init=False)
+    """The memory each conversation was shown when it began (see harness/memoryview.py)."""
+
+    def __post_init__(self) -> None:
+        self.memory_views = MemoryViews(self.db)
 
     def require_actor(
         self,

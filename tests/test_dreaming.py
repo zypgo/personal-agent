@@ -385,6 +385,34 @@ async def test_the_pass_reads_the_digest_and_works_to_the_dream_instructions(mak
     assert "tidying your own memory" in model.calls[0].system_instructions
 
 
+async def test_the_nightly_pass_does_not_ask_the_provider_to_keep_its_rules_for_half_a_day(
+    make_app, clock
+):
+    """Nothing follows a nightly pass within twelve hours, so a lifetime that long would only make
+    writing its rules twice as dear.
+
+    夜间整理之后十二小时之内没有下一次，所以那么长的寿命，只会让写入它的规则贵一倍。
+    """
+    from personal_agent.config import ModelConfig
+
+    class OpenAILike(ScriptedModel):
+        def _supports_default_prompt_cache_key(self) -> bool:
+            return True
+
+    model = OpenAILike([[assistant_message("Nothing needed changing.")]])
+    base = config()
+    app = make_app(
+        model, config=base.model_copy(update={"model": ModelConfig(cache_layout="layered")})
+    )
+    chatter(app)
+    await night(app, clock)
+
+    rules = model.calls[0].input[0]
+    assert rules["role"] == "developer"
+    assert "tidying your own memory" in text_of(rules)
+    assert rules["content"][0]["prompt_cache_breakpoint"] == {"mode": "explicit", "ttl": "30m"}
+
+
 async def test_a_pass_that_finishes_moves_the_cursor_to_the_end_of_what_it_read(make_app, clock):
     model = ScriptedModel([[assistant_message("done")]])
     app = make_app(model, config=config())

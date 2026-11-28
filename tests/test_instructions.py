@@ -10,9 +10,11 @@ from personal_agent.core.events import Event, Kind, Trust
 from personal_agent.harness.instructions import (
     MAX_PAYLOAD_CHARS,
     build_instructions,
+    build_prompt,
     context_block,
     describe_trigger,
     event_to_item,
+    memory_layer,
     wrap_untrusted,
 )
 from personal_agent.memory.store import Preferences
@@ -80,6 +82,65 @@ def test_profiles_add_their_own_section(profile, marker):
     text = build_instructions(agent=AGENT, profile=profile, prefs=Preferences("", ""), index="")
     assert len(text) > len(base)
     assert marker in text.lower()
+
+
+PREFS = Preferences("Never message me before 8am.", "I live in Shanghai.")
+
+
+def test_the_prompt_is_two_layers_and_the_rules_come_without_the_agents_notes():
+    prompt = build_prompt(
+        agent=AGENT,
+        profile="full",
+        prefs=PREFS,
+        index="- trips: trips.md",
+        tasks="- tasks/a.md: Pack [status: open]",
+        skills="# Skills\n- pdf",
+    )
+    assert "Never message me before 8am." in prompt.static
+    assert "# Skills" in prompt.static
+    assert "trips: trips.md" not in prompt.static and "tasks/a.md" not in prompt.static
+    assert "trips: trips.md" in prompt.memory and "tasks/a.md: Pack" in prompt.memory
+    assert "Never message me before 8am." not in prompt.memory
+
+
+def test_the_layers_joined_are_what_the_one_block_always_was():
+    kwargs = dict(
+        agent=AGENT,
+        profile="scheduled",
+        prefs=PREFS,
+        index="- trips: trips.md",
+        tasks="- tasks/a.md: Pack [status: open]",
+        skills="# Skills\n- pdf",
+        knowledge=True,
+    )
+    assert build_prompt(**kwargs).joined() == build_instructions(**kwargs)
+
+
+def test_the_rules_layer_does_not_depend_on_the_notes():
+    """The reason for the split: a note changes the memory layer and leaves this one alone, byte
+    for byte.
+
+    拆开的理由：一条笔记改变记忆层，而一个字节也不动这一层。
+    """
+    one = build_prompt(agent=AGENT, profile="full", prefs=PREFS, index="- a", tasks="")
+    two = build_prompt(
+        agent=AGENT, profile="full", prefs=PREFS, index="- a\n- b", tasks="- tasks/x.md: X"
+    )
+    assert one.static == two.static
+    assert one.memory != two.memory
+
+
+def test_a_prompt_without_notes_is_only_its_rules():
+    prompt = build_prompt(agent=AGENT, profile="full", prefs=Preferences("", ""), index="")
+    assert prompt.memory == ""
+    assert prompt.joined() == prompt.static
+
+
+def test_the_memory_layer_fences_the_index_and_the_tasks_apart():
+    text = memory_layer(index="- trips: trips.md", tasks="- tasks/a.md: Pack [status: open]")
+    assert text.index("<memory_index>") < text.index("</memory_index>") < text.index("<open_tasks>")
+    assert memory_layer(index="", tasks="") == ""
+    assert "<open_tasks>" not in memory_layer(index="- a", tasks="  \n")
 
 
 def test_untrusted_wrapper_neutralises_a_closing_tag_and_odd_source_names():

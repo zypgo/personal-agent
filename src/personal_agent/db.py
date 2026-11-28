@@ -462,6 +462,30 @@ def migrate_notes_and_threads(conn: sqlite3.Connection) -> None:
     migrate_threads(conn)
 
 
+# ---- what the prompt cache did for each model call (0.12.0) ----------------------------------
+# ---- 提示词缓存对每次模型调用做了什么（0.12.0） ----
+# A cached prompt start is paid for at a tenth of the price, so the only way to know whether the
+# layout of the prompt and the memory in it are worth anything is to write down, per call, how
+# much was read, how much was written (and for how long), and why a call did not read what the
+# one before it had written. Every column is an optional addition: rows written before this keep
+# the defaults, and the report treats an empty `layout` as "not a call of the agent loop".
+# 缓存下来的提示词开头，只付十分之一的价钱，所以要知道提示词的布局和里面的记忆值不值，唯一的办法，就是
+# 每次调用都记下：读了多少、写了多少（保留多久），以及一次调用为什么没有读到前一次写下的东西。每一列都
+# 是可选的补充：在此之前写的行保留默认值，报告把空的 `layout` 当作“不是 agent 循环的调用”。
+CACHE_LEDGER = """
+ALTER TABLE usage_events ADD COLUMN source TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN model TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_events ADD COLUMN cache_write_12h_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_events ADD COLUMN layout TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN tools_fp TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN static_fp TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN memory_fp TEXT NOT NULL DEFAULT '';
+ALTER TABLE usage_events ADD COLUMN items_n INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_events ADD COLUMN miss TEXT;
+ALTER TABLE usage_events ADD COLUMN lost_tokens INTEGER NOT NULL DEFAULT 0;
+"""
+
 MIGRATIONS.extend(
     [
         migrate_collaboration,
@@ -470,6 +494,7 @@ MIGRATIONS.extend(
         migrate_orchestration,
         migrate_agent_artifacts,
         migrate_notes_and_threads,
+        CACHE_LEDGER,
     ]
 )
 SCHEMA_VERSION = len(MIGRATIONS)

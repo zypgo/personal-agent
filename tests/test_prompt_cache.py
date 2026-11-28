@@ -68,6 +68,26 @@ def test_only_the_two_known_retention_values_are_accepted():
     assert Config.model_validate({"model": {"prompt_cache_retention": "in_memory"}})
 
 
+def test_the_layout_and_the_lifetime_are_checked_and_default_to_the_recommended_ones():
+    config = Config()
+    assert config.model.cache_layout == "auto" and config.model.cache_ttl == "12h"
+    assert config.memory.freeze_view is True
+    for bad in ({"cache_layout": "split"}, {"cache_ttl": "24h"}, {"cache_ttl": "1h"}):
+        with pytest.raises(ValidationError):
+            Config.model_validate({"model": bad})
+    ok = Config.model_validate({"model": {"cache_layout": "classic", "cache_ttl": "30m"}})
+    assert (ok.model.cache_layout, ok.model.cache_ttl) == ("classic", "30m")
+
+
+def test_a_layered_request_leaves_the_retention_setting_out_even_with_a_key():
+    layered = model_settings(ModelConfig(prompt_cache_retention="24h"), cache_key="k", layered=True)
+    assert layered.prompt_cache_retention is None
+    assert layered.extra_args == {"prompt_cache_key": "k"}
+    assert layered.preserve_raw_usage is True
+    plain = model_settings(ModelConfig(prompt_cache_retention="24h"), cache_key="k")
+    assert plain.prompt_cache_retention == "24h" and plain.preserve_raw_usage is True
+
+
 def test_the_key_depends_on_the_kind_of_run_and_nothing_else():
     keys = {cache_key_for(p) for p in ("full", "scheduled", "untrusted", "dream")}
     # 它们的工具和指令不同，所以它们的缓存也不同

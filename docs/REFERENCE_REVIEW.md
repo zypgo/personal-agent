@@ -83,3 +83,13 @@
 
 每个项目锁定的 commit 和许可证文件，在 [`references/SOURCES.lock`](../references/SOURCES.lock)；`scripts/fetch_references.sh` 能重新拉取。它们放在 `references/` 里，已经被 git 忽略，不会进到发布里。
 
+## 补充（2026-11-28）：提示词缓存和记忆
+
+为“每次请求开头那一段怎么摆，才能多读到缓存”这件事，又读了 4 个项目，并重读了已有克隆里 hermes-agent 和 openclaw 的相关部分。栖序里的代码仍然都是独立写的，没有从它们那里复制任何代码。
+
+| 许可 | 项目 | 怎么用 |
+| --- | --- | --- |
+| Apache-2.0 | codex、letta-code、mem0、claude-mem | 读它们的设计，取其中经过验证的想法，自己重写。取了什么、没取什么，见 [同类开源项目：对比和取舍](research/reference-analysis.md) 第十三节 |
+| MIT | hermes-agent、openclaw（已有的克隆） | 同上：冻结加增量说明、没命中的原因、真实 API 的缓存测试 |
+
+每个项目锁定的 commit 和许可证文件，在 [`references/SOURCES.lock`](../references/SOURCES.lock)；`scripts/fetch_references.sh` 能重新拉取。

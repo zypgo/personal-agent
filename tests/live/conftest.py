@@ -7,7 +7,7 @@ What they need
   (default `~/.personal-agent-livetest`). An injected key wins; tests copy it to no file.
   An explicitly requested live run without a key fails rather than silently skipping.
 - Money: every model call uses `gpt-6.1-sol` with medium reasoning (`PA_LIVE_MODEL` changes the
-  name). A test caps its own spending, and the whole folder costs about 35 cents (the last
+  name). A test caps its own spending, and the whole folder costs about 65 cents (the last
   line of the run says what it really cost).
 
 Each test builds its own agent in a temporary home, so nothing here touches your real one.
@@ -20,7 +20,7 @@ Each test builds its own agent in a temporary home, so nothing here touches your
 - 密钥：把 `OPENAI_API_KEY` 注入环境，或者用 `$PA_LIVE_HOME/.env`（默认 `~/.personal-agent-livetest`）。
   注入的密钥优先；测试不会把它复制到任何文件里。明确要求了真实运行却没有密钥，会失败，而不是悄悄跳过。
 - 花费：每次模型调用都用 `gpt-6.1-sol`，推理强度为 medium（`PA_LIVE_MODEL` 可以改名字）。每个测试给
-  自己的花费封顶，整个文件夹大约花 35 美分（运行的最后一行会说明实际花了多少）。
+  自己的花费封顶，整个文件夹大约花 65 美分（运行的最后一行会说明实际花了多少）。
 
 每个测试都在一个临时的家目录里，建立自己的 agent，所以这里没有任何东西会碰到你真正的那一个。
 """

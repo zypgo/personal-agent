@@ -239,6 +239,26 @@ class SessionStore:
             )
         )
 
+    def epoch(self, key: str) -> int:
+        """Where the visible part of the conversation begins. It moves when the conversation is
+        cleared or summarised: what was cached for the old start is of no use after that.
+
+        对话的可见部分从哪里开始。对话被清空或被总结时它会移动：那之后，为旧的开头缓存的东西就没用了。
+        """
+        return self._bounds(key)[0]
+
+    def last_activity(self, key: str) -> float | None:
+        """When something was last added to the conversation, or None if nothing ever was.
+
+        对话里最后一次加进东西的时间；从没加过则为 None。
+        """
+        row = self.db.one(
+            """SELECT created_at FROM session_events
+               WHERE session_key = ? AND kind = 'item' ORDER BY id DESC LIMIT 1""",
+            (key,),
+        )
+        return None if row is None else float(row["created_at"])
+
     def transcript(self, key: str, *, after_id: int = 0, limit: int = 1000) -> list[dict[str, Any]]:
         """Raw log rows (including hidden ones) for dreaming, search and audits.
 

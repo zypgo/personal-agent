@@ -99,8 +99,8 @@ M = [
     (
         "ru new: never cleared",
         RU,
-        "            app.sessions.clear(key)\n        elif len(fresh) == len(batch.events):",
-        "            pass\n        elif len(fresh) == len(batch.events):",
+        "            app.sessions.clear(key)\n            app.cache_watch.forget(key)\n        elif len(fresh) == len(batch.events):",
+        "            pass\n            app.cache_watch.forget(key)\n        elif len(fresh) == len(batch.events):",
         TF,
     ),
     (

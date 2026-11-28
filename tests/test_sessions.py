@@ -103,6 +103,48 @@ def test_what_a_compaction_can_cut_is_listed_with_the_row_ids(store):
     assert store.visible("s") == []
 
 
+def test_the_epoch_moves_when_the_start_of_the_conversation_does(store):
+    """What a provider cached for the start of a conversation is of no use once that start changes,
+    so a clear and a summary each move the epoch, and a message does not.
+
+    一段对话的开头一变，服务商为它缓存的东西就没用了，所以清空和总结各自推动 epoch，而一条消息不会。
+    """
+    assert store.epoch("s") == 0
+    ids = store.append("s", [user("a"), user("b"), user("c")])
+    assert store.epoch("s") == 0
+    store.add_compaction("s", "notes", covers_up_to_id=ids[1])
+    summarised = store.epoch("s")
+    assert summarised == ids[1]
+    store.append("s", [user("d")])
+    assert store.epoch("s") == summarised
+    store.clear("s")
+    cleared = store.epoch("s")
+    assert cleared > summarised
+    store.append("s", [user("e")])
+    assert store.epoch("s") == cleared
+    assert store.epoch("other") == 0
+
+
+def test_the_last_activity_is_when_something_was_last_added(store, clock):
+    assert store.last_activity("s") is None
+    store.append("s", [user("a")])
+    first = clock.now()
+    assert store.last_activity("s") == first
+    clock.advance(600)
+    store.append("s", [user("b")])
+    assert store.last_activity("s") == first + 600
+    assert store.last_activity("other") is None
+
+
+def test_a_clear_or_a_summary_is_not_activity(store, clock):
+    ids = store.append("s", [user("a")])
+    at = clock.now()
+    clock.advance(3600)
+    store.add_compaction("s", "notes", covers_up_to_id=ids[0])
+    store.clear("s")
+    assert store.last_activity("s") == at
+
+
 def test_clear_after_compaction_drops_the_summary(store):
     ids = store.append("s", [user("a"), user("b")])
     store.add_compaction("s", "summary", covers_up_to_id=ids[0])

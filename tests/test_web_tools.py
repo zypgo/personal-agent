@@ -1204,6 +1204,12 @@ async def test_a_hosted_search_is_audited_charged_and_counts_as_outside_content(
         + app.config.tools.web_search_call_usd
     )
     assert record.cost_usd == pytest.approx(expected)
+    # the search is a row of its own in the ledger: it is not a model request
+    # 搜索在账本里自成一行：它不是一次模型请求
+    searches = app.db.query("SELECT requests, cost_usd FROM usage_events WHERE source = 'search'")
+    assert [(r["requests"], r["cost_usd"]) for r in searches] == [
+        (0, pytest.approx(app.config.tools.web_search_call_usd))
+    ]
 
 
 async def test_each_hosted_search_in_a_response_is_counted(make_app):
