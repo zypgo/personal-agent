@@ -102,15 +102,22 @@ git push origin main                                    # origin 保存完整历
 
   **不能**为了放行，自己去改 `~/.config/pa-export/` 下的任何文件，也不能改脚本本身。
   `origin` 已经推送、但 GitHub 拒绝的时候，这个 PR 保持“未答复”，修好之后重跑导出就行（导出重跑多少次，结果都一样）。
-- 导出报“GitHub 的 main 不是要推的提交的祖先”：GitHub 上的历史是改写过的（作者名换过，workflow 文件去掉了），和本地没有共同的提交。
-  这时**停下来问用户**，不要自己动手。把本地的历史整条推上去也行不通：旧提交里有不是 noreply 的提交者邮箱，导出会拒绝（2026-11-28 试过，49 处）。
-  用户同意之后，这样做（同一天做过一次）：
-  1. 在一个临时克隆里，以 GitHub 的 `main` 为起点，用 `git read-tree -u --reset <本地的提交>` 取出本地的文件，去掉 `.github/workflows`，
-     提成**一个**新提交，作者和提交者都用 GitHub 上那个 noreply 身份；
-  2. 删掉这个克隆里的本地标签（不删，脚本会因为标签和 GitHub 上的对不上而拒绝）；
-  3. 在这个克隆里跑脚本，先 `--dry-run`，再去掉它真的推；
-  4. 回到本地：`git fetch github && git merge -s ours --allow-unrelated-histories github/main`，文件不变，只把 GitHub 的历史记进来。
+- 导出报“GitHub 的 main 不是要推的提交的祖先”，或者报“a tag is never moved”（`it0` 到 `it10a`、`grok-bot-kit-20261119` 这些标签，
+  在 GitHub 上指向改写过的提交，和本地的对不上）：GitHub 上的历史是改写过的（作者名换过，workflow 文件去掉了），和本地没有共同的提交。
+  把本地的历史整条推上去行不通：旧提交里有不是 noreply 的提交者邮箱，导出会拒绝（2026-11-28 试过，49 处；把 GitHub 的历史合并回本地之后，
+  再把标签挪开试，还是 49 处，因为那些旧提交对 GitHub 来说仍然是“新”的）。所以每一次推到 GitHub，都走下面这条路：
+  在 GitHub 当前的最新提交上，一个版本提成一个提交。
+  用户自己说了要推到 GitHub，这条路就是推法，不用再问一次；PR 自动处理的流程里碰到这个错误，**停下来问用户**。
+  1. 在一个临时克隆里（`git clone --no-local --no-hardlinks --no-tags . <临时目录>`，加上 `github` 这个远程，`git fetch github main`，
+     再 `git checkout -B main FETCH_HEAD`），一个版本一步：用 `git read-tree --reset -u <本地的提交>` 取出那个版本的文件，
+     `git rm -r -q --cached --ignore-unmatch .github/workflows` 并删掉那个目录，提成一个新提交；提交说明和日期沿用本地的，
+     作者和提交者都用 GitHub 上那个 noreply 身份（`GIT_AUTHOR_*`、`GIT_COMMITTER_*`）；
+  2. 这个克隆里不能有本地标签（有，脚本会因为标签和 GitHub 上的对不上而拒绝）；用 `--no-tags` 克隆就没有；
+  3. 回到本仓库，`.venv/bin/python scripts/github_export.py --source <临时目录> --dry-run`，没有问题，再去掉 `--dry-run` 真的推；
+  4. 回到本地：`git fetch github && git merge -s ours github/main`，文件不变，只把 GitHub 的历史记进来
+     （只有第一次历史不相关，才要加 `--allow-unrelated-histories`）。
      之后 `git rev-list main..github/main` 为空，就表示 GitHub 上没有本地没有的东西。
+  推完，GitHub 会触发一次重新部署：只读地看部署的状态、启动日志和 `/healthz`，不要改任何设置。
 
 **7. 收尾，同样按顺序：**
 
