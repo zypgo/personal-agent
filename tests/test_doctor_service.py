@@ -9,7 +9,8 @@ from __future__ import annotations
 import pytest
 
 from personal_agent import doctor
-from personal_agent.doctor import _service_checks
+from personal_agent.config import Config, ObsidianConfig, VaultConfig
+from personal_agent.doctor import _service_checks, _service_reach_checks
 from personal_agent.launchd import ServiceManager
 from test_launchd import WAITING, FakeLaunchctl
 
@@ -152,3 +153,68 @@ def test_a_status_that_cannot_be_read_is_reported_not_raised(paths, where):
     manager.platform = "linux"  # `status()` now refuses, as it does when launchd is out of reach
     check = only(_service_checks(paths, manager))
     assert check.status == "warn" and "LaunchAgent" in check.detail
+
+
+# ---- notes the service cannot read --------------------------------------------------------------
+# ---- 服务读不到的笔记 ----
+def notes_in(where, folder: str, *, connector=True, knowledge_base=True) -> Config:
+    here = where / "somebody" / folder / "notes"
+    return Config(
+        vault=VaultConfig(path=str(here), enabled=knowledge_base),
+        obsidian=ObsidianConfig(enabled=connector, vault=str(here)),
+    )
+
+
+def test_notes_in_a_protected_folder_are_named_once_a_service_is_installed(paths, where):
+    manager, _ = installed(paths, where)
+    found = _service_reach_checks(paths, notes_in(where, "Downloads"), manager)
+    assert [c.name for c in found] == [
+        "background service and the knowledge base",
+        "background service and the Obsidian vault",
+    ]
+    assert all(c.status == "warn" and "Downloads" in c.detail for c in found)
+    assert "pa serve" in found[0].fix and "Manage vaults" in found[0].fix
+
+
+def test_notes_anywhere_else_are_fine(paths, where):
+    manager, _ = installed(paths, where)
+    assert _service_reach_checks(paths, notes_in(where, "Notes"), manager) == []
+
+
+def test_the_obsidian_vault_is_looked_at_only_when_the_connector_is_on(paths, where):
+    manager, _ = installed(paths, where)
+    found = _service_reach_checks(paths, notes_in(where, "Documents", connector=False), manager)
+    assert [c.name for c in found] == ["background service and the knowledge base"]
+
+
+def test_a_switched_off_knowledge_base_is_not_looked_at(paths, where):
+    manager, _ = installed(paths, where)
+    cfg = notes_in(where, "Desktop", knowledge_base=False)
+    assert [c.name for c in _service_reach_checks(paths, cfg, manager)] == [
+        "background service and the Obsidian vault"
+    ]
+
+
+def test_without_a_service_there_is_nothing_to_warn_about(paths, where):
+    manager = ServiceManager(
+        paths, launchctl=FakeLaunchctl(), agents=where / "agents", platform="darwin"
+    )
+    assert _service_reach_checks(paths, notes_in(where, "Downloads"), manager) == []
+
+
+def test_off_a_mac_there_is_nothing_to_warn_about(paths, where, monkeypatch):
+    manager, _ = installed(paths, where)
+    monkeypatch.setattr(doctor.sys, "platform", "linux")
+    assert _service_reach_checks(paths, notes_in(where, "Downloads"), manager) == []
+
+
+def test_the_notes_check_is_part_of_the_capability_checks(paths, where, monkeypatch):
+    monkeypatch.setattr(doctor, "_service_checks", lambda p: [])
+    monkeypatch.setattr(
+        doctor,
+        "_service_reach_checks",
+        lambda p, c: [doctor.Check("background service and the knowledge base", "warn")],
+    )
+    assert "background service and the knowledge base" in [
+        c.name for c in doctor.capability_checks(paths)
+    ]

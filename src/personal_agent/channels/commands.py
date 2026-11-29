@@ -33,7 +33,7 @@ HELP = """\
 /new              start a fresh conversation (the old one stays in the log)
 /status           what is queued, what is running, what it cost today
 /approvals        actions waiting for your yes or no
-/approve [N|all]  allow a waiting action
+/approve [N|all]  allow a waiting action; /approve N text answers a question I asked
 /deny [N|all]     refuse it; add a few words after the number to tell me why
 /help             this list"""
 

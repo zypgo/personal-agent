@@ -2,6 +2,15 @@
 
 每个版本做了什么，以及升级和回退要知道的事。最新的在最上面；各版本更详细的说明，在 `docs/RELEASE_*.md` 里。
 
+**0.14.0：MCP 接到 2026-07-28 版协议，Obsidian 换成官方的接法。** [详情](docs/RELEASE_0_14_0.md)
+
+- MCP：连接层重做，跟 2026-07-28 版协议（无状态，不握手；不会的服务器自动退回旧的）。多了：长任务（等 120 秒，没做完就把任务号交给模型）、资源和提示模板（`mcp_hub` 工具，`pa mcp resources`、`pa mcp read`、`pa mcp prompts`、`pa mcp prompt`）、服务器在运行当中向你提问（默认开，只问你，没人在场的运行不问，用 `/approve 编号 回答` 回答）、OAuth 登录（`pa mcp login`；令牌放 `mcp-auth/`，不在数据库里，也不会导出到 GitHub）、工具变了会知道，和 `pa mcp info`。借你的模型、文件夹、日志，默认关。
+- 拿官方的一致性测试当裁判（`scripts/conformance.sh`，手动跑）：规范要求的客户端场景 32 个，通过 30 个，没过的 2 个是有意不做的，写在 `scripts/conformance_expected.yml` 里。它找出一处真缺口：服务器漏写 `resultType` 时，栖序一个工具也调不了；已修。
+- Obsidian：换成官方的接法，官方命令行加官方 Agent Skills（固定在一个读过的提交上）；Obsidian 没有官方的 MCP 服务器，所以不走 MCP。一个 `obsidian` 工具，开放 50 条命令（40 条只看，10 条会改，改动每次问你），`eval`、装插件、`sync` 等一律不给；只在你选的仓库里工作，隐藏文件夹和你标成私有的笔记看不到，只读文件夹不改。`pa obsidian connect`、`pa obsidian`（看状态）、`pa obsidian disconnect`。对着真的 Obsidian 只读验证过。
+- 故意改坏代码：新增 285 处，加上旧清单里被这一版动过的 114 处，全部能被发现；找出两处真问题（登录被提供方中途结束时，模型听到的是一句错话、这一轮还被标成读过外面的内容；翻页令牌放过了末尾的换行），已修。
+- 网页：服务器的问题是一张自己的卡片（有边的输入框，下面一行说怎么写，“提交回答”或“拒绝”），倒计时说的是“这个问题将被忽略”，不是审批那句“本次操作将过期”。在真的浏览器里走过：回答、拒绝、手机宽度。顺手修了一处老毛病：刷新页面之后回答一张历史里的审批，整条消息会重新淡入一遍。
+- 数据库没有变（还是 v17），没有新增依赖；网页批准卡片的数据多了 `inline` 字段（只增不改）。0.13.0 不认识 `config.toml` 里的 `[obsidian]` 一节，回退前要先删掉。MCP 服务器现在默认可以向你提问（`elicitation = "off"` 关掉）。Railway 上用不了 OAuth 登录和 Obsidian（要浏览器、要你的电脑）。没有用真的模型跑这一版的真实 API 测试。
+
 **0.13.0：默认换成 gpt-6.2-sol（high、Fast），Python 统一交给 conda，记忆有了使用信号，派活的话写得像人话。** [详情](docs/RELEASE_0_13_0.md)
 
 - 模型：默认 `gpt-6.2-sol`、推理强度 `high`、OpenAI 的 Fast 模式（价钱是标准档的两倍）。只有和你的对话用 Fast：实测缓存按服务档分开存，同一个前缀换一档就读到 0，所以定时任务、webhook、夜里的整理和辅助的小活仍按标准价。派给 Codex 的任务同样是 `gpt-6.2-sol`、`high`、Fast（`pa agents host --tier`）。想省钱：`[model] service_tier = "default"`。账本多记一列服务档，`pa cache report` 会说 Fast 多花了多少。

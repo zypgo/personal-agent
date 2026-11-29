@@ -90,13 +90,16 @@ def approval_markup(
     all_button: bool = True,
     space_id: str | None = None,
     membership_version: int | None = None,
+    approve: bool = True,
 ) -> dict[str, Any]:
     """Buttons under an approval request: one pair per request, and "all" when there are several
     (and `all_button`: "all" is what is waiting in the owner's own conversation, which is not what
-    a timer's run or a webhook asked about).
+    a timer's run or a webhook asked about). `approve=False` leaves out the yes: a question that
+    needs a value written is not answered by pressing it, so only declining is offered.
 
     审批请求下面的按钮：每个请求一对，请求有好几个时再加一个“全部”（`all_button`：“全部”指主人自己那
-    段对话里正在等的，不是某个定时任务的运行，也不是 webhook 问的那些）。
+    段对话里正在等的，不是某个定时任务的运行，也不是 webhook 问的那些）。`approve=False` 去掉“批准”：
+    一个需要写下一个值的问题，按一下按钮是回答不了的，所以只提供拒绝。
     """
     # IDs are local to a space. Old buttons must never approve a coincidentally identical ID
     # after this external account is rebound to a different space or membership generation.
@@ -105,7 +108,7 @@ def approval_markup(
     prefix = f"ap3:{space_id}:{membership_version}:" if space_id is not None else "ap:"
     rows = [
         [
-            {"text": f"✅ Approve #{i}", "callback_data": f"{prefix}{i}:y"},
+            *([{"text": f"✅ Approve #{i}", "callback_data": f"{prefix}{i}:y"}] if approve else []),
             {"text": f"❌ Deny #{i}", "callback_data": f"{prefix}{i}:n"},
         ]
         for i in ids[:6]
@@ -113,7 +116,11 @@ def approval_markup(
     if len(ids) > 1 and all_button:
         rows.append(
             [
-                {"text": "✅ Approve all", "callback_data": f"{prefix}all:y"},
+                *(
+                    [{"text": "✅ Approve all", "callback_data": f"{prefix}all:y"}]
+                    if approve
+                    else []
+                ),
                 {"text": "❌ Deny all", "callback_data": f"{prefix}all:n"},
             ]
         )
@@ -258,6 +265,7 @@ class TelegramChannel:
                 all_button=message.session_key == DEFAULT_SESSION,
                 space_id=self.app.space_id if scoped else None,
                 membership_version=versions.get("membership_version"),
+                approve=not message.payload.get("needs_text"),
             )
         silent = message.urgency == "low"
         for index, piece in enumerate(pieces):

@@ -21,6 +21,7 @@ changes nothing.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -46,6 +47,12 @@ STORED_SUMMARY_CHARS = 2000
 """The most of one request that is kept and shown. `guard.summarize` stops sooner (and says so);
 this is the limit for any other way of opening a request, so that none of them can show the owner
 only the start of something long without telling them."""
+
+INLINE_PREFIX = "inline:"
+"""`call_id` of a request a tool opens *during* its own call, while the run keeps going (an MCP
+server asking the owner for a value). Unlike an approval of a call, nothing is suspended: the tool
+waits for the answer, and a request nobody answers is simply closed. A run is never resumed, nor
+cancelled, because of one."""
 
 DENIED_MESSAGE = (
     "The owner declined this action. Do not retry it; ask them how they would like to proceed."
@@ -77,6 +84,14 @@ class Approval:
     decided_at: float | None = None
     decided_by: str | None = None
     note: str | None = None
+
+    @property
+    def inline(self) -> bool:
+        """The owner is asked while a tool waits, not before a call is allowed (see INLINE_PREFIX).
+
+        主人是在工具等待的时候被询问，而不是在允许一次调用之前（见 INLINE_PREFIX）。
+        """
+        return self.call_id.startswith(INLINE_PREFIX)
 
     def rejection_message(self) -> str:
         base = EXPIRED_MESSAGE if self.status == EXPIRED else DENIED_MESSAGE
@@ -179,6 +194,100 @@ class Approvals:
                 )
                 created.append(_approval(row))
         return created
+
+    # ---- asking while a tool waits ----------------------------------------------------
+    # ---- 工具等待期间的询问 ----
+    def open_inline(
+        self,
+        run_id: str,
+        session_key: str,
+        *,
+        tool: str,
+        summary: str,
+        key: str,
+        wait_s: float,
+    ) -> Approval:
+        """Open a request that a running tool waits on (see INLINE_PREFIX). It expires after
+        `wait_s`; `key` tells one request of a call from another.
+
+        开一个正在运行的工具在等的请求（见 INLINE_PREFIX）。它在 `wait_s` 之后过期；`key` 用来区分同一次
+        调用里的不同请求。
+        """
+        now = self.clock.now()
+        call_id = f"{INLINE_PREFIX}{key}"
+        with self.db.tx():
+            self.db.execute(
+                """INSERT OR IGNORE INTO approvals
+                   (run_id, session_key, call_id, tool, summary, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    run_id,
+                    session_key,
+                    call_id,
+                    tool,
+                    clipped(plain(summary), STORED_SUMMARY_CHARS),
+                    now,
+                    now + wait_s,
+                ),
+            )
+            row = self.db.row(
+                "SELECT * FROM approvals WHERE run_id = ? AND call_id = ?", (run_id, call_id)
+            )
+        return _approval(row)
+
+    async def wait_inline(self, approval_id: int, *, poll_s: float = 0.4) -> Approval:
+        """Wait until the owner answers a request opened by `open_inline`, or it expires.
+
+        Polls the database, so an answer given from any channel, or another process, is seen.
+        A request nobody answers in time is closed as expired here, with nothing else changed.
+
+        等到主人回答 `open_inline` 开出的请求，或者它过期。
+
+        轮询数据库，所以从任何渠道、任何进程里给出的回答都能看到。一个没人及时回答的请求，会在这里被
+        关闭成已过期，其余什么都不变。
+        """
+        while True:
+            current = self.get(approval_id)
+            if current is None:
+                raise LookupError(f"approval #{approval_id} is gone")
+            if current.status != PENDING:
+                return current
+            now = self.clock.now()
+            if now >= current.expires_at:
+                with self.db.tx():
+                    again = self.get(approval_id)
+                    if again is not None and again.status == PENDING:
+                        self._close(approval_id, EXPIRED, now, "timeout", None)
+                return self.get(approval_id) or current
+            await asyncio.sleep(min(poll_s, max(0.01, current.expires_at - now)))
+
+    def close_inline(self, approval_id: int, *, reason: str) -> None:
+        """Close a request nobody will answer any more (its tool call ended or was cancelled).
+
+        关闭一个没人会再回答的请求（它的工具调用已经结束或被取消）。
+        """
+        with self.db.tx():
+            current = self.get(approval_id)
+            if current is not None and current.status == PENDING:
+                self._close(approval_id, SUPERSEDED, self.clock.now(), "system", reason)
+
+    def supersede_inline(self, session_key: str) -> int:
+        """The owner wrote something else: questions a running tool is waiting on are closed, so
+        the tool carries on (as if cancelled) and the new message is not held up behind them.
+
+        主人写了别的东西：运行中的工具正在等的问题被关闭，工具接着往下走（就像被取消了一样），新消息
+        也不会被它们挡在后面。
+        """
+        with self.db.tx():
+            rows = self.db.query(
+                "SELECT id FROM approvals WHERE session_key = ? AND status = 'pending' "
+                "AND call_id LIKE ?",
+                (session_key, f"{INLINE_PREFIX}%"),
+            )
+            now = self.clock.now()
+            for row in rows:
+                self._close(row["id"], SUPERSEDED, now, "system", "superseded by a new message")
+        return len(rows)
 
     # ---- reading ----------------------------------------------------------------------
     # ---- 读取 ----
@@ -292,12 +401,16 @@ class Approvals:
         """
         now = self.clock.now()
         with self.db.tx():
+            # Requests a running tool waits on (`inline:`) are not here: their run is not
+            # suspended, so there is nothing to cancel; `supersede_inline` closes them.
+            # 正在运行的工具等着的请求（`inline:`）不在这里：它们的运行没有被挂起，没什么可取消的；
+            # 它们由 `supersede_inline` 关闭。
             rows = self.db.query(
-                """SELECT * FROM approvals WHERE session_key = ? AND
+                """SELECT * FROM approvals WHERE session_key = ? AND call_id NOT LIKE ? AND
                    (status = 'pending' OR (status = 'superseded' AND EXISTS (
                        SELECT 1 FROM run_states WHERE run_states.run_id = approvals.run_id)))
                    ORDER BY id""",
-                (session_key,),
+                (session_key, f"{INLINE_PREFIX}%"),
             )
             for row in rows:
                 self._close(row["id"], SUPERSEDED, now, "system", "superseded by a new message")
@@ -480,9 +593,20 @@ def choose_approvals(
     由定时任务的运行或 webhook 发起的请求，要靠点名来回答。在没有对话的地方（命令行）说，就是全部。
     """
     if "all" in targets:
-        here = [a for a in pending if session_key in (None, a.session_key)]
+        # A question a tool is waiting on (`inline:`) is answered by number: "all" must never say
+        # yes to a value, a link or a consent the owner has not looked at.
+        # 工具正在等的问题（`inline:`）要按编号回答：“all”绝不能替主人对一个没看过的值、链接或同意
+        # 说“是”。
+        here = [a for a in pending if not a.inline and session_key in (None, a.session_key)]
         if here:
             return [a.id for a in here], None
+        asked = [a for a in pending if a.inline and session_key in (None, a.session_key)]
+        if asked:
+            return None, (
+                "What is waiting here is a question, not an action. Answer it by number: "
+                + ", ".join(f"#{a.id}" for a in asked)
+                + "."
+            )
         if pending:
             return None, (
                 "Nothing is waiting in this conversation. Waiting elsewhere: "

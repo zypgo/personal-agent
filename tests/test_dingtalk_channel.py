@@ -310,6 +310,20 @@ async def test_approval_notice_includes_real_slash_commands_without_claiming_but
     assert not channel.capabilities.approval_buttons and not channel.capabilities.images_in
 
 
+async def test_a_question_from_a_tool_is_not_given_the_generic_approve_line(paired):
+    """It already says how to answer, with the value to write; "Reply /approve 3" would not do.
+
+    它自己已经说了怎么回答，包括要写的那个值；“Reply /approve 3”就不对了。
+    """
+    app, channel, fake = paired
+    ask = "files/pick is asking you something:\n\nAnswer with `/approve 3 staging`, or `/deny 3`."
+    extra = {"approval_ids": [3], "question": True, "needs_text": True}
+    await channel.send(queue(app, ask, kind="approval_request", extra=extra))
+    text = json.loads(fake.sent()[0]["msgParam"])["text"]
+    assert text == ask
+    assert "Reply `/approve" not in text
+
+
 async def test_failure_after_one_chunk_is_unknown_and_not_a_definite_total_failure(paired):
     app, channel, fake = paired
     fake.script(SEND_PATH, {"processQueryKey": "accepted"}, httpx.Response(403, json={}))

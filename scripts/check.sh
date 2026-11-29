@@ -36,13 +36,22 @@ case "${1:-}" in
     python="$(scripts/python_envs.sh path "$version")" || python="$version"
     tag=conda
     [ "$python" = "$version" ] && tag=uv
-    # The dependencies sit in a private environment in the system temp folder. Once, after some days,
-    # one was damaged (the import of `agents` failed with "'NoneType' object has no attribute
-    # 'partition'"; the cause was not confirmed): delete the folder named below and run this again.
-    # 依赖放在系统临时文件夹里的一个私有环境里。有一次过了几天，它坏了（导入 `agents` 失败，报
-    # "'NoneType' object has no attribute 'partition'"，原因没有确认）：删掉下面说的那个文件夹，再运行一次。
+    # The dependencies sit in a private environment in the user's cache folder, not in the system
+    # temp folder. uv clones every package file with the old timestamps of its cache copy, and the
+    # system sweeps the temp folder at night (macOS, 03:35 here), deleting what nobody has read for
+    # days: METADATA, RECORD, licenses. An environment kept there was found damaged the next
+    # morning, every dist-info emptied in the same second, and the import of `agents` failed with
+    # "'NoneType' object has no attribute 'partition'". If one is ever damaged anyway, delete the
+    # folder named below and run this again.
+    # 依赖放在用户缓存文件夹里的一个私有环境里，不放在系统临时文件夹。uv 克隆每个包文件的时候，连同它在缓存里
+    # 的旧时间戳一起克隆；而系统夜里会清扫临时文件夹（macOS，这里是凌晨 03:35），把好几天没人读过的文件删掉：
+    # METADATA、RECORD、licenses。放在那里的环境，第二天早上发现坏了，每个 dist-info 在同一秒被清空，导入
+    # `agents` 失败，报 "'NoneType' object has no attribute 'partition'"。万一还是坏了，删掉下面说的那个文件夹，
+    # 再运行一次。
+    envs="${XDG_CACHE_HOME:-$HOME/.cache}/personal-agent"
+    mkdir -p "$envs"
     printf '\n== tests on python %s (%s)\n' "$version" "$python"
-    UV_PROJECT_ENVIRONMENT="${TMPDIR:-/tmp}/personal-agent-venv-$tag-py$version" \
+    UV_PROJECT_ENVIRONMENT="$envs/venv-$tag-py$version" \
       HYPOTHESIS_PROFILE=ci \
       uv run --python "$python" --frozen pytest tests -q -p no:cacheprovider -n "$workers"
     printf '\npython %s: all tests passed\n' "$version"

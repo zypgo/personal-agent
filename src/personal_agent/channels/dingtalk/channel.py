@@ -248,7 +248,9 @@ class DingTalkChannel:
     async def send(self, message: OutMessage) -> None:
         staff = self._staff_for(message)
         text = message.text
-        if message.kind == "approval_request":
+        if message.kind == "approval_request" and not message.payload.get("question"):
+            # (A question a tool asks already says how to answer it, with the value to write.)
+            # （工具提的问题，自己已经说了怎么回答，包括要写的那个值。）
             ids = message.payload.get("approval_ids") or []
             ids = [i for i in ids if isinstance(i, int) and not isinstance(i, bool) and i > 0]
             if ids:

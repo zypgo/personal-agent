@@ -1324,6 +1324,22 @@ body {
   font-size: var(--fs-body);
 }
 
+/* In a message the card is already one step off the bubble, so a box to write in steps back and gets
+   an edge; at the same shade it would read as a caption.
+   在消息里，卡片本身已经比气泡偏了一档，所以写字的框要退回一档、并且有一条边；同一个色调的话，
+   它看起来就只是一行说明。 */
+.turn .approval .note {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
+.answer-hint {
+  margin: 0.4rem 0 0.7rem;
+  color: var(--ink-2);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
 .expires {
   margin-top: 0.6rem;
   color: var(--ink-2);

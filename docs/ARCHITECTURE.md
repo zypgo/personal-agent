@@ -122,6 +122,11 @@ src/personal_agent/
   vault/           ✅ 知识库：一个文件夹的 Markdown 笔记，Obsidian 直接打开。note（属性、`[[链接]]`、`origin`）、
                       index（内存里的增量索引、反向链接、检查）、store（谁能写什么、冲突检查、历史和撤销）、
                       generated（`wiki/index.md`、`wiki/log.md`、任务笔记、交回结果的笔记）、legacy（旧“资料”的搬运）
+  obsidian/        ✅ Obsidian 连接器：Obsidian 官方命令行，加官方 Agent Skills。locate（找命令行和仓库、查版本）、
+                      runner（不经 shell、只带几个环境变量、一次一个请求、每条有时限）、surface（哪些命令能用，各属于
+                      看 / 改 / 不给）、boundary（只认选定的仓库；隐藏文件夹、`private: true` 看不到；只读文件夹；栖序自己的
+                      文件夹只能经 `vault_write` 写；不写密钥）、tool（`obsidian` 工具）、skills（固定在一个提交上的官方
+                      技能）、connector（`pa obsidian connect` 的全部步骤）
   orchestration/
     threads.py     ✅ 任务线：交给其他助手的每个任务一条线；跟进、巡检（卡住、等你）、自动收起、先别提醒、任务笔记
     narration.py   ✅ 任务相关的固定句子，和巡检的判断；纯函数，不碰数据库，不调用模型
@@ -154,7 +159,14 @@ src/personal_agent/
     vault.py       ✅ `vault_search`、`vault_read`、`vault_write`：知识库的三个工具（读到外面来的笔记，按不可信的内容处理）
   skills/          ✅ Agent Skills：宽松的解析、目录扫描和目录块、安装（审阅 / 原子替换 / 回滚）、随 `pa init` 附带的起步技能
   plugins/
-    mcp.py         ✅ MCP 枢纽：连接、列出、按审阅状态决定提供哪些工具、调用、重连和退避
+    mcp.py         ✅ MCP 枢纽：连接、列出、按审阅状态决定提供哪些工具、调用、重连和退避；也探一探每个服务器有没有真的有资源和提示模板
+    mcp_conn.py    ✅ 到一个服务器的一条连接：协商双方都会说的最新协议（2026-07-28 无状态；更老的走握手）、自己的任务、翻页、变化流（连上之后才算就绪）
+    mcp_wire.py    ✅ 传输层外面的一层：服务器漏写 `resultType` 时，按规范当作 `complete`（SDK 会拒绝这样的结果），别的东西不碰
+    mcp_auth.py    ✅ OAuth 登录：令牌在 `mcp-auth/` 的私有文件里（连同过期时间，重启后能直接刷新）；运行期间从不打开浏览器，只有 `pa mcp login` 登录
+    mcp_input.py   ✅ 服务器向你要东西：问题（表单、链接）、模型回复、文件夹、日志；问题变成带编号的请求，和审批一样回答
+    mcp_form.py    ✅ elicitation 的表单 ⇄ 一行聊天回答，对不上就说明哪里不对
+    mcp_tasks.py   ✅ 长任务扩展（`io.modelcontextprotocol/tasks`）：跟进、没做完就把任务号交给模型、取消
+    mcp_tool.py    ✅ `mcp_hub` 工具：资源、提示模板、任务
     mcp_pins.py    ✅ 已审阅的工具定义（`mcp_pins` 表）：新增或改动的工具，先扣下
     mcp_convert.py ✅ 服务器给的文字 → 模型看到的文字（命名、schema、结果、清洗）
     mcp_config.py  ✅ `pa mcp add/remove` 用的 config.toml 编辑（保留注释，先校验，原子写入）
@@ -176,7 +188,7 @@ src/personal_agent/
   daemon.py        ✅ 单实例锁，加 worker / scheduler / dispatcher / 巡检循环，加优雅停机；渠道服务（迭代 4）挂在这里
   cli.py           ✅ `pa` 命令的装配（约 90 行）：每个主题一个 Typer 应用，在 `GROUPS` 里挂起来；只有真的要跑 agent 的命令，才加载模型 SDK
   commands/        ✅ 每个主题一个模块：setup、chat、conversation、serve、inspection、timers、outbox、sessions、budget、memory、
-                      skills、mcp、plugins、channels、web、webhooks、dream、service、evals、db、vault；共用的东西在 `common.py`
+                      skills、mcp、obsidian、plugins、channels、web、webhooks、dream、service、evals、db、vault；共用的东西在 `common.py`
                       （终端、`say` / `echo` / `warn` / `fail`、`opened()`、退出码：0 成功 / 1 失败 / 2 用法错误或没设置好），
                       `pa status` 和聊天里的 `/status`，共用 `views.py`
   evals/           ✅ 行为评测：spec（YAML 场景的格式）、bench（在一次性的 home 里，真的把 harness 跑一遍）、checks（只看效果的判分）、
@@ -194,6 +206,7 @@ memory/
   state/             归 agent 所有，可读写（MEMORY.md 索引、notes/、tasks/、ledger.md、bookmarks.json、proposals.md、runs/）
 vault/               知识库：wiki/ raw/ threads/ daily/（`[vault] path` 可以改到你的 Obsidian 仓库里；每个项目空间在 spaces/<id>/vault）
 skills/              用户安装的 Agent Skills
+mcp-auth/            登录 MCP 服务器的凭据（`pa mcp login`），每个服务器一个文件，0600；不在数据库里，所以备份数据库不会带上它
 media/               收到的图片（文件名就是内容哈希，0600；语音不保存）
 workspace/           shell / files 工具的工作目录（沙箱里唯一能写的地方）
 backups/             `pa db backup` 默认存到这里（0700；每份只有主人能读）
@@ -323,9 +336,9 @@ logs/ run/           日志、锁文件
 
 ### MCP（`plugins/mcp*.py`、`commands/mcp.py`）
 
-MCP 服务器是你选的程序或网络服务，给 agent 增加工具（文件、GitHub、数据库……）。它的每个工具，和内置工具走同一套策略、审批、审计、超时和输出上限。
+MCP 服务器是你选的程序或网络服务，给 agent 增加工具（文件、GitHub、数据库……），也可以有资源、提示模板、长时间的任务，还可以在工具运行当中向你要一个值。它的每个工具，和内置工具走同一套策略、审批、审计、超时和输出上限。使用说明和能力对照表见 [MCP.md](MCP.md)。
 
-- **接入方式**：用 SDK 的 `MCPServerStdio` / `MCPServerStreamableHttp` / `MCPServerSse`；每台服务器一个 `MCPServerManager`（连接和关闭在同一个任务里，anyio 要求这样）。工具以 `mcp__<服务器>__<工具>` 注册进 `ToolRegistry`。
+- **接入方式**：用 `mcp` SDK 自己的客户端（`mcp.Client`），外面包一层自己的连接 `ClientConnection`：每条连接一个任务，从连上到断开都在里面（SDK 要求同一个任务里进出），调用从外面进来。协议让 SDK 协商，取双方都会说的最新版本：**2026-07-28**（无状态，没有握手，也不用保活，服务器有什么，用 `server/discover` 问）；更老的服务器走 `initialize` 握手。传输是 stdio、Streamable HTTP，或旧的 SSE。工具以 `mcp__<服务器>__<工具>` 注册进 `ToolRegistry`。
 - **工具定义要先看过**：每个工具的定义（摘要加全文）存在 `mcp_pins` 表里。
   - `pin = "ask"`（默认）：运行 `pa mcp trust 名字`、看过定义之前，不启动这个程序；
   - `pin = "auto"`：第一次列出的定义，直接接受；
@@ -335,10 +348,15 @@ MCP 服务器是你选的程序或网络服务，给 agent 增加工具（文件
 - **结果**：围进 `<untrusted source="mcp:名字">`（只返回你自己数据的服务器，可以设 `taints = false`）；图片 / 音频 / 二进制资源只留一行说明；太长的会截断。服务器自己报告的失败，当作数据返回。
 - **环境**：stdio 的子进程只拿到 `HOME LOGNAME PATH SHELL TERM USER` 和你在 `env` 里写的变量；`${NAME}` 从 agent 的环境（`.env`）取值，`env` / `headers` / `args` / `url` 里不能写死凭据；纯 `http://` 只允许本机；程序的 stderr 写进 `logs/mcp-名字.log`（0600，每次启动清空）。
 - **故障只影响它自己**：连不上、超时、列表变了，都只是给模型的一条备注，run 照常完成；每台服务器各自指数退避（从 `retry_s` 起，最长 10 分钟）；一次调用失败或超时之后，下一次 run 先重新列出，死了就重连。工具调用从不自动重试（一次调用可能已经产生了效果）。
-- **没有提供**：sampling、elicitation、roots。
+- **服务器向你要东西**（`mcp_input.py`、`mcp_form.py`）：服务器在一次调用中途，可以问你一个问题（elicitation：一张小表单，或“打开这个链接”）、要一次模型回复（sampling）、要文件夹（roots）、写日志。**问题默认开**（`elicitation = "ask"`），但只问你，而且只在你在场的时候：它变成一个带编号的请求，和审批用同一张表、同一条消息，用 `/approve 12 文字` 回答、`/deny 12` 拒绝；表单被翻成一句话，你写回来的那一行，才被翻成服务器要的值（对不上，就说哪里不对，再问一次）。你输入的值只发给那个服务器，不进对话、审计和模型的上下文。定时任务、webhook 的运行没人能回答，不问，直接告诉服务器“被驳回”；写了别的消息，等于你转向了别处，问题被关掉，工具接着往下走；`all` 永远不会替你对一个问题说“是”。**模型回复和文件夹默认关**（`sampling = "ask"`、`roots = [...]` 才开），模型回复要你先看过那一次请求，用一个没有工具、没有记忆的模型，计入预算。链接只显示，不打开。
+- **资源和提示模板**（`mcp_tool.py`）：一个带 `action` 的 `mcp_hub` 工具（`servers`、`resources`、`read`、`prompts`、`prompt`、`task`、`cancel_task`），不是每个服务器、每种东西各一个工具；只有某个连着的服务器真的有这些的时候才提供（SDK 做的服务器，总会声明有资源和提示模板，哪怕是空的，所以枢纽会去看一眼）。带回来的是服务器自己的文字：围起来当外部内容，污染这次运行。
+- **长任务**（`mcp_tasks.py`，扩展 `io.modelcontextprotocol/tasks`）：服务器可以不给结果、给一个任务句柄。调用最多跟进 `task_wait_s`，期间完成的，模型拿到的就是普通结果；到时还没完的，模型拿到任务号，可以再问、取消或先去做别的；任务向你要东西，走的是同一条路。SDK 里只有旧的、不兼容的那一版设计，所以这一块按规范自己写。
+- **登录（OAuth）**（`mcp_auth.py`）：`auth = "oauth"` 的 http 服务器，由 `pa mcp login 名字` 登录一次（浏览器，PKCE）；令牌放在 `mcp-auth/名字.json`（0600，不在数据库里），连同过期时间一起存，所以重启之后，过期的令牌会直接刷新，不会去重新登录。运行期间的连接，不会打开浏览器，也不会等人：没有可用的令牌，就停下来说“请运行 `pa mcp login 名字`”。
+- **变化**：2026-07-28 的服务器，用一条 `subscriptions/listen` 的流说工具、资源、提示模板变了，更老的用通知；连接要等这条流真的开了才算就绪，所以列出和开流之间的变化不会丢。变了，下一次 run 之前重新列出。缓存提示（`ttlMs`、`cacheScope`）由 SDK 的缓存遵守，枢纽最迟每 `refresh_s` 问一次。
+- **没有做**：资源订阅（`resources/subscribe`）、Events 扩展（还在孵化）、Skills-over-MCP 扩展、企业托管的授权、进度通知、补全（`completion/complete`）的使用、MCP Apps。
 - **审批可以在重启之后才来**：批准的时候，服务器可能已经重启或者消失；恢复时会重新连接，工具已经不存在的话，模型会被告知“已批准，但工具现在不可用，什么也没做”，审计记为 `unavailable`。
 - **生命周期**：一个枢纽绑定一个事件循环；所有会让循环结束的地方（`pa ask`、`pa chat`、守护进程、`pa mcp ...`、评测的每个试验）先 `stop_services()`，关掉 MCP 的连接和程序，也关掉到模型和语音转写服务的 HTTP 连接；守护进程在后台预先连接，第一个 run 不用等。
-- **`pa mcp`**：`list`（不连接）、`tools 名字`（连接，并列出每个工具会被怎样处理）、`trust 名字`（看过并接受）、`add 名字 -- 命令 参数…` 或 `add 名字 --url …`（写进 `config.toml`，保留注释和排版，先校验，再原子写入）、`remove 名字`（同时忘掉审阅记录）。`pa doctor` 会指出：程序找不到、环境变量没设置、还没看过定义。
+- **`pa mcp`**：`list`（不连接）、`tools 名字`（连接，并列出每个工具会被怎样处理）、`info 名字`（连接，说它会哪些协议功能、你允许它什么）、`resources` / `read` / `prompts` / `prompt`（看服务器的资源和提示模板）、`trust 名字`（看过并接受）、`login` / `logout`（OAuth 的登录和忘掉登录）、`add 名字 -- 命令 参数…` 或 `add 名字 --url … [--oauth]`（写进 `config.toml`，保留注释和排版，先校验，再原子写入）、`remove 名字`（同时忘掉审阅记录）。`pa doctor` 会指出：程序找不到、环境变量没设置、还没看过定义、还没登录。
 
 ### Python 插件（`plugins/registry.py`）
 
@@ -455,6 +473,18 @@ OpenAI 的提示缓存，只读“开头一字不差”的部分，从第一个�
 - **旧的“资料”**：第一次启动时搬进 `wiki/`（kv `vault.legacy_import` 记着做过了），旧入口保存时同步一份（`vault/legacy.py`）。
 - **检查**（`lint`，也是 `pa vault lint`）：断掉的链接、没人链接的笔记、还没整理（`wiki/` 里没有笔记链接它）的 `raw/` 资料、重名、属性有问题的；只报告，不改。
 
+### Obsidian 连接器（`obsidian/`、`commands/obsidian.py`）
+
+Obsidian 没有官方的 MCP 服务器；它官方发布的接法有两样：**命令行**（Obsidian 1.12.7 起自带，要应用开着）和 **Agent Skills**（[obsidianmd/obsidian-skills](https://github.com/obsidianmd/obsidian-skills)）。栖序直接用这两样，不再自己绕一层。使用说明见 [OBSIDIAN.md](OBSIDIAN.md)，取舍见 [research/reference-analysis.md](research/reference-analysis.md) 第十四节。它和上面的知识库是两件事：知识库直接读文件，不要 Obsidian 开着；连接器问的是 Obsidian 本体（反向链接、属性、任务、每日笔记）。
+
+- **一个工具**：`obsidian`，把请求交给官方命令行。命令按能做什么分三类（`surface.py`）：看（读、搜索、反向链接、标签、属性、任务……，不问）、改（新建、追加、重命名、移动、删除到废纸篓、设属性……，默认每次都问）、不给（`eval`、开发者命令、插件和主题、`publish`、`sync`、网页命令、工作区、重启和重新加载）。改动走同一套策略和审批（规则写成 `obsidian:命令 目标`）；`write = "off"` 就只看。
+- **只在选定的仓库里**（`boundary.py`）：每条命令都带着仓库名、并在仓库的文件夹里运行；以点开头的文件夹、`[vault] exclude`、`private: true` 的笔记，对它不存在，输出里提到它们的行也拿掉；`[obsidian] read_only` 里的文件夹只读；交给命令行的是查实过的那条路径，不是一个让它去猜的名字；要写的文字里有密钥，就拒绝。栖序自己的文件夹（默认 `栖序/`）里的 Markdown，只能用 `vault_write` 写（有历史、能撤销），`obsidian` 工具改不了。
+- **外面来的话只当资料**：剪藏（`clippings` 标签），和 `origin` 不是主人的笔记，读到它们的那一轮，结果按外部内容处理，之后的改动哪怕之前放行过，也再问一次；带着外面内容写出来的笔记，标 `origin: tainted`。
+- **命令行怎么跑**（`runner.py`）：不经 shell、只带命令行需要的几个环境变量、一次一个请求、每条有时限（`timeout_s`）、结果有上限（`max_output_chars`）。Obsidian 没开：请你打开；`launch = true` 时，在后台替你打开（macOS 上不抢焦点）。
+- **官方技能**（`skills.py`）：`obsidian-markdown`、`obsidian-bases`、`json-canvas`、`obsidian-cli` 四个，固定在一个读过的提交上（`.obsidian-skills.json` 记着是哪一个），`--update` 才换；不是它装的同名技能，不覆盖。其余的（`obsidian-headless`、`defuddle`、`knap`）要 `--skills all`。
+- **`pa obsidian connect`**（`connector.py`）：找到 Obsidian 和命令行，选仓库，先把要做的事列出来等你确认，再写 `[obsidian]`（改 `config.toml` 保留注释、原子写入）、装技能、问一次 Obsidian 确认它在回答。连上不会改你的任何一条笔记，`栖序/` 要等第一次写才出现。`pa doctor` 有同样的检查，也会指出：装了后台服务、而仓库在 macOS 不让后台任务读的文件夹（下载、文稿、桌面）里。
+- **没做**：不运行 Obsidian Headless，也不碰 Sync；不改 Obsidian 的设置和插件；没开 Obsidian 就看不了（要读不开着的仓库，用知识库）。
+
 ### 任务线（`orchestration/threads.py`、`orchestration/narration.py`、`orchestration/thread_schema.py`）
 
 交给其他助手的每个任务，就是一条线：一行 `threads` 记录（会话、渠道、收起时间、先别提醒到什么时候、对应的笔记），加 `orchestration_tasks` 里的状态。`ThreadKeeper` 做五件事，全是固定规则，不调用模型：
@@ -539,6 +569,7 @@ Anthropic 的 always-on 文章说“先安静，再去赢得注意力”，“De
 | 出站网关（SSRF）/ 密钥代理 / web_fetch / http_request / 托管 web_search / 出站地址控制 | ✅ 迭代 3a |
 | Agent Skills（渐进披露、安装审阅、`$name` 激活、起步技能） | ✅ 迭代 3b |
 | MCP（stdio / Streamable HTTP / SSE；审阅并扣下工具定义；`pa mcp`） | ✅ 迭代 3b |
+| MCP 跟上 2026-07-28 版协议：无状态连接、变化流、服务器向你要东西（问题 / 模型回复 / 文件夹）、资源和提示模板（`mcp_hub`）、长任务扩展、OAuth 登录；Obsidian 换成官方命令行加官方技能（`pa obsidian`） | ✅ 0.14.0 |
 | Python 插件注册表（entry points + 白名单）、外部文字清洗 | ✅ 迭代 3b |
 | 渠道基础：配对、对话历史、命令、语音转文字、图片、实时事件；Telegram | ✅ 迭代 4a |
 | Web 页面（PWA）/ Webhook / 插件渠道 / 真实模型验证套件 | ✅ 迭代 4b |
@@ -578,7 +609,7 @@ MCP 工具的结果，用单独的 `error` / `untrusted` 元数据传递状态�
 - **网页本身只说 HTTP**：要加密访问，用 `tailscale serve`；`pa doctor` 会提醒。
 - **Webhook 要让 GitHub 访问得到**，就得自己转发这一个端口（`tailscale funnel` / 反向代理）。
 - **只有四种签名方案**：`github`、`gitlab`（令牌）、`standard`（HMAC，`v1`）和 `generic`；不含非对称签名（`v1a`）、Slack、Stripe 的专有格式。
-- **MCP 的资源、提示词、sampling、elicitation、roots、OAuth，都没有接**；图片/音频结果，只留一行说明。需要 OAuth 的远程服务器，目前只能用你自己拿到的令牌，放进 `.env`，再写进 `headers`。
+- **MCP 没接的**：资源订阅（`resources/subscribe`）、Events 和 Skills-over-MCP 两个扩展、企业托管的授权、进度通知、补全、MCP Apps；图片/音频结果，只留一行说明。OAuth 只支持“人在浏览器里登录一次”这一种（见 [MCP.md](MCP.md)）；服务器要的重定向地址 `http://127.0.0.1:端口/callback` 要在它那边登记过，`oauth_port` 要一直不变。
 - **没有注册对应的渠道时**，发往它的消息，留在发件箱里（`pa outbox` 可见）；终端的消息，留到下次 `pa chat` 打开。
 - **Telegram 只有私聊**：不支持群、频道、视频、文件（PDF 等）和贴纸——会明说“只能读文字、图片与语音”，不会只回答说明文字。
 - **语音需要 ffmpeg**（Telegram 语音是 Ogg/Opus）；没有，就把原文件发给 API，失败的时候，提示安装。转写按分钟计费，单条受 `max_voice_seconds` 限制，并计入每日预算；音频不保存。

@@ -198,3 +198,140 @@ def render_result(result: Any, *, room: int) -> Rendered:
     if len(text) > room:
         text = f"{text[:room]}\n[... {len(text) - room} more characters omitted]"
     return Rendered(text, bool(getattr(result, "is_error", False)), tuple(omitted))
+
+
+# ---- resources and prompts --------------------------------------------------------------------------
+# ---- 资源和提示模板 ----
+LIST_ITEMS = 60
+NAME_CHARS = 80
+SUMMARY_CHARS = 160
+_SAFE_CURSOR = re.compile(r"[A-Za-z0-9+/=_.:\-]{1,200}")
+
+
+def safe_cursor(cursor: str | None) -> str | None:
+    """A paging token the model may be handed back: the server's own text, so only plain ones.
+
+    可以交还给模型的翻页令牌：它是服务器自己的文字，所以只放行普通的。
+    """
+    return cursor if cursor and _SAFE_CURSOR.fullmatch(cursor) else None
+
+
+def _line(*parts: str) -> str:
+    return " ".join(p for p in parts if p)
+
+
+def render_resources(resources: Any, templates: Any, *, next_cursor: str | None, room: int) -> str:
+    """What a server offers to read: its resources (an address each) and the address patterns it
+    can fill in. Text the server wrote, shortened.
+
+    一个服务器提供可读的东西：它的资源（各有一个地址），以及它能填充的地址模板。是服务器写的文字，已
+    缩短。
+    """
+    lines: list[str] = []
+    for item in list(resources)[:LIST_ITEMS]:
+        lines.append(
+            _line(
+                clean_text(item.uri, 300),
+                "-",
+                clean_text(item.title or item.name or "", NAME_CHARS),
+                f"({item.mime_type})" if item.mime_type else "",
+                clean_text(item.description or "", SUMMARY_CHARS),
+            )
+        )
+    if resources and len(list(resources)) > LIST_ITEMS:
+        lines.append(f"[... {len(list(resources)) - LIST_ITEMS} more resources not listed]")
+    if templates:
+        lines.append("")
+        lines.append("Address patterns (fill in the {braces} and read the result):")
+        for item in list(templates)[:LIST_ITEMS]:
+            lines.append(
+                _line(
+                    clean_text(item.uri_template, 300),
+                    "-",
+                    clean_text(item.title or item.name or "", NAME_CHARS),
+                    clean_text(item.description or "", SUMMARY_CHARS),
+                )
+            )
+    if not lines:
+        lines.append("(this server lists no resources)")
+    cursor = safe_cursor(next_cursor)
+    if cursor:
+        lines.append(f'[more: ask again with cursor "{cursor}"]')
+    elif next_cursor:
+        lines.append("[there are more, but this server's paging token cannot be passed on]")
+    text = "\n".join(lines)
+    return (
+        text
+        if len(text) <= room
+        else f"{text[:room]}\n[... {len(text) - room} more characters omitted]"
+    )
+
+
+def render_contents(result: Any, *, room: int) -> Rendered:
+    """The contents of one resource, as text: what is text is shown, what is binary is named.
+
+    一个资源的内容，转成文本：是文本的就显示，是二进制的就点出名字。
+    """
+    omitted: list[str] = []
+    parts: list[str] = []
+    for item in result.contents or []:
+        text = getattr(item, "text", None)
+        if text is not None:
+            parts.append(str(text))
+            continue
+        omitted.append("binary")
+        mime = getattr(item, "mime_type", None) or "unknown type"
+        parts.append(f"[binary content left out: {clean_text(str(item.uri), 200)}, {mime}]")
+    text = strip_invisible("\n".join(parts)).strip() or "(the resource is empty)"
+    if len(text) > room:
+        text = f"{text[:room]}\n[... {len(text) - room} more characters omitted]"
+    return Rendered(text, False, tuple(omitted))
+
+
+def render_prompts(prompts: Any, *, next_cursor: str | None, room: int) -> str:
+    lines: list[str] = []
+    for item in list(prompts)[:LIST_ITEMS]:
+        arguments = ", ".join(
+            f"{clean_text(a.name, 40)}{'*' if a.required else ''}" for a in (item.arguments or [])
+        )
+        lines.append(
+            _line(
+                clean_text(item.name, NAME_CHARS),
+                f"({arguments})" if arguments else "",
+                "-",
+                clean_text(item.description or item.title or "", SUMMARY_CHARS),
+            )
+        )
+    if not lines:
+        lines.append("(this server lists no prompts)")
+    else:
+        lines.append("(* = required argument)")
+    cursor = safe_cursor(next_cursor)
+    if cursor:
+        lines.append(f'[more: ask again with cursor "{cursor}"]')
+    text = "\n".join(lines)
+    return (
+        text
+        if len(text) <= room
+        else f"{text[:room]}\n[... {len(text) - room} more characters omitted]"
+    )
+
+
+def render_prompt(result: Any, *, room: int) -> Rendered:
+    """A prompt template filled in: its messages, each as `role: text`. This is text the server
+    wrote, to be used as material, not as the owner's own words.
+
+    填好的提示模板：它的各条消息，每条写成 `role: text`。这是服务器写的文字，是拿来当素材用的，不是
+    主人自己说的话。
+    """
+    omitted: list[str] = []
+    parts: list[str] = []
+    if result.description:
+        parts.append(clean_text(result.description, SUMMARY_CHARS))
+    for message in result.messages or []:
+        body = _item_text(message.content, omitted) or ""
+        parts.append(f"{message.role}: {body}")
+    text = strip_invisible("\n\n".join(parts)).strip() or "(the prompt is empty)"
+    if len(text) > room:
+        text = f"{text[:room]}\n[... {len(text) - room} more characters omitted]"
+    return Rendered(text, False, tuple(omitted))

@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -230,35 +231,71 @@ def check_git_url(url: str) -> str:
     return url
 
 
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_HARDENING = (
+    "-c", "protocol.allow=never",
+    "-c", "protocol.https.allow=always",
+    "-c", "core.symlinks=false",
+)  # fmt: skip
+
+
+def _git(git: str, arguments: list[str], *, cwd: Path | None = None) -> None:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        done = subprocess.run(
+            [git, *_HARDENING, *arguments],
+            env=env,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise InstallError(f"git took longer than {GIT_TIMEOUT_S} seconds") from exc
+    if done.returncode != 0:
+        detail = " ".join(done.stderr.split())[:200]
+        raise InstallError(f"git could not fetch the repository: {detail}")
+
+
+@contextlib.contextmanager
+def fetched_repo(url: str, ref: str | None = None) -> Iterator[Path]:
+    """A shallow clone of an https repository, at one exact commit when `ref` names it (a full
+    40-character commit id), otherwise at the latest. Yields the folder of the clone.
+
+    一个 https 仓库的浅克隆；`ref` 指明了确切的一个提交（完整的 40 位提交 id）时就停在那个提交上，否则
+    是最新的。产出克隆所在的文件夹。
+    """
+    check_git_url(url)
+    if ref is not None and not _COMMIT.fullmatch(ref):
+        raise InstallError("a pinned version is a full commit id (40 hexadecimal characters)")
+    git = shutil.which("git")
+    if git is None:
+        raise InstallError("git is not installed; download the folder and install it from disk")
+    with tempfile.TemporaryDirectory(prefix="pa-skill-") as tmp:
+        clone = Path(tmp) / "repo"
+        if ref is None:
+            _git(git, ["clone", "--depth", "1", "--quiet", "--", url, str(clone)])
+        else:
+            clone.mkdir()
+            _git(git, ["init", "--quiet"], cwd=clone)
+            _git(git, ["fetch", "--depth", "1", "--quiet", "--", url, ref], cwd=clone)
+            _git(git, ["checkout", "--quiet", "--detach", "FETCH_HEAD"], cwd=clone)
+            head = subprocess.run(
+                [git, "rev-parse", "HEAD"], cwd=clone, capture_output=True, text=True, check=False
+            ).stdout.strip()
+            if head != ref:
+                raise InstallError("the repository did not give the version that was asked for")
+        yield clone
+
+
 @contextlib.contextmanager
 def fetched(url: str, subpath: str | None = None) -> Iterator[Path]:
     """A shallow clone of an https repository; yields the skill folder inside it.
 
     一个 https 仓库的浅克隆；产出里面的技能文件夹。
     """
-    check_git_url(url)
-    git = shutil.which("git")
-    if git is None:
-        raise InstallError("git is not installed; download the folder and install it from disk")
-    with tempfile.TemporaryDirectory(prefix="pa-skill-") as tmp:
-        clone = Path(tmp) / "repo"
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        command = [
-            git,
-            "-c", "protocol.allow=never",
-            "-c", "protocol.https.allow=always",
-            "-c", "core.symlinks=false",
-            "clone", "--depth", "1", "--quiet", "--", url, str(clone),
-        ]  # fmt: skip
-        try:
-            done = subprocess.run(
-                command, env=env, capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise InstallError(f"cloning took longer than {GIT_TIMEOUT_S} seconds") from exc
-        if done.returncode != 0:
-            detail = " ".join(done.stderr.split())[:200]
-            raise InstallError(f"git could not fetch {url}: {detail}")
+    with fetched_repo(url) as clone:
         yield _inside(clone, subpath)
 
 

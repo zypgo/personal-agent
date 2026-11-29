@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from personal_agent.collaboration.store import IdentityStore
     from personal_agent.execution.store import ExecutionStore
     from personal_agent.nodes.registry import NodeRegistry
+    from personal_agent.obsidian.connector import Connector
     from personal_agent.orchestration.store import OrchestrationStore
     from personal_agent.orchestration.threads import ThreadKeeper
     from personal_agent.vault.store import Vault
@@ -122,6 +123,7 @@ class App:
     orchestration: OrchestrationStore | None = None
     threads: ThreadKeeper | None = None
     vault: Vault | None = None
+    obsidian: Connector | None = None
 
     cache_watch: CacheWatch = field(default_factory=CacheWatch)
     """What the last request of each conversation looked like (see harness/cachewatch.py)."""
@@ -444,9 +446,27 @@ def build_app(
             bring_over(database, app.vault, clock)
         except Exception:
             log.warning("could not bring the old documents into the knowledge base", exc_info=True)
+    if cfg.obsidian.enabled:
+        # The way to the owner's Obsidian: only when it is switched on, so that no one else's
+        # copy of the program offers a tool that cannot work.
+        # 通向主人的 Obsidian 的路：只在打开时才有，这样别人的这个程序不会提供一个用不了的工具。
+        from personal_agent.obsidian.connector import Connector
+        from personal_agent.obsidian.tool import register_obsidian
+
+        app.obsidian = Connector(
+            cfg.obsidian, cfg.vault, own_folder=app.vault.root if app.vault is not None else None
+        )
+        register_obsidian(app.tools)
     from personal_agent.orchestration.threads import ThreadKeeper
 
     app.threads = ThreadKeeper(app)
+    # What an MCP server may ask for (a question, a model reply) goes through the owner's own
+    # channels and model, which exist only now.
+    # MCP 服务器可以要的东西（一个问题、一次模型回复），走主人自己的渠道和模型，它们到现在才存在。
+    from personal_agent.plugins.mcp_input import ApprovalsAsker, ModelSampler
+
+    app.mcp.asker = ApprovalsAsker(app)
+    app.mcp.sampler = ModelSampler(app)
     if collaboration:
         from personal_agent.collaboration.runtime import SpaceManager
 

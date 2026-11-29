@@ -455,6 +455,55 @@ class VaultConfig(_Section):
         return [name.strip().strip("/") for name in value]
 
 
+class ObsidianConfig(_Section):
+    """The Obsidian connector: Obsidian's own command line, for a vault on this computer.
+
+    Notes the assistant keeps for itself still go through the knowledge base (`[vault]`); this is
+    the way to the rest of your vault, and to what only the running app knows (links, tags,
+    properties, tasks, the daily note)."""
+
+    enabled: bool = False
+    vault: str | None = None
+    """Your Obsidian vault on this computer, as its full folder (~/Documents/笔记). `pa obsidian
+    connect` fills it in."""
+    command: str | None = None
+    """The `obsidian` program, when it is not found by itself."""
+    write: Literal["ask", "off"] = "ask"
+    """"ask": a change to your notes waits for your yes, like any other action. "off": the
+    assistant may only look."""
+    read_only: list[str] = []
+    """Folders in the vault the assistant never changes (`参考资料`, `Archive/2024`): it reads
+    them, and that is all. Names and paths are as in `[vault] exclude`."""
+    launch: bool = False
+    """Open Obsidian when it is not running. Off: the assistant asks you to open it."""
+    timeout_s: float = Field(20.0, ge=3.0, le=120.0)
+    """How long one command may take before it is given up on."""
+    max_output_chars: int = Field(20_000, ge=1_000, le=200_000)
+    """The most of one command's answer that the assistant is shown."""
+
+    @field_validator("vault", "command")
+    @classmethod
+    def _expanded(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return str(Path(value.strip()).expanduser())
+
+    @field_validator("vault")
+    @classmethod
+    def _vault_is_a_full_folder(cls, value: str | None) -> str | None:
+        if value is not None and not Path(value).is_absolute():
+            raise ValueError("vault is a full folder path such as ~/Documents/笔记")
+        return value
+
+    @field_validator("read_only")
+    @classmethod
+    def _read_only_are_folder_names(cls, value: list[str]) -> list[str]:
+        for name in value:
+            if not name.strip() or ".." in name or name.startswith("/"):
+                raise ValueError("read_only lists folders inside the vault, like 参考资料")
+        return [name.strip().strip("/") for name in value]
+
+
 class ThreadsConfig(_Section):
     """Tasks handed to other assistants: followed like conversations, tidied up when done."""
 
@@ -785,6 +834,43 @@ class McpServerConfig(_Section):
     connect_timeout_s: float = Field(30.0, gt=0, le=300)
     call_timeout_s: float = Field(60.0, gt=0, le=1800)
 
+    # what the server may ask of the agent, and what the agent reads besides tools
+    # 服务器可以向 agent 要什么，以及 agent 除了工具还读什么
+    protocol: Literal["auto", "2026-07-28", "legacy"] = "auto"
+    """`auto`: speak the newest protocol the server understands (2026-07-28, stateless) and fall
+    back to the older handshake when it does not. `legacy` forces the older handshake; a version
+    pins the newer one without probing."""
+    auth: Literal["none", "oauth"] = "none"
+    """`oauth`: sign in with `pa mcp login NAME` (browser, PKCE). The tokens stay on this machine,
+    outside config.toml. Only for http servers."""
+    oauth_client_id: str | None = None
+    """A client id you registered with the server's authorization server. Left empty, the agent
+    registers itself where the server allows it."""
+    oauth_scopes: list[str] = []
+    """Scopes to ask for at sign-in; empty asks for whatever the server names."""
+    elicitation: Literal["ask", "off"] = "ask"
+    """`ask`: when the server needs a value from you (a choice, a name, a confirmation), the agent
+    asks you in the conversation and passes your answer to the server, not through the model. Only
+    while you are in the conversation; scheduled and webhook runs refuse."""
+    elicit_wait_s: float = Field(300.0, gt=0, le=3600)
+    """How long a question to you may wait for an answer."""
+    sampling: Literal["off", "ask"] = "off"
+    """`ask`: let the server request a model completion, one request at a time, each shown to you
+    first. Off by default: it spends your budget on text the server wrote."""
+    sampling_max_tokens: int = Field(1024, ge=1, le=8192)
+    roots: list[str] = []
+    """Folders offered to the server as its working area (the protocol's `roots`). Empty offers none."""
+    resources: bool = True
+    """Let the model browse this server's resources and prompts (the `mcp_hub` tool)."""
+    tasks: bool = True
+    """Accept long-running results (the tasks extension): wait for them up to `task_wait_s`."""
+    task_wait_s: float = Field(120.0, gt=0, le=3600)
+    """How long one tool call waits for a long-running task before it hands the model a task id."""
+    listen: bool = True
+    """Ask the server to tell us when its tools, prompts or resources change (2026-07-28)."""
+    log_level: Literal["", "debug", "info", "notice", "warning", "error"] = ""
+    """Ask the server for log messages at this level and above; they go to its log file. Empty asks for none."""
+
     @field_validator("name")
     @classmethod
     def _name_is_short_and_plain(cls, value: str) -> str:
@@ -818,6 +904,13 @@ class McpServerConfig(_Section):
             raise ValueError("a tool-name pattern cannot be empty")
         return value
 
+    @field_validator("roots")
+    @classmethod
+    def _roots_are_not_empty(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() for item in value):
+            raise ValueError("a root folder cannot be empty")
+        return value
+
     @field_validator("profiles")
     @classmethod
     def _at_least_one_profile(cls, value: list[str]) -> list[str]:
@@ -839,6 +932,8 @@ class McpServerConfig(_Section):
             raise ValueError(f"server {self.name!r}: a stdio server needs a `command`")
         if self.url or self.headers:
             raise ValueError(f"server {self.name!r}: `url` and `headers` are for http servers")
+        if self.auth != "none" or self.oauth_client_id or self.oauth_scopes:
+            raise ValueError(f"server {self.name!r}: signing in (`auth`) is for http servers")
 
     def _check_http(self) -> None:
         if not (self.url or "").strip():
@@ -848,6 +943,15 @@ class McpServerConfig(_Section):
                 f"server {self.name!r}: `command`, `args`, `env` and `cwd` are for stdio servers"
             )
         self._check_url(ENV_REFERENCE.sub("x", self.url or ""))
+        if self.auth == "oauth" and any(key.lower() == "authorization" for key in self.headers):
+            raise ValueError(
+                f'server {self.name!r}: `auth = "oauth"` and an Authorization header would fight '
+                "over the same header; use one of them"
+            )
+        if self.auth == "none" and (self.oauth_client_id or self.oauth_scopes):
+            raise ValueError(
+                f'server {self.name!r}: `oauth_client_id` and `oauth_scopes` need `auth = "oauth"`'
+            )
 
     def _check_no_literal_credential(self) -> None:
         """A key belongs in `.env`, with `${NAME}` written here: config.toml is meant to be read,
@@ -913,6 +1017,9 @@ class McpConfig(_Section):
     max_tools: int = Field(80, ge=1, le=120)
     """Most MCP tools offered to the model at once, in all servers together; the model gets
     worse at choosing as the list grows."""
+    oauth_port: int = Field(33418, ge=1024, le=65535)
+    """The port on this machine where a sign-in (`pa mcp login`) receives the browser's answer.
+    It stays the same between sign-ins, because a server remembers the address it registered."""
 
     @field_validator("servers")
     @classmethod
@@ -939,6 +1046,7 @@ class Config(_Section):
     model: ModelConfig = ModelConfig()
     memory: MemoryConfig = MemoryConfig()
     vault: VaultConfig = VaultConfig()
+    obsidian: ObsidianConfig = ObsidianConfig()
     threads: ThreadsConfig = ThreadsConfig()
     chat: ChatConfig = ChatConfig()
     context: ContextConfig = ContextConfig()
@@ -1021,6 +1129,15 @@ enabled = true                   # a folder of notes that Obsidian opens as it i
 # path = "~/Documents/笔记/栖序"  # default: the vault/ folder in this home; point it into your Obsidian vault
 # exclude = ["私人"]             # folders inside it the assistant never opens (also "wiki/私人")
 capture_results = true           # what connected assistants hand in, and what they asked you, is kept under raw/agents/
+
+# Obsidian's own command line, for your vault on this computer (see docs/OBSIDIAN.md).
+# `pa obsidian connect` fills this in, and adds Obsidian's official skills.
+# [obsidian]
+# enabled = true
+# vault = "~/Documents/笔记"      # the Obsidian vault; the folder the assistant keeps its own notes in is [vault] path
+# write = "ask"                   # "off": the assistant may only look, never change a note
+# read_only = ["Archive"]         # folders it reads but never changes
+# launch = false                  # true: open Obsidian when it is not running
 
 [threads]
 notify = true                    # tell you when an assistant asks something, hands in a result or gives up
@@ -1165,6 +1282,15 @@ transcribe_model = "gpt-transcribe"
 # transport = "http"
 # url = "https://example.com/mcp"
 # headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
+#
+# A server that signs you in (OAuth) needs no token here: `pa mcp login docs` does it in a browser.
+# [[mcp.servers]]
+# name = "tracker"
+# transport = "http"
+# url = "https://tracker.example.com/mcp"
+# auth = "oauth"
+# elicitation = "ask"            # the server may ask you for a value; you answer in the chat
+# sampling = "off"               # ask: the server may request a model reply, each one shown to you first
 
 # [plugins]
 # enabled = []                   # Python packages (entry point group personal_agent.plugins) allowed to add tools

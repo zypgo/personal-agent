@@ -73,6 +73,21 @@ def _no_ambient_home(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_obsidian_on_this_machine(monkeypatch):
+    """The Obsidian a person has installed for every user (in /Applications, with a link in
+    /usr/local/bin) is theirs, not a test's: a test of "no Obsidian here", or of one in a made-up
+    home, would find the real one first.
+
+    一个人为所有用户装的 Obsidian（在 /Applications 里，/usr/local/bin 里有链接）是他自己的，不是某个测
+    试的：一个“这里没有 Obsidian”的测试，或者一个在虚构家目录里的测试，会先找到那个真的。
+    """
+    from personal_agent.obsidian import locate
+
+    monkeypatch.setattr(locate, "SYSTEM_APPS", {"darwin": (), "linux": ()})
+    monkeypatch.setattr(locate, "SYSTEM_LINKS", {"darwin": ()})
+
+
+@pytest.fixture(autouse=True)
 def _no_test_changes_the_real_launchd(monkeypatch, tmp_path):
     """A test may look at launchd but never change it, and never write into the real
     `~/Library/LaunchAgents`: whatever code a test reaches by mistake (a refactor, or a mutation

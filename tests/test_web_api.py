@@ -556,6 +556,21 @@ def test_denying_can_say_why(web):
     assert web.app.approvals.get(approval.id).note == "not on a friday"
 
 
+def test_an_answer_to_a_question_may_be_longer_than_a_reason_for_declining(web):
+    answered, declined = web.app.approvals.create(
+        "r1", "main", [PendingCall("c1", "shell", "one"), PendingCall("c2", "shell", "two")]
+    )
+    long = "x" * 1_500
+    for approval, decision in ((answered, "approve"), (declined, "deny")):
+        web.client.post(
+            f"/api/approvals/{approval.id}",
+            json={"decision": decision, "note": long},
+            headers=web.write,
+        )
+    assert len(web.app.approvals.get(answered.id).note) == 1_500
+    assert len(web.app.approvals.get(declined.id).note) == 500
+
+
 def test_a_decision_wakes_the_agent_so_the_work_resumes(web):
     approval = ask(web)
     # 这个回答会恢复的那个暂停的运行

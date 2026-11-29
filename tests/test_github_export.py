@@ -532,6 +532,8 @@ def test_the_env_file_of_the_checkout_itself_is_always_looked_at(world):
         "tls/server.key",
         "tls/client.p12",
         "tls/client.pfx",
+        "mcp-auth/cloud.json",
+        "home/mcp-auth/notes.json",
         "data/app.sqlite",
         "data/app.sqlite3",
         "cache.db",
@@ -572,6 +574,7 @@ def test_git_ignores_local_databases_sidecars_and_certificate_bundles(world):
     private_files = [
         "tls/client.p12",
         "tls/client.pfx",
+        "home/mcp-auth/cloud.json",
         *[
             f"data/app.{extension}{suffix}"
             for extension in ("db", "sqlite", "sqlite3")

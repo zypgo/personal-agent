@@ -253,6 +253,32 @@ async def test_a_requests_of_a_timer_run_get_no_all_button(rig):
     assert "ap:all:y" not in [b["callback_data"] for row in keyboard for b in row]
 
 
+def test_a_question_that_needs_a_value_written_is_declined_by_button_not_answered_by_one():
+    rows = approval_markup([3], approve=False)["inline_keyboard"]
+    assert [[b["callback_data"] for b in row] for row in rows] == [["ap:3:n"]]
+    several = approval_markup([3, 4], approve=False)["inline_keyboard"]
+    assert [[b["callback_data"] for b in row] for row in several] == [
+        ["ap:3:n"],
+        ["ap:4:n"],
+        ["ap:all:n"],
+    ]
+
+
+async def test_a_question_in_the_chat_has_a_yes_button_only_if_a_bare_yes_answers_it(rig):
+    app, channel, fake, _ = rig
+    needs = {"approval_ids": [3], "question": True, "needs_text": True}
+    await channel.send(queue(app, "which?", kind="approval_request", extra=needs))
+    plain = {"approval_ids": [4], "question": True, "needs_text": False}
+    await channel.send(queue(app, "ok?", kind="approval_request", extra=plain))
+
+    def pressed(sent):
+        return [b["callback_data"] for row in sent["reply_markup"]["inline_keyboard"] for b in row]
+
+    first, second = fake.sent()
+    assert pressed(first) == ["ap3:personal-owner:1:3:n"]
+    assert pressed(second) == ["ap3:personal-owner:1:4:y", "ap3:personal-owner:1:4:n"]
+
+
 def test_a_single_request_has_no_all_button_and_a_flood_is_capped():
     assert len(approval_markup([9])["inline_keyboard"]) == 1
     # 6 对，和“all”

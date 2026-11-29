@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-from collections.abc import Callable, Coroutine
+import sys
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,7 @@ from personal_agent.core.approvals import (
     APPROVED,
     DENIED,
     NOTHING_WAITING,
+    PENDING,
     choose_approvals,
     elsewhere,
     split_targets,
@@ -47,12 +49,15 @@ if TYPE_CHECKING:
 
 RunTurn = Callable[[Coroutine[Any, Any, bool]], bool]
 """Runs one turn to its end: `asyncio.run`, or the chat loop's own event loop."""
+ReadAnswer = Callable[["App", int], Awaitable[str | None]]
+"""Reads the owner's answer to a question a tool asked, or None if it was closed elsewhere first."""
+POLL_S = 0.3
 
 HELP_TEXT = """\
 /new              start a fresh conversation (the old one stays in the log)
 /status           what is queued, what ran, what it cost
 /approvals        actions waiting for your yes or no
-/approve [N|all]  allow a waiting action
+/approve [N|all]  allow a waiting action (a question from a tool is answered at the prompt)
 /deny [N|all]     refuse it; add a few words after the number to tell the agent why
 /memory           show the agent's memory directory
 /runs             recent runs
@@ -77,16 +82,23 @@ def submit(app: App, text: str, session_key: str) -> int:
     return added.id
 
 
-async def turn(engine: Engine, session_key: str, event_id: int | None = None) -> bool:
+async def turn(
+    engine: Engine,
+    session_key: str,
+    event_id: int | None = None,
+    *,
+    read: ReadAnswer | None = None,
+) -> bool:
     """Get everything ready in a session processed, then show what the agent said.
 
     Returns False if the message could not be handled (the reason has been printed). With a
-    background service running, "processed" means the service did it and we waited.
+    background service running, "processed" means the service did it and we waited. While it is
+    going, a question a tool puts to the owner is asked right here (see `answer_questions`).
 
     把一个会话里准备好的一切处理完，再显示 agent 说了什么。
 
     如果消息没法处理，返回 False（原因已经打印出来了）。后台服务在运行时，“处理完”指的是服务做了，我
-    们在等。
+    们在等。这期间，工具向主人提的问题就在这里问（见 `answer_questions`）。
     """
     app = engine.app
     dispatcher = Dispatcher(app, {"cli": CliChannel(console)})
@@ -94,8 +106,15 @@ async def turn(engine: Engine, session_key: str, event_id: int | None = None) ->
     async def show() -> None:
         await dispatcher.deliver_once()
 
-    with console.status("[dim]thinking...[/dim]"):
+    status = console.status("[dim]thinking...[/dim]")
+    status.start()
+    asker = asyncio.create_task(answer_questions(app, session_key, status, read or read_answer))
+    try:
         results = await engine.settle(session_key, tick=show)
+    finally:
+        asker.cancel()
+        await asyncio.gather(asker, return_exceptions=True)
+        status.stop()
     ok = True
     for result in results:
         if result.failure is not None:
@@ -105,6 +124,84 @@ async def turn(engine: Engine, session_key: str, event_id: int | None = None) ->
     if event_id is not None and not engine.inline:
         ok = _service_handled(app, event_id)
     return ok
+
+
+# ---- questions from tools -------------------------------------------------------------------
+# ---- 工具提的问题 ----
+async def read_answer(app: App, approval_id: int) -> str | None:
+    """One line from the terminal. Stops waiting, without leaving a read behind that would take
+    the next thing typed, as soon as the question is closed elsewhere (it expired, the work was
+    cancelled, another channel answered).
+
+    从终端读一行。问题一旦在别处被关闭（过期了、工作被取消了、别的渠道回答了），就停止等待，并且不
+    会留下一个会吃掉下一次输入的读取。
+    """
+    loop = asyncio.get_running_loop()
+    got: asyncio.Future[str] = loop.create_future()
+    fd = sys.stdin.fileno()
+
+    def ready() -> None:
+        line = sys.stdin.readline()
+        if not got.done():
+            got.set_result(line)
+
+    loop.add_reader(fd, ready)
+    try:
+        while not got.done():
+            current = app.approvals.get(approval_id)
+            if current is None or current.status != PENDING:
+                return None
+            await asyncio.wait({got}, timeout=POLL_S)
+        return got.result()
+    finally:
+        loop.remove_reader(fd)
+
+
+async def answer_questions(
+    app: App, session_key: str, status: Any, read: ReadAnswer = read_answer
+) -> None:
+    """Put the questions a running tool asks (a form, a link, a model request) to the person at the
+    terminal, and record the answer where the tool is waiting for it. Nobody at the terminal (input
+    is not a keyboard): the question is declined at once, not left to run out.
+
+    把运行中的工具提的问题（表单、链接、模型请求）问给终端前的人，并把回答记录在工具正在等它的地方。
+    终端前没有人（输入不是键盘）：问题立刻被驳回，而不是任由它耗到过期。
+    """
+    seen: set[int] = set()
+    at_keyboard = sys.stdin.isatty()
+    while True:
+        for approval in app.approvals.pending(session_key):
+            if not approval.inline or approval.id in seen:
+                continue
+            seen.add(approval.id)
+            if not at_keyboard:
+                app.approvals.decide(
+                    approval.id, False, by="owner:cli", note="nobody is at the terminal"
+                )
+                continue
+            status.stop()
+            try:
+                console.print()
+                console.print(f"[bold]{escape(approval.tool)}[/bold] asks you:")
+                console.print(f"  {escape(approval.summary)}")
+                console.print(
+                    "[dim]Type your answer and press Enter. Enter alone accepts (or says yes); "
+                    "/deny declines.[/dim]"
+                )
+                console.print("answer> ", end="")
+                line = await read(app, approval.id)
+            finally:
+                status.start()
+            if line is None:
+                continue
+            text = line.strip()
+            if text.lower().startswith("/deny"):
+                app.approvals.decide(
+                    approval.id, False, by="owner:cli", note=text[5:].strip() or None
+                )
+            else:
+                app.approvals.decide(approval.id, True, by="owner:cli", note=text or None)
+        await asyncio.sleep(POLL_S)
 
 
 def _service_handled(app: App, event_id: int) -> bool:

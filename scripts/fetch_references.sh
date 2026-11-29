@@ -58,10 +58,16 @@ REFS=(
   "acpx|https://github.com/openclaw/acpx.git||Headless ACP client (MIT): -32000 plus the wording means sign in first; authenticate only with configured credentials"
   "pycursor-acp|https://github.com/Marcelo-Barella/pycursor-acp.git||Python library for Cursor ACP (MIT): the counter-example, authenticates unconditionally and approves every permission by itself"
   "open-artifact|https://github.com/JimLiu/open-artifact.git|artifact-types/design artifact-types/design-system|Design and interaction craft rules (Apache-2.0, formerly baoyu-design): design system first, 44px targets, 4.5:1 contrast, real controls, no fake chrome, fluid layouts that collapse on a phone"
-  "codex|https://github.com/openai/codex.git|codex-rs/codex-api codex-rs/core/src codex-rs/ext/memories codex-rs/memories codex-rs/protocol/src|OpenAI's coding agent (Apache-2.0): keeping the prompt start cacheable (tool order, memory as a short developer fragment, a cache lifetime per request)"
+  "codex|https://github.com/openai/codex.git|codex-rs/codex-api codex-rs/core/src codex-rs/ext/memories codex-rs/ext/guardian-reviewer codex-rs/memories codex-rs/protocol/src codex-rs/codex-mcp codex-rs/rmcp-client|OpenAI's coding agent (Apache-2.0): keeping the prompt start cacheable (tool order, memory as a short developer fragment, a cache lifetime per request); its MCP crates (elicitation to the user, a guardian that reviews a server's request, OAuth)"
   "letta-code|https://github.com/letta-ai/letta-code.git|docs src/agent src/backend/local src/cli/helpers src/skills|Memory as git-versioned files (Apache-2.0); background reflection after compaction or every few steps, with an order of what to keep first"
   "mem0|https://github.com/mem0ai/mem0.git||Memory layer (Apache-2.0): add-only extraction, entity links, hybrid search; read to see why retrieval is not injected into every request"
   "claude-mem|https://github.com/thedotmack/claude-mem.git||Memory for coding agents (Apache-2.0): a compact index at the start of a session, then search, timeline and details on demand"
+  "mcp-ext-tasks|https://github.com/modelcontextprotocol/ext-tasks.git|specification schema seps|Official Tasks extension (Apache-2.0): a task handle instead of a result, tasks/get, tasks/update, tasks/cancel, polling interval and TTL"
+  "mcp-ext-skills|https://github.com/modelcontextprotocol/ext-skills.git|specification schema docs|Official Skills-over-MCP extension (Apache-2.0): a server publishes skills as resources, a client discovers and reads them"
+  "mcp-ext-events|https://github.com/modelcontextprotocol/ext-events.git||Events extension, still incubating (Apache-2.0): subscribe to upstream events, delivered by poll, push or webhook"
+  "mcp-conformance|https://github.com/modelcontextprotocol/conformance.git|src examples requirements|Conformance scenarios for MCP clients and servers, per spec version (the API reports the licence as NOASSERTION: read LICENSE before reusing anything)"
+  "mcp-python-sdk|https://github.com/modelcontextprotocol/python-sdk.git|docs examples|The Python SDK we build on (v2): modern client, multi round-trip driver, auth providers, client extensions"
+  "gemini-cli|https://github.com/google-gemini/gemini-cli.git|packages/core/src/mcp packages/core/src/tools|Google's coding agent (Apache-2.0): MCP client manager, OAuth discovery and token storage, trusted servers, prompts as commands"
 )
 
 LOCK="references/SOURCES.lock"

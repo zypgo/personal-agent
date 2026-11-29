@@ -71,7 +71,7 @@ async def real(make_app, monkeypatch):
 
 
 async def call(app, tool: str, **args) -> str:
-    return await app.mcp._call("fixture", tool, json.dumps(args))
+    return await app.mcp._call(None, "fixture", tool, json.dumps(args))
 
 
 def names(app) -> list[str]:
@@ -240,10 +240,18 @@ def http_server():
         yield port
     finally:
         proc.terminate()
-        proc.wait(timeout=10)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            # A server waits for its open streams to close before it exits; a client that is still
+            # connected (its app is stopped after this fixture) keeps one open.
+            # 服务器要等它打开的流都关闭了才会退出；还连着的客户端（它的 app 在这个 fixture 之后才
+            # 停）会保持一条流打开。
+            proc.kill()
+            proc.wait(timeout=5)
 
 
-async def test_a_streamable_http_server_works_like_a_stdio_one(real, http_server, monkeypatch):
+async def test_a_streamable_http_server_works_like_a_stdio_one(http_server, real, monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     app = real(

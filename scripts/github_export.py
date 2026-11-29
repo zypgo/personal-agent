@@ -18,7 +18,7 @@ script stops: it never forces a push and never moves a tag.
 Before anything leaves this machine, what is new there is read, and any one finding stops it all:
 
 - every author, committer and annotated-tag address is a GitHub noreply address;
-- no `.env`, key, certificate or database file, and no file over 5 MiB;
+- no `.env`, key, certificate, database or MCP sign-in (`mcp-auth/`) file, and no file over 5 MiB;
 - nothing the owner keeps private: the patterns in the private config, and the values in the
   `.env` files it names (a value shorter than 12 characters is not looked for);
 - `gitleaks` finds no secret in the new commits. What could let a finding through is for the owner
@@ -70,7 +70,8 @@ WORKFLOWS = ".github/workflows"
 NOREPLY = re.compile(r"[0-9]+\+[A-Za-z0-9-]+@users\.noreply\.github\.com", re.IGNORECASE)
 FORBIDDEN_PATH = re.compile(
     r"(^|/)\.env($|\.(?!example$|sample$|template$))|\.(pem|key|p12|pfx)$"
-    r"|\.(sqlite3?|db)(-(wal|shm|journal))?$",
+    r"|\.(sqlite3?|db)(-(wal|shm|journal))?$"
+    r"|(^|/)mcp-auth/",
     re.IGNORECASE,
 )
 MAX_BLOB_BYTES = 5 * 1024 * 1024

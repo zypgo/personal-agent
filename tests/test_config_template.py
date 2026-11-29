@@ -33,4 +33,8 @@ def test_every_commented_example_is_valid_when_switched_on():
     assert live != DEFAULT_CONFIG_TOML  # the examples were really switched on
     config = Config.model_validate(tomllib.loads(live))
     assert config.policy.allow_when_tainted and config.net.allow_private and config.secrets
-    assert [s.name for s in config.mcp.servers] == ["filesystem", "docs"]
+    assert [s.name for s in config.mcp.servers] == ["filesystem", "docs", "tracker"]
+    tracker = config.mcp.servers[2]
+    assert tracker.auth == "oauth" and tracker.elicitation == "ask" and tracker.sampling == "off"
+    assert config.obsidian.enabled and config.obsidian.read_only == ["Archive"]
+    assert config.obsidian.vault and config.obsidian.write == "ask" and not config.obsidian.launch

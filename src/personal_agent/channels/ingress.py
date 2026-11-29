@@ -269,6 +269,12 @@ class Ingress:
                 self.receipts.save(*receipt_key, "done", {"event_id": added.id})
             if added.duplicate:
                 return Accepted("duplicate", event_id=added.id)
+            # A question a running tool is waiting on (an MCP server asking for a value) is
+            # answered by command; a message written instead means the owner moved on. Closing it
+            # lets that tool carry on, and keeps this message from waiting behind it.
+            # 运行中的工具正在等的问题（一个 MCP 服务器要一个值），用命令来回答；写了一条别的消息，说
+            # 明主人转向别处了。关掉它，工具就接着往下走，这条消息也不用排在它后面等。
+            app.approvals.supersede_inline(self.session_key)
             marks = {k: True for k, on in (("voice", spoken), ("forwarded", forwarded)) if on}
             turn = app.transcript.add_in(
                 channel, body, attachments=attachments, meta={**marks, **authority}

@@ -91,6 +91,7 @@ def static_layer(
     prefs: Preferences,
     skills: str = "",
     knowledge: bool = False,
+    obsidian: bool = False,
 ) -> str:
     """The rules, the owner's standing instructions, what the agent knows how to do. It changes
     only when the owner edits something, so it comes first and is kept longest.
@@ -121,6 +122,8 @@ def static_layer(
         )
     if knowledge:
         parts.append(_prompt("knowledge_dream.md" if profile == "dream" else "knowledge.md"))
+    if obsidian:
+        parts.append(_prompt("obsidian.md"))
     if skills:
         parts.append(skills)
     return "\n\n".join(parts)
@@ -161,10 +164,16 @@ def build_prompt(
     skills: str = "",
     tasks: str = "",
     knowledge: bool = False,
+    obsidian: bool = False,
 ) -> Prompt:
     return Prompt(
         static=static_layer(
-            agent=agent, profile=profile, prefs=prefs, skills=skills, knowledge=knowledge
+            agent=agent,
+            profile=profile,
+            prefs=prefs,
+            skills=skills,
+            knowledge=knowledge,
+            obsidian=obsidian,
         ),
         memory=memory_layer(index=index, tasks=tasks),
     )
@@ -179,6 +188,7 @@ def build_instructions(
     skills: str = "",
     tasks: str = "",
     knowledge: bool = False,
+    obsidian: bool = False,
 ) -> str:
     """Both layers as one block. What the harness sent before the layers were told apart, and
     still sends to models that cannot cache them separately.
@@ -193,6 +203,7 @@ def build_instructions(
         skills=skills,
         tasks=tasks,
         knowledge=knowledge,
+        obsidian=obsidian,
     ).joined()
 
 

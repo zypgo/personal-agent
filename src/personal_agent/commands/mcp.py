@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import difflib
-from typing import TYPE_CHECKING, Annotated, Any
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import typer
 from rich.markup import escape
@@ -24,13 +25,25 @@ from rich.markup import escape
 from personal_agent.commands.common import USAGE, console, fail, opened, say, table
 from personal_agent.config import env_references
 from personal_agent.plugins.mcp_config import ConfigEditError, add_server, remove_server
-from personal_agent.plugins.mcp_convert import model_view, public_name
+from personal_agent.plugins.mcp_convert import (
+    clean_text,
+    model_view,
+    public_name,
+    render_contents,
+    render_prompt,
+    render_prompts,
+    render_resources,
+)
 from personal_agent.plugins.mcp_pins import Pin, Review
 from personal_agent.security.sanitize import hides_text
 
 if TYPE_CHECKING:
     from personal_agent.app import App
     from personal_agent.plugins.mcp import ServerReport, ToolInfo
+    from personal_agent.plugins.mcp_conn import Connection
+
+T = TypeVar("T")
+SHOWN_CHARS = 20_000
 
 app = typer.Typer(
     help="MCP servers: programs and web services that give the agent more tools.",
@@ -41,30 +54,58 @@ NameArg = Annotated[str, typer.Argument(help="The server's name, as in `pa mcp l
 Yes = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")]
 
 
+def _unusable(report: ServerReport) -> None:
+    """Say why a server could not be used, and end the command.
+
+    说明一个服务器为什么用不了，并结束命令。
+    """
+    say(f"[red]Could not use {escape(report.name)}:[/red] {escape(report.error)}")
+    if report.needs_login:
+        say(f"Sign in first: `pa mcp login {escape(report.name)}`.")
+    if report.log_tail:
+        say("[dim]What the program printed on its way out:[/dim]")
+        say(escape(report.log_tail[-1_500:]))
+    raise typer.Exit(1)
+
+
+def _use(
+    agent: App, name: str, work: Callable[[Connection], Awaitable[T]]
+) -> tuple[ServerReport, T]:
+    """Connect to one server, do `work` with the live connection, and disconnect again. Ends the
+    command if the server is unknown or cannot be used.
+
+    连上一个服务器，用活着的连接做 `work`，然后再断开。如果服务器未知或用不了，就结束命令。
+    """
+    if name not in agent.mcp.names():
+        fail(f"No MCP server called {name}.", "See `pa mcp list`.")
+
+    async def go() -> tuple[ServerReport, T | None]:
+        try:
+            report = await agent.mcp.inspect(name)
+            if report.status != "connected":
+                return report, None
+            return report, await work(agent.mcp.connection(name))
+        finally:
+            await agent.stop_services()
+
+    say(f"Connecting to {escape(name)} ...")
+    report, result = asyncio.run(go())
+    if report.status != "connected":
+        _unusable(report)
+    return report, result  # type: ignore[return-value]
+
+
+async def _nothing(_conn: Connection) -> None:
+    return None
+
+
 def _look(agent: App, name: str) -> ServerReport:
     """Connect to one server, read what it offers, and disconnect again. Ends the command if the
     server is unknown or cannot be used.
 
     连上一个服务器，读它提供什么，然后再断开。如果服务器未知或用不了，就结束命令。
     """
-    if name not in agent.mcp.names():
-        fail(f"No MCP server called {name}.", "See `pa mcp list`.")
-
-    async def go() -> ServerReport:
-        try:
-            return await agent.mcp.inspect(name)
-        finally:
-            await agent.stop_services()
-
-    say(f"Connecting to {escape(name)} ...")
-    report = asyncio.run(go())
-    if report.status != "connected":
-        say(f"[red]Could not use {escape(report.name)}:[/red] {escape(report.error)}")
-        if report.log_tail:
-            say("[dim]What the program printed on its way out:[/dim]")
-            say(escape(report.log_tail[-1_500:]))
-        raise typer.Exit(1)
-    return report
+    return _use(agent, name, _nothing)[0]
 
 
 def _kind(info: ToolInfo) -> str:
@@ -82,7 +123,8 @@ def _list_servers() -> None:
                 "or `pa mcp add NAME --url https://...`.[/dim]"
             )
             return
-        rows = table("name", "kind", "runs", "state", "reviewed")
+        signs = any(item.auth == "oauth" for item in summaries)
+        rows = table("name", "kind", "runs", "state", "reviewed", *(["sign-in"] if signs else []))
         for item in summaries:
             if item.reviewed_tools:
                 reviewed = f"{item.reviewed_tools} tool(s)"
@@ -96,6 +138,17 @@ def _list_servers() -> None:
                 escape(item.target if len(item.target) <= 60 else item.target[:59] + "…"),
                 "on" if item.enabled else "off",
                 reviewed,
+                *(
+                    [
+                        "[green]signed in[/green]"
+                        if item.signed_in
+                        else f"[yellow]no: `pa mcp login {escape(item.name)}`[/yellow]"
+                    ]
+                    if signs and item.auth == "oauth"
+                    else ["-"]
+                    if signs
+                    else []
+                ),
             )
         console.print(rows)
 
@@ -140,6 +193,254 @@ def tools(name: NameArg) -> None:
         )
         if waiting:
             say(f"Read {waiting} definition(s) before use: `pa mcp trust {escape(name)}`.")
+        if report.has_resources or report.has_prompts:
+            say(
+                f"[dim]It also has resources or prompts: `pa mcp resources {escape(name)}`, "
+                f"`pa mcp prompts {escape(name)}`.[/dim]"
+            )
+
+
+# ---- info, resources, prompts --------------------------------------------------------------
+# ---- 信息、资源、提示模板 ----
+def _server_words(text: str, limit: int) -> str:
+    """Something the server wrote about itself: cleaned, shortened, and safe for the terminal.
+
+    服务器写的关于它自己的话：清理过、缩短过、在终端里安全。
+    """
+    return escape(clean_text(text, limit))
+
+
+@app.command("info")
+def info(name: NameArg) -> None:
+    """Connect to a server and show which parts of the protocol it speaks, and what you allow."""
+    with opened() as agent:
+        report = _look(agent, name)
+        facts = report.facts
+        cfg = agent.mcp.state_of(name)
+        assert cfg is not None
+        conf = cfg.config
+        yes, no = "[green]yes[/green]", "[dim]no[/dim]"
+        era = (
+            "2026-07-28 or newer: stateless, no handshake"
+            if facts.modern
+            else "older: with the `initialize` handshake"
+        )
+        rows = table("", "")
+        rows.add_row(
+            "server",
+            _server_words(" ".join(p for p in (facts.title or facts.name, facts.version) if p), 120)
+            or "-",
+        )
+        rows.add_row("protocol", f"{escape(facts.protocol)} ({era})")
+        offered = sum(1 for t in report.tools if t.offered)
+        rows.add_row(
+            "tools",
+            f"{len(report.tools)} listed, {offered} offered to the model" if facts.tools else no,
+        )
+        empty = "[dim]declared, nothing there[/dim]"
+        rows.add_row("resources", yes if report.has_resources else empty if facts.resources else no)
+        rows.add_row("prompts", yes if report.has_prompts else empty if facts.prompts else no)
+        rows.add_row("completions", yes if facts.completions else no)
+        rows.add_row("logging", yes if facts.logging else no)
+        if facts.list_changed:
+            how = "a change stream" if facts.modern and conf.listen else "notices"
+            rows.add_row(
+                "tells when lists change", f"{', '.join(sorted(facts.list_changed))} ({how})"
+            )
+        if facts.extensions:
+            rows.add_row(
+                "extensions", escape(", ".join(clean_text(e, 80) for e in facts.extensions))
+            )
+        console.print(rows)
+
+        allowed = table("what the server may ask of you", "")
+        allowed.add_row(
+            "questions",
+            "yes: put to you in chat" if conf.elicitation == "ask" else "off",
+        )
+        allowed.add_row(
+            "model replies",
+            "yes, one request at a time, only if you say so" if conf.sampling == "ask" else "off",
+        )
+        allowed.add_row("folders", ", ".join(conf.roots) if conf.roots else "none listed")
+        allowed.add_row(
+            "long-running tasks",
+            ("on" if facts.tasks else "not offered by this server") if conf.tasks else "off",
+        )
+        if conf.auth == "oauth":
+            allowed.add_row("sign-in", "signed in" if agent.mcp.signed_in(name) else "not yet")
+        console.print(allowed)
+        if facts.instructions:
+            say(
+                "[dim]The server's own instructions for using it (the model is not given these):[/dim]"
+            )
+            say(_server_words(facts.instructions, 1_200))
+
+
+@app.command("resources")
+def resources(name: NameArg) -> None:
+    """Connect to a server and list the resources (documents, records, files) it exposes."""
+    with opened() as agent:
+
+        async def work(conn: Connection) -> str:
+            if not conn.facts.resources:
+                return ""
+            listing = await conn.list_resources()
+            try:
+                templates = (await conn.list_resource_templates()).resource_templates
+            except Exception:
+                templates = []
+            return render_resources(
+                listing.resources, templates, next_cursor=listing.next_cursor, room=SHOWN_CHARS
+            )
+
+        _, text = _use(agent, name, work)
+        if not text:
+            say(f"{escape(name)} exposes no resources.")
+            return
+        say(escape(text))
+        say(f"[dim]Read one: `pa mcp read {escape(name)} ADDRESS`.[/dim]")
+
+
+@app.command("read")
+def read(
+    name: NameArg, uri: Annotated[str, typer.Argument(help="The resource's address.")]
+) -> None:
+    """Connect to a server and print one of its resources."""
+    with opened() as agent:
+
+        async def work(conn: Connection) -> str:
+            if not conn.facts.resources:
+                return ""
+            return render_contents(await conn.read_resource(uri), room=SHOWN_CHARS).text
+
+        _, text = _use(agent, name, work)
+        if not text:
+            fail(f"{name} exposes no resources.")
+        say(escape(text))
+
+
+@app.command("prompts")
+def prompts(name: NameArg) -> None:
+    """Connect to a server and list its prompt templates."""
+    with opened() as agent:
+
+        async def work(conn: Connection) -> str:
+            if not conn.facts.prompts:
+                return ""
+            found = await conn.list_prompts()
+            return render_prompts(found.prompts, next_cursor=found.next_cursor, room=SHOWN_CHARS)
+
+        _, text = _use(agent, name, work)
+        if not text:
+            say(f"{escape(name)} has no prompt templates.")
+            return
+        say(escape(text))
+        say(f"[dim]Fill one in: `pa mcp prompt {escape(name)} PROMPT --arg NAME=VALUE`.[/dim]")
+
+
+@app.command("prompt")
+def prompt(
+    name: NameArg,
+    prompt_name: Annotated[str, typer.Argument(help="The prompt template's name.")],
+    arg: Annotated[
+        list[str] | None, typer.Option("--arg", "-a", help="NAME=VALUE for the template.")
+    ] = None,
+) -> None:
+    """Connect to a server and show one prompt template, filled in."""
+    values: dict[str, str] = {}
+    for item in arg or []:
+        key, has_value, value = item.partition("=")
+        if not has_value or not key:
+            fail(f"An argument needs a value: {item} (NAME=VALUE).", code=USAGE)
+        values[key] = value
+    with opened() as agent:
+
+        async def work(conn: Connection) -> str:
+            if not conn.facts.prompts:
+                return ""
+            return render_prompt(
+                await conn.get_prompt(prompt_name, values or None), room=SHOWN_CHARS
+            ).text
+
+        _, text = _use(agent, name, work)
+        if not text:
+            fail(f"{name} has no prompt templates.")
+        say(escape(text))
+
+
+# ---- sign-in ------------------------------------------------------------------------------
+# ---- 登录 ----
+@app.command("login")
+def login(
+    name: NameArg,
+    no_browser: Annotated[
+        bool, typer.Option("--no-browser", help="Only print the address; do not open it.")
+    ] = False,
+) -> None:
+    """Sign in to a server that asks for OAuth (the browser opens; this waits for you)."""
+    with opened() as agent:
+        state = agent.mcp.state_of(name)
+        if state is None:
+            fail(f"No MCP server called {name}.", "See `pa mcp list`.")
+        assert state is not None
+        if state.config.auth != "oauth":
+            fail(
+                f"{name} does not sign in with OAuth.",
+                f'Add it with `pa mcp add {name} --url ADDRESS --oauth`, or set auth = "oauth".',
+            )
+
+        already = agent.mcp.signed_in(name)
+        shown: list[str] = []
+
+        def show(address: str) -> None:
+            shown.append(address)
+            say("Open this address to sign in (check that it is the service you expect):")
+            say(f"  {escape(address)}")
+            port = agent.mcp.config.oauth_port
+            say(
+                f"[dim]Waiting for you to finish in the browser (listening on 127.0.0.1:{port}) ...[/dim]"
+            )
+
+        async def go() -> Any:
+            try:
+                return await agent.mcp.login(name, show=show, open_browser=not no_browser)
+            finally:
+                await agent.stop_services()
+
+        if already:
+            say(f"Already signed in to {escape(name)}; checking that it still works ...")
+        else:
+            say(f"Signing in to {escape(name)} ...")
+        try:
+            facts = asyncio.run(go())
+        except Exception as exc:
+            from personal_agent.plugins.mcp_conn import describe_error  # the SDK loads only here
+
+            fail("Could not sign in:", escape(describe_error(exc, state.config.connect_timeout_s)))
+        who = _server_words(facts.title or facts.name, 80)
+        say(f"[green]Signed in[/green] to {escape(name)}{f' ({who})' if who else ''}.")
+        if already and not shown:
+            say(
+                f"[dim]The sign-in you had still works. To sign in as someone else, "
+                f"`pa mcp logout {escape(name)}` first.[/dim]"
+            )
+        say(
+            f"The sign-in is kept in {escape(str(agent.mcp.auth_file(name)))} (readable only by "
+            f"you). `pa mcp logout {escape(name)}` forgets it. Next: `pa mcp trust {escape(name)}`."
+        )
+
+
+@app.command("logout")
+def logout(name: NameArg) -> None:
+    """Forget the sign-in to a server."""
+    with opened() as agent:
+        if name not in agent.mcp.names():
+            fail(f"No MCP server called {name}.", "See `pa mcp list`.")
+        if agent.mcp.logout(name):
+            say(f"Forgot the sign-in to {escape(name)}.")
+        else:
+            say(f"There was no sign-in to {escape(name)}.")
 
 
 # ---- trust --------------------------------------------------------------------------------
@@ -187,6 +488,11 @@ def trust(name: NameArg, yes: Yes = False) -> None:
         report = _look(agent, name)
         reviewable = [t for t in report.tools if not t.filtered]
         if not reviewable:
+            if report.has_resources or report.has_prompts:
+                fail(
+                    f"{name} offers no tools to review, only resources or prompts.",
+                    'Set pin = "auto" for it in config.toml; they are fenced as outside content.',
+                )
             fail(f"{name} offers no tools to review (after your allow_tools/deny_tools).")
         pending = [t for t in reviewable if t.review is not Review.TRUSTED]
         if not pending:
@@ -259,6 +565,17 @@ def add(
             "--accept-first-listing", help="Trust the tools it lists on first connection."
         ),
     ] = False,
+    oauth: Annotated[
+        bool,
+        typer.Option("--oauth", help="The service signs you in with OAuth (then `pa mcp login`)."),
+    ] = False,
+    client_id: Annotated[
+        str | None,
+        typer.Option("--oauth-client-id", help="A client id the provider gave you, if any."),
+    ] = None,
+    scope: Annotated[
+        list[str] | None, typer.Option("--scope", help="An OAuth scope to ask for (repeatable).")
+    ] = None,
 ) -> None:
     """Add a server to config.toml. Its tools stay off until you review them."""
     entry: dict[str, Any] = {"name": name}
@@ -289,6 +606,14 @@ def add(
         entry["read_only"] = list(read_only)
     if auto:
         entry["pin"] = "auto"
+    if oauth:
+        entry["auth"] = "oauth"
+        if client_id:
+            entry["oauth_client_id"] = client_id
+        if scope:
+            entry["oauth_scopes"] = list(scope)
+    elif client_id or scope:
+        fail("--oauth-client-id and --scope need --oauth.", code=USAGE)
 
     with opened() as agent:
         try:
@@ -304,6 +629,8 @@ def add(
                 f"It reads {', '.join(referenced)} from {escape(str(agent.paths.env_file))}; "
                 "put the value(s) there."
             )
+        if oauth:
+            say(f"Next: `pa mcp login {escape(name)}` signs you in.")
         say(
             f"Next: `pa mcp tools {escape(name)}` shows what it offers, "
             f"`pa mcp trust {escape(name)}` reviews it and switches its tools on."

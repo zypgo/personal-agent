@@ -1,4 +1,4 @@
-"""The MCP hub: connects the owner's MCP servers and offers their tools like any other tool.
+"""The MCP hub: connects the owner's MCP servers and offers what they have like any other tool.
 
 What the hub does, and what it refuses to do:
 
@@ -8,33 +8,38 @@ What the hub does, and what it refuses to do:
 * The model sees a tool only while its definition is the one the owner reviewed (`McpPins`). A
   new or changed tool waits for `pa mcp trust`, because a description is text the model obeys.
 * Results are outside content: fenced as data, and a run that read one asks before acting.
-  Images and other binary content are left out.
+  Images and other binary content are left out. The same goes for what a server's resources and
+  prompts say (the `mcp_hub` tool): it is read, never obeyed.
 * Servers run with the owner's privileges and only the environment the owner listed. They are
   not sandboxed (the shell sandbox is for commands the model writes, not for programs the owner
   chose to run), and they can fail: a server that does not start or stops answering costs its own
   tools and a note to the model, never the run.
-* Sampling, elicitation and roots are not offered to servers, so a server cannot make the agent
-  call a model or ask questions on its own.
+* Protocol: the newest version both sides speak (2026-07-28 is stateless; older servers get the
+  `initialize` handshake), tools/resources/prompts with paging and change notices, long-running
+  tasks, and sign-in with OAuth. A server can *ask* for things (a question for the owner, a model
+  reply, folders). A question goes to the owner, and only while the owner is there; a model reply
+  and folders are off until the owner switches them on for that server (`mcp_input.py`).
 
 One hub belongs to one event loop (the connections do). Every place that runs a loop to its end
 calls `stop()` first; a hub that finds itself in another loop drops what it had and starts fresh.
 
-MCP 中枢：连接主人的 MCP 服务器，把它们的工具像别的工具一样提供出来。
+MCP 中枢：连接主人的 MCP 服务器，把它们有的东西像别的工具一样提供出来。
 
 中枢做什么，又拒绝做什么：
 
 * MCP 服务器的工具注册为 `mcp__<server>__<tool>`，和每个内置工具一样，经过同一个 `ToolGuard`：策略、
-  审批、审计、超时、
-输出限制。守卫没有允许的事，绝不会去问服务器。
+  审批、审计、超时、输出限制。守卫没有允许的事，绝不会去问服务器。
 * 只有工具的定义，和主人审阅过的那份一致时（`McpPins`），模型才看得到这个工具。新增的或改过的工具要
-  等 `pa mcp trust`，
-因为描述是模型会服从的文字。
+  等 `pa mcp trust`，因为描述是模型会服从的文字。
 * 结果是外部内容：围起来当数据，读过一个结果的运行，在行动之前要先问。图片和其他二进制内容一律不要。
+  服务器的资源和提示模板说的话也一样（`mcp_hub` 工具）：只读，绝不服从。
 * 服务器以主人的权限运行，只带主人列出的环境变量。它们没有沙箱（shell 沙箱是给模型写的命令用的，不是
-  给主人选择运行的程序用的），
-而且它们会出故障：一个起不来或不再应答的服务器，损失的是它自己的工具和给模型的一条说明，绝不是整次运
-行。
-* 不向服务器提供 sampling、elicitation 和 roots，所以服务器没法让 agent 去调用模型，或者自己提问。
+  给主人选择运行的程序用的），而且它们会出故障：一个起不来或不再应答的服务器，损失的是它自己的工具和
+  给模型的一条说明，绝不是整次运行。
+* 协议：双方都会说的最新版本（2026-07-28 是无状态的；更老的服务器走 `initialize` 握手）、带翻页和变更
+  通知的工具/资源/提示模板、长时间运行的任务、以及 OAuth 登录。服务器可以*要*东西（问主人一个问题、要
+  一次模型回复、要文件夹）。问题只会送到主人那里，而且只在主人在场时；模型回复和文件夹是关的，直到主人
+  给那个服务器打开（`mcp_input.py`）。
 
 一个中枢属于一个事件循环（连接就是这样）。每个把事件循环跑到底的地方，都要先调用 `stop()`；发现自己
 处在另一个循环里的中枢，会丢掉原来的东西，重新开始。
@@ -45,21 +50,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import httpx2
 from agents import FunctionTool
-from agents.mcp import (
-    MCPServer,
-    MCPServerManager,
-    MCPServerSse,
-    MCPServerStdio,
-    MCPServerStreamableHttp,
-)
-from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import MCPError
 
 from personal_agent.clock import Clock
@@ -68,6 +66,21 @@ from personal_agent.db import Database
 from personal_agent.harness.instructions import wrap_untrusted
 from personal_agent.parsing import loads_json
 from personal_agent.paths import Paths
+from personal_agent.plugins import mcp_auth, mcp_tool
+from personal_agent.plugins.mcp_conn import (
+    ClientConnection,
+    Connection,
+    Handlers,
+    McpStartError,
+    NeedsLogin,
+    ServerFacts,
+    describe_error,
+    http_transport,
+    sse_transport,
+    stdio_params,
+    stdio_transport,
+    unwrap,
+)
 from personal_agent.plugins.mcp_convert import (
     describe,
     matches_any,
@@ -75,24 +88,39 @@ from personal_agent.plugins.mcp_convert import (
     public_name,
     render_result,
 )
+from personal_agent.plugins.mcp_input import (
+    ACTIVE,
+    MAX_QUESTIONS,
+    ActiveCall,
+    Asker,
+    Broker,
+    Sampler,
+)
 from personal_agent.plugins.mcp_pins import Definition, McpPins, Review, definition_of, digest_of
+from personal_agent.plugins.mcp_tasks import ProductResult, TasksExtension
 from personal_agent.security.audit import safe_args
 from personal_agent.security.redact import known_secret_values, redact, register_secret_envs
 from personal_agent.tools.base import Category, ToolDef, ToolRegistry, ToolResult
 
+__all__ = [
+    "McpHub",
+    "McpStartError",
+    "ServerFactory",
+    "ServerReport",
+    "ServerState",
+    "ServerSummary",
+    "Settings",
+    "ToolInfo",
+    "default_server_factory",
+    "describe_error",
+]
+
 log = logging.getLogger(__name__)
 
 MAX_BACKOFF_S = 600.0
-CLEANUP_TIMEOUT_S = 10.0
-MAX_LIST_PAGES = 20
+LOOK_S = 10.0
+"""The most a look at a server's resources or prompts may take."""
 LOG_TAIL_BYTES = 4_000
-
-
-class McpStartError(Exception):
-    """A server could not be started; the message says why, in words for the owner.
-
-    一个服务器没能启动；消息里用写给主人看的话说明原因。
-    """
 
 
 @dataclass(frozen=True)
@@ -107,66 +135,48 @@ class Settings:
     log_path: Path
     args: list[str] = field(default_factory=list)
     url: str = ""
+    auth: httpx2.Auth | None = field(default=None, repr=False)
+    """Signs the requests of a server that asks for OAuth (`auth = "oauth"`)."""
 
 
-ServerFactory = Callable[[McpServerConfig, Settings], MCPServer]
+ServerFactory = Callable[[McpServerConfig, Settings, Handlers], Connection]
+"""Makes the connection to one server. Tests bring their own."""
 
 
-# ---- creating the SDK's server objects -------------------------------------------------------
-# ---- 创建 SDK 的服务器对象 ----
-@asynccontextmanager
-async def _streams_with_log(params: Any, log_path: Path) -> AsyncIterator[Any]:
-    """The program's own messages (stderr) go to a private log file, not over the chat.
-
-    程序自己的消息（stderr）写进一个私有的日志文件，而不是通过聊天发出去。
-    """
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    # Appending, so that `logs.trim_logs` can cut a long log down without the program that writes to
-    # it carrying on at the old length (which would leave a hole of nothing before its next line).
-    # 用追加的方式，这样 `logs.trim_logs` 就能把一个很长的日志裁短，而写它的程序不会还按原来的长度继
-    # 续写（那样会在它的下一行之前留下一片空白）。
-    descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8", errors="replace") as errlog:
-        async with stdio_client(params, errlog=errlog) as streams:
-            yield streams
-
-
-class _LoggedStdio(MCPServerStdio):
-    def __init__(self, *args: Any, log_path: Path, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._log_path = log_path
-
-    def create_streams(self) -> AbstractAsyncContextManager[Any]:
-        return _streams_with_log(self.params, self._log_path)
-
-
-def default_server_factory(cfg: McpServerConfig, settings: Settings) -> MCPServer:
+def default_server_factory(
+    cfg: McpServerConfig, settings: Settings, handlers: Handlers
+) -> Connection:
     session_timeout = max(cfg.call_timeout_s, cfg.connect_timeout_s)
-    common: dict[str, Any] = {
-        "name": cfg.name,
-        "cache_tools_list": False,
-        "client_session_timeout_seconds": session_timeout,
-        "max_list_pages": MAX_LIST_PAGES,
-        # A tool call may have had an effect: it is never repeated behind the model's back.
-        # 一次工具调用可能已经产生了影响：绝不会在模型背后重复执行它。
-        "max_retry_attempts": 0,
-    }
+    target: Any
     if cfg.transport == "stdio":
-        params: dict[str, Any] = {"command": cfg.command, "args": settings.args}
-        if settings.env:
-            params["env"] = settings.env
-        if cfg.cwd:
-            params["cwd"] = os.path.expanduser(cfg.cwd)
-        return _LoggedStdio(params, log_path=settings.log_path, **common)
-    http: dict[str, Any] = {
-        "url": settings.url,
-        "headers": settings.headers or None,
-        "timeout": session_timeout,
-        "sse_read_timeout": max(300.0, session_timeout),
-    }
-    if cfg.transport == "sse":
-        return MCPServerSse(http, **common)  # type: ignore[arg-type]
-    return MCPServerStreamableHttp(http, **common)  # type: ignore[arg-type]
+        target = stdio_transport(
+            stdio_params(cfg.command or "", settings.args, settings.env, cfg.cwd),
+            settings.log_path,
+        )
+    elif cfg.transport == "sse":
+        target = sse_transport(
+            settings.url,
+            headers=settings.headers or None,
+            timeout_s=session_timeout,
+            auth=settings.auth,
+        )
+    else:
+        target = http_transport(
+            settings.url,
+            headers=settings.headers or None,
+            timeout_s=session_timeout,
+            auth=settings.auth,
+        )
+    return ClientConnection(
+        target,
+        name=cfg.name,
+        mode=cfg.protocol,
+        handlers=handlers,
+        connect_timeout_s=cfg.connect_timeout_s,
+        call_timeout_s=session_timeout,
+        log_level=cfg.log_level or None,
+        listen=cfg.listen,
+    )
 
 
 # ---- state the hub keeps per server ------------------------------------------------------------
@@ -201,8 +211,13 @@ class ServerState:
     config: McpServerConfig
     status: str = "stopped"  # stopped | connected | failed | review
     error: str = ""
-    server: MCPServer | None = None
-    manager: MCPServerManager | None = None
+    conn: Connection | None = None
+    facts: ServerFacts = field(default_factory=ServerFacts)
+    has_resources: bool = False
+    """It really has resources (or templates) to read, not only the ability to have them."""
+    has_prompts: bool = False
+    """It really has prompt templates, not only the ability to have them."""
+    needs_login: bool = False
     failures: int = 0
     retry_at: float = 0.0
     listed_at: float = 0.0
@@ -212,6 +227,8 @@ class ServerState:
     """Fingerprint of the reviewed set the tools were last judged against."""
     raw_tools: list[Any] = field(default_factory=list)
     tools: list[ToolInfo] = field(default_factory=list)
+    calls: list[ActiveCall] = field(default_factory=list)
+    """Tool calls in flight to this server, oldest first."""
 
 
 @dataclass(frozen=True)
@@ -222,6 +239,10 @@ class ServerReport:
     error: str
     tools: list[ToolInfo]
     log_tail: str = ""
+    facts: ServerFacts = field(default_factory=ServerFacts)
+    needs_login: bool = False
+    has_resources: bool = False
+    has_prompts: bool = False
 
 
 @dataclass(frozen=True)
@@ -237,23 +258,43 @@ class ServerSummary:
     enabled: bool
     pin: str
     reviewed_tools: int
+    auth: str = "none"
+    signed_in: bool = False
 
 
-def describe_error(exc: BaseException | None, timeout: float) -> str:
-    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        exc = exc.exceptions[0]
-    if exc is None:
-        return "it could not be started"
-    if isinstance(exc, TimeoutError):
-        return f"it did not answer within {timeout:g} seconds"
-    if isinstance(exc, asyncio.CancelledError):
-        return f"it did not finish starting within {timeout:g} seconds"
-    if isinstance(exc, FileNotFoundError):
-        return f"the program was not found ({exc})"
-    if isinstance(exc, McpStartError):
-        return str(exc)
-    text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
-    return f"{type(exc).__name__}: {text}"[:300]
+async def _is_there(find: Callable[[], Awaitable[bool]]) -> bool:
+    """Whether `find` turns something up. When it cannot be told, yes: the model may try.
+
+    `find` 是否找到了什么。看不出来的时候，算有：模型可以试一试。
+    """
+    try:
+        return await asyncio.wait_for(find(), LOOK_S)
+    except Exception:
+        return True
+
+
+def _extender(scope: asyncio.Timeout, cap: float) -> Callable[[float], None]:
+    """Gives a call more time, at most `cap` seconds in all.
+
+    给一次调用多加一点时间，总共最多 `cap` 秒。
+    """
+    granted = 0.0
+
+    def extend(seconds: float) -> None:
+        nonlocal granted
+        room = min(max(0.0, seconds), cap - granted)
+        if room <= 0:
+            return
+        when = scope.when()
+        if when is None:
+            return
+        try:
+            scope.reschedule(when + room)
+        except RuntimeError:
+            return  # it has already run out / 已经到时间了
+        granted += room
+
+    return extend
 
 
 class McpHub:
@@ -275,10 +316,15 @@ class McpHub:
         self.registry = registry
         self.runtime = runtime
         self.pins = McpPins(db, clock)
+        self.asker: Asker | None = None
+        """Whoever puts a server's question to the owner (set once the app exists)."""
+        self.sampler: Sampler | None = None
+        """Whoever writes the model reply a server asks for."""
         self._environ = environ if environ is not None else os.environ
         self._factory = factory or default_server_factory
         self._states = {s.name: ServerState(s) for s in config.servers}
         self._registered: dict[str, tuple[str, str, str]] = {}
+        self._meta: tuple[str, ...] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._lock: asyncio.Lock | None = None
         register_secret_envs(name for s in config.servers for name in s.referenced_env())
@@ -291,6 +337,13 @@ class McpHub:
 
     def names(self) -> list[str]:
         return list(self._states)
+
+    def auth_file(self, name: str) -> Path:
+        return mcp_auth.token_file(self.paths.auth_dir, name)
+
+    def signed_in(self, name: str) -> bool:
+        cfg = self._state(name).config
+        return cfg.auth == "oauth" and mcp_auth.FileTokenStorage(self.auth_file(name)).signed_in()
 
     def summaries(self) -> list[ServerSummary]:
         out = []
@@ -307,6 +360,8 @@ class McpHub:
                     enabled=cfg.enabled and self.config.enabled,
                     pin=cfg.pin,
                     reviewed_tools=self.pins.count(cfg.name),
+                    auth=cfg.auth,
+                    signed_in=self.signed_in(cfg.name),
                 )
             )
         return out
@@ -353,7 +408,7 @@ class McpHub:
             return
         if self._loop is not asyncio.get_running_loop():
             # 另一个循环的连接，在这里关不掉
-            self._bind()  # connections of another loop cannot be closed from here
+            self._bind()  # connections of another event loop cannot be closed from here
             self._loop = None
             return
         assert self._lock is not None
@@ -379,7 +434,12 @@ class McpHub:
             if not st.config.enabled:
                 continue
             name = st.config.name
-            if st.status == "failed":
+            if st.status == "failed" and st.needs_login:
+                notes.append(
+                    f"MCP server '{name}' needs the owner to sign in; its tools are not offered "
+                    f"in this run (`pa mcp login {name}`)."
+                )
+            elif st.status == "failed":
                 notes.append(
                     f"MCP server '{name}' is not available; its tools are not offered in this run. "
                     f"The owner can inspect it with `pa mcp tools {name}`."
@@ -405,6 +465,37 @@ class McpHub:
         if st is None or st.status != "connected":
             return f"the MCP server {name!r} is not connected"
         return None
+
+    def state_of(self, name: str) -> ServerState | None:
+        return self._states.get(name)
+
+    def states(self) -> list[ServerState]:
+        return list(self._states.values())
+
+    def usable(
+        self, name: str, profile: str | None, need: str | None = None
+    ) -> tuple[ServerState, Connection] | str:
+        """The server and its connection, or why the model cannot use it right now (in words for
+        the model: the names are the owner's own).
+
+        服务器和它的连接，或者模型现在为什么用不了它（用写给模型看的话；名字是主人自己起的）。
+        """
+        st = self._states.get(name)
+        if st is None:
+            return f"there is no MCP server called {name!r} (servers: {', '.join(self._states) or 'none'})."
+        cfg = st.config
+        if st.status != "connected" or not cfg.enabled or st.conn is None:
+            return f"the MCP server {name!r} is not connected right now."
+        if profile is not None and profile not in cfg.profiles:
+            return f"the MCP server {name!r} is not open to this kind of run."
+        if need in ("resources", "prompts") and not cfg.resources:
+            return f"resources and prompts are switched off for {name!r}."
+        if need and not getattr(st.facts, need):
+            return f"{name!r} does not offer {need}."
+        return st, st.conn
+
+    def any_beyond_tools(self) -> bool:
+        return any(self.beyond_tools(st) for st in self._states.values())
 
     # ---- the owner-facing interface (`pa mcp`) -----------------------------------------------
     # ---- 面向主人的接口（`pa mcp`） ----
@@ -443,6 +534,66 @@ class McpHub:
     def report(self, name: str) -> ServerReport:
         return self._report(self._state(name))
 
+    async def login(
+        self, name: str, *, show: Callable[[str], None], open_browser: bool = True
+    ) -> ServerFacts:
+        """Sign in to a server that asks for OAuth: the one place where a browser is involved, and
+        where the owner is waited for. The tokens are kept for `auth_file(name)`.
+
+        登录一个要求 OAuth 的服务器：整个产品里唯一会牵涉浏览器、并且会等主人的地方。令牌保存在
+        `auth_file(name)` 里。
+        """
+        cfg = self._state(name).config
+        if cfg.auth != "oauth":
+            raise McpStartError('this server does not sign in with OAuth (`auth = "oauth"`)')
+        async with mcp_auth.LoopbackCallback(self.config.oauth_port) as callback:
+            interactive = mcp_auth.Interactive(show, callback, open_browser)
+            settings = self._resolve(cfg, interactive)
+            wait = callback.wait_s + cfg.connect_timeout_s
+            conn = ClientConnection(
+                http_transport(
+                    settings.url,
+                    headers=settings.headers or None,
+                    timeout_s=cfg.connect_timeout_s,
+                    auth=settings.auth,
+                )
+                if cfg.transport != "sse"
+                else sse_transport(
+                    settings.url,
+                    headers=settings.headers or None,
+                    timeout_s=cfg.connect_timeout_s,
+                    auth=settings.auth,
+                ),
+                name=cfg.name,
+                mode=cfg.protocol,
+                connect_timeout_s=wait,
+                call_timeout_s=cfg.call_timeout_s,
+                listen=False,
+            )
+            try:
+                await conn.start()
+                return conn.facts
+            finally:
+                await conn.aclose(force=True)
+
+    def logout(self, name: str) -> bool:
+        """Forget the sign-in to a server. True if there was one.
+
+        忘掉对一个服务器的登录。原来有登录就返回 True。
+        """
+        self._state(name)
+        return mcp_auth.FileTokenStorage(self.auth_file(name)).clear()
+
+    def connection(self, name: str) -> Connection:
+        """The live connection to a server `inspect` just connected to (for `pa mcp resources`).
+
+        `inspect` 刚连上的那个服务器的、活着的连接（给 `pa mcp resources` 用）。
+        """
+        st = self._state(name)
+        if st.conn is None or st.status != "connected":
+            raise McpStartError(st.error or "it is not connected")
+        return st.conn
+
     # ---- connecting ------------------------------------------------------------------------
     def _state(self, name: str) -> ServerState:
         try:
@@ -457,9 +608,10 @@ class McpHub:
         if self._loop is not None:
             log.warning("MCP connections belonged to another event loop; starting afresh")
             for state in self._states.values():
-                state.server = state.manager = None
+                state.conn = None
                 state.status = "stopped"
                 state.tools = []
+                state.calls = []
             self._unregister_all()
         self._loop = loop
         self._lock = asyncio.Lock()
@@ -472,6 +624,10 @@ class McpHub:
             error=st.error,
             tools=list(st.tools),
             log_tail=self.log_tail(st.config.name) if st.config.transport == "stdio" else "",
+            facts=st.facts,
+            needs_login=st.needs_login,
+            has_resources=st.has_resources,
+            has_prompts=st.has_prompts,
         )
 
     async def _ensure(self, st: ServerState, now: float) -> None:
@@ -479,11 +635,14 @@ class McpHub:
             if self.pins.fingerprint(st.config.name) != st.pins_seen:
                 # 主人审阅了点什么
                 st.tools = self._classify(st, st.raw_tools)  # the owner reviewed something
-            if st.suspect or now - st.listed_at >= self.config.refresh_s:
+            changed = st.conn.changes() if st.conn is not None else set()
+            if st.suspect or "tools" in changed or now - st.listed_at >= self.config.refresh_s:
                 try:
-                    await self._relist(st, now)
+                    await self._relist(st, now, fresh=st.suspect or "tools" in changed)
                 except Exception as exc:
                     await self._fail(st, now, exc)
+            elif changed:
+                await self._look_beyond(st)
             return
         if now < st.retry_at:
             return
@@ -496,61 +655,182 @@ class McpHub:
 
     async def _connect(self, st: ServerState, now: float) -> None:
         cfg = st.config
+        settings: Settings | None = None
         try:
             settings = self._resolve(cfg)
-            server = self._factory(cfg, settings)
-            manager = MCPServerManager(
-                [server],
-                connect_timeout_seconds=cfg.connect_timeout_s,
-                cleanup_timeout_seconds=CLEANUP_TIMEOUT_S,
-                drop_failed_servers=True,
-                strict=False,
-                # 每个连接都在一个任务里，从头到尾
-                connect_in_parallel=True,  # every connection lives in one task from start to end
-            )
-            await manager.connect_all()
-            if server not in manager.active_servers:
-                error = manager.errors.get(server)
-                await self._cleanup(manager)
-                raise McpStartError(describe_error(error, cfg.connect_timeout_s))
-            st.server, st.manager = server, manager
-            await self._relist(st, now)
+            conn = self._factory(cfg, settings, self._handlers(cfg))
+            await conn.start()
+            st.conn = conn
+            st.facts = conn.facts
+            await self._relist(st, now, fresh=True)
         except asyncio.CancelledError:
             await self._drop(st)
             raise
         except Exception as exc:
-            await self._fail(st, now, exc)
+            login = bool(getattr(settings.auth if settings else None, "login_needed", False))
+            await self._fail(st, now, exc, login=login)
             return
         st.status = "connected"
         st.failures = 0
         st.error = ""
+        st.needs_login = False
         st.retry_at = 0.0
 
-    def _resolve(self, cfg: McpServerConfig) -> Settings:
+    def _resolve(
+        self, cfg: McpServerConfig, interactive: mcp_auth.Interactive | None = None
+    ) -> Settings:
         def expand(value: str) -> str:
             for ref in ENV_REFERENCE.findall(value):
                 if not self._environ.get(ref):
                     raise McpStartError(f"{ref} is not set (put it in {self.paths.env_file})")
             return ENV_REFERENCE.sub(lambda m: self._environ[m.group(1)], value)
 
+        url = expand(cfg.url or "")
+        auth: httpx2.Auth | None = None
+        if cfg.auth == "oauth":
+            storage = mcp_auth.FileTokenStorage(
+                self.auth_file(cfg.name),
+                client_id=cfg.oauth_client_id,
+                port=self.config.oauth_port,
+            )
+            auth = mcp_auth.build_provider(
+                cfg, url=url, storage=storage, port=self.config.oauth_port, interactive=interactive
+            )
         return Settings(
             env={key: expand(value) for key, value in cfg.env.items()},
             headers={key: expand(value) for key, value in cfg.headers.items()},
             log_path=self.log_path(cfg.name),
             args=[expand(arg) for arg in cfg.args],
-            url=expand(cfg.url or ""),
+            url=url,
+            auth=auth,
         )
 
-    async def _relist(self, st: ServerState, now: float) -> None:
-        assert st.server is not None
-        tools = await asyncio.wait_for(st.server.list_tools(), st.config.connect_timeout_s)
+    # ---- what a server may ask for -------------------------------------------------------------
+    # ---- 服务器可以要什么 ----
+    def _handlers(self, cfg: McpServerConfig) -> Handlers:
+        name = cfg.name
+        broker = Broker(
+            cfg,
+            find=lambda: self.active_call(name),
+            asker=self.asker,
+            sampler=self.sampler,
+            log_path=self.log_path(name),
+            environ=self._environ,
+        )
+        handlers = broker.handlers()
+        if cfg.tasks:
+            handlers.extensions.append(
+                TasksExtension(
+                    server=name,
+                    wait_s=cfg.task_wait_s,
+                    extend=lambda seconds: self._extend(name, seconds),
+                )
+            )
+        return handlers
+
+    def active_call(self, server: str) -> ActiveCall | None:
+        """The call that what a server is asking right now belongs to: the one this task is making
+        (2026-07-28), or else the newest in flight to that server (older connections answer from
+        another task).
+
+        服务器此刻的提问属于哪次调用：这个任务正在做的那次（2026-07-28），否则是飞往该服务器的最新一
+        次（更老的连接是在另一个任务里应答的）。
+        """
+        call = ACTIVE.get()
+        if call is not None and call.server == server:
+            return call
+        st = self._states.get(server)
+        return st.calls[-1] if st is not None and st.calls else None
+
+    def _extend(self, server: str, seconds: float) -> None:
+        call = self.active_call(server)
+        if call is not None:
+            call.extend(seconds)
+
+    def extra_s(self, st: ServerState) -> float:
+        """The most time a call may be given on top of its own limit: waiting for the owner, and
+        waiting for a task the server started.
+
+        一次调用在自己的时限之外，最多还可以得到多少时间：等主人，以及等服务器启动的任务。
+        """
+        cfg = st.config
+        asks = self.asker is not None and (cfg.elicitation == "ask" or cfg.sampling == "ask")
+        return (MAX_QUESTIONS * cfg.elicit_wait_s if asks else 0.0) + (
+            cfg.task_wait_s if st.facts.tasks else 0.0
+        )
+
+    def new_call(self, st: ServerState, tool: str, context: Any) -> ActiveCall:
+        run = getattr(context, "context", None)
+        return ActiveCall(
+            server=st.config.name,
+            tool=tool,
+            run=run if hasattr(run, "origin") else None,
+            call_id=str(getattr(context, "tool_call_id", "") or ""),
+        )
+
+    @asynccontextmanager
+    async def running(self, st: ServerState, call: ActiveCall) -> AsyncIterator[ActiveCall]:
+        """Time a call: its own limit, plus what it spends waiting for the owner (up to `extra_s`).
+
+        给一次调用计时：它自己的时限，加上它等主人所花的时间（最多 `extra_s`）。
+        """
+        st.calls.append(call)
+        token = ACTIVE.set(call)
+        try:
+            async with asyncio.timeout(st.config.call_timeout_s) as scope:
+                call.extend = _extender(scope, self.extra_s(st))
+                yield call
+        finally:
+            ACTIVE.reset(token)
+            if call in st.calls:
+                st.calls.remove(call)
+
+    # ---- connections coming and going ------------------------------------------------------------
+    async def _relist(self, st: ServerState, now: float, *, fresh: bool = False) -> None:
+        assert st.conn is not None
+        tools = await asyncio.wait_for(st.conn.list_tools(fresh=fresh), st.config.connect_timeout_s)
         st.raw_tools = list(tools)
         st.tools = self._classify(st, st.raw_tools)
         st.listed_at = now
         st.suspect = False
+        await self._look_beyond(st)
 
-    async def _fail(self, st: ServerState, now: float, exc: BaseException) -> None:
+    async def _look_beyond(self, st: ServerState) -> None:
+        """See what a server really has besides tools. Saying it can have resources and prompts
+        costs a server nothing (the SDK's own servers always say so), so the model is offered the
+        `mcp_hub` tool for what is there, not for what is claimed. Where that cannot be told, it
+        is taken to be there: the model may try.
+
+        看一个服务器除了工具真正有什么。声称可以有资源和提示模板，对服务器没有任何代价（SDK 自己的服务
+        器总是这么说），所以提供 `mcp_hub` 工具，是因为有东西在那里，而不是因为它声称有。看不出来的，就
+        当作有：模型可以试一试。
+        """
+        conn, facts = st.conn, st.facts
+        st.has_resources = st.has_prompts = False
+        if conn is None or not st.config.resources:
+            return
+
+        async def resources() -> bool:
+            if (await conn.list_resources(None)).resources:
+                return True
+            try:
+                return bool((await conn.list_resource_templates()).resource_templates)
+            except Exception:
+                return False  # many servers have none, and say so by refusing  # 许多服务器没有，用拒绝来表示
+
+        async def prompts() -> bool:
+            return bool((await conn.list_prompts(None)).prompts)
+
+        if facts.resources:
+            st.has_resources = await _is_there(resources)
+        if facts.prompts:
+            st.has_prompts = await _is_there(prompts)
+
+    async def _fail(
+        self, st: ServerState, now: float, exc: BaseException, *, login: bool = False
+    ) -> None:
         st.failures += 1
+        st.needs_login = login or isinstance(unwrap(exc), NeedsLogin)
         text = describe_error(exc, st.config.connect_timeout_s)
         st.error = redact(text, known_secret_values(self._environ))
         st.status = "failed"
@@ -561,16 +841,12 @@ class McpHub:
         await self._drop(st)
 
     async def _drop(self, st: ServerState) -> None:
-        manager, st.manager, st.server = st.manager, None, None
-        if manager is not None:
-            await self._cleanup(manager)
-
-    @staticmethod
-    async def _cleanup(manager: MCPServerManager) -> None:
-        try:
-            await asyncio.wait_for(manager.cleanup_all(), CLEANUP_TIMEOUT_S + 5)
-        except Exception as exc:
-            log.warning("could not close an MCP server cleanly: %s", describe_error(exc, 0))
+        conn, st.conn = st.conn, None
+        if conn is not None:
+            try:
+                await conn.aclose()
+            except Exception as exc:
+                log.warning("could not close an MCP server cleanly: %s", describe_error(exc, 0))
 
     # ---- deciding what is offered ------------------------------------------------------------
     # ---- 决定提供什么 ----
@@ -669,17 +945,56 @@ class McpHub:
                 info.withheld = "its name clashes with another tool"
                 continue
             self._registered[name] = (st.config.name, info.name, info.digest)
+        self._sync_meta()
+
+    def _sync_meta(self) -> None:
+        """The `mcp_hub` tool exists while some connected server has resources, prompts or tasks to
+        offer, and is open to the kinds of run those servers are.
+
+        只要有连着的服务器提供资源、提示模板或任务，`mcp_hub` 工具就存在，并且对这些服务器所对应的运
+        行类型开放。
+        """
+        profiles: set[str] = set()
+        for st in self._states.values():
+            if self.beyond_tools(st):
+                profiles.update(st.config.profiles)
+        wanted = tuple(sorted(profiles)) if profiles else None
+        if wanted == self._meta:
+            return
+        if self._meta is not None:
+            self.registry.unregister(mcp_tool.NAME)
+            self._meta = None
+        if wanted is not None:
+            try:
+                self.registry.register(mcp_tool.build(self, frozenset(wanted)))
+            except ValueError:
+                log.warning("the %s tool clashes with another tool and is skipped", mcp_tool.NAME)
+                return
+            self._meta = wanted
+
+    def beyond_tools(self, st: ServerState) -> bool:
+        """The server is connected, switched on, and has resources, prompts or tasks to offer.
+
+        服务器连着、开着，并且有资源、提示模板或任务可以提供。
+        """
+        cfg = st.config
+        if st.status != "connected" or not cfg.enabled:
+            return False
+        return st.facts.tasks or (cfg.resources and (st.has_resources or st.has_prompts))
 
     def _unregister_all(self) -> None:
         for name in self._registered:
             self.registry.unregister(name)
         self._registered.clear()
+        if self._meta is not None:
+            self.registry.unregister(mcp_tool.NAME)
+            self._meta = None
 
     def _tool_def(self, cfg: McpServerConfig, info: ToolInfo) -> ToolDef:
         hub, server_name, tool_name = self, cfg.name, info.name
 
-        async def invoke(_context: Any, raw_args: str) -> ToolResult:
-            return await hub._call(server_name, tool_name, raw_args)
+        async def invoke(context: Any, raw_args: str) -> ToolResult:
+            return await hub._call(context, server_name, tool_name, raw_args)
 
         tool = FunctionTool(
             name=info.public,
@@ -698,15 +1013,141 @@ class McpHub:
             detail=lambda args: safe_args(args),
             review=lambda args: safe_args(args),
             available=lambda _app: hub.unavailable(server_name),
-            timeout=lambda _app, _args: cfg.call_timeout_s + 5,
+            timeout=lambda _app, _args: hub.limit_s(server_name),
         )
 
+    def limit_s(self, name: str) -> float:
+        """How long the guard lets one call to this server run, all told.
+
+        守卫让一次飞往这个服务器的调用最多运行多久，总共。
+        """
+        st = self._states.get(name)
+        if st is None:
+            return 65.0
+        return st.config.call_timeout_s + 5 + self.extra_s(st)
+
     # ---- calling ------------------------------------------------------------------------------
-    async def _call(self, server_name: str, tool_name: str, raw_args: str) -> ToolResult:
+    def room(self) -> int:
+        """How much of a result may be shown: the tool output limit, less what the fence takes.
+
+        一个结果最多可以显示多少：工具输出的上限，减去围栏占的部分。
+        """
+        return max(500, self.runtime.tool_output_chars - 800)
+
+    @staticmethod
+    def with_notes(call: ActiveCall, text: str) -> str:
+        """What happened to the server's own requests (a question put to the owner, say) goes in
+        front, in the product's words, so the model can explain why the result is what it is.
+
+        服务器自己的请求遇到了什么（比如向主人提了一个问题）写在前面，用产品自己的话，这样模型就能解释
+        结果为什么是这样。
+        """
+        return "\n".join([*call.notes, "", text]) if call.notes else text
+
+    def answer(self, st: ServerState, label: str, call: ActiveCall, result: Any) -> ToolResult:
+        """A result from a server, as the model gets it.
+
+        一个来自服务器的结果，模型拿到的样子。
+        """
+        cfg = st.config
+        rendered = render_result(result, room=self.room())
+        text = rendered.text
+        if isinstance(result, ProductResult):
+            # Written by this client, not by the server: there is nothing to fence.
+            # 是这个客户端写的，不是服务器写的：没有什么要围起来的。
+            return ToolResult(self.with_notes(call, text), error=rendered.is_error)
+        if cfg.taints:
+            text = wrap_untrusted(text, f"mcp:{cfg.name}")
+        if rendered.is_error:
+            return ToolResult(
+                self.with_notes(call, f"The tool {label} reported a failure:\n{text}"),
+                error=True,
+                untrusted=cfg.taints,
+            )
+        # Keep the established readable prefix for string-only callers; the guard uses metadata.
+        # 为只处理字符串的调用方，保留已经确立的可读前缀；守卫用的是元数据。
+        body = f"Result: {text}" if text.startswith("Error") else text
+        return ToolResult(self.with_notes(call, body), untrusted=cfg.taints)
+
+    def fenced(self, st: ServerState, call: ActiveCall, text: str) -> ToolResult:
+        """Text a server wrote (a resource, a prompt, a listing), shown as outside content.
+
+        服务器写的文字（一个资源、一个提示模板、一份清单），作为外部内容展示。
+        """
+        if st.config.taints:
+            text = wrap_untrusted(text, f"mcp:{st.config.name}")
+        return ToolResult(self.with_notes(call, text), untrusted=st.config.taints)
+
+    def failure(
+        self, st: ServerState, label: str, call: ActiveCall, exc: BaseException
+    ) -> ToolResult:
+        """What the model hears when a call did not come back with a result.
+
+        一次调用没有带回结果时，模型听到的内容。
+        """
+        cfg = st.config
+        if isinstance(exc, TimeoutError):
+            st.suspect = True
+            return ToolResult(
+                self.with_notes(
+                    call,
+                    f"Error: {label} did not answer within {cfg.call_timeout_s:g} "
+                    "seconds. It may have partly run; check the current state before trying again.",
+                ),
+                error=True,
+            )
+        st.suspect = True
+        if st.needs_login or isinstance(unwrap(exc), NeedsLogin):
+            # Not the server's words: its provider ended the sign-in. (The connection says so
+            # itself; a call in flight would only have heard "Connection closed".) The owner is
+            # told on the next look as well.
+            # 不是服务器的话：它的提供方结束了登录。（连接自己会这么说；飞行中的调用本来只会听到
+            # “Connection closed”。）下一次查看时，主人也会被告知。
+            st.needs_login = True
+            return ToolResult(
+                self.with_notes(
+                    call,
+                    f"Error: {cfg.name} needs the owner to sign in again "
+                    f"(`pa mcp login {cfg.name}`).",
+                ),
+                error=True,
+            )
+        if isinstance(exc, MCPError):
+            # JSON-RPC errors are authored by the server. Preserve a bounded useful explanation,
+            # but give it the same trust boundary as a regular MCP result, even though it failed.
+            # JSON-RPC 错误是服务器写的。保留一段有界而有用的说明，但给它和普通 MCP 结果同样的信任边
+            # 界，哪怕它是失败的。
+            text = describe_error(exc, cfg.call_timeout_s)
+            if cfg.taints:
+                text = wrap_untrusted(text, f"mcp:{cfg.name}")
+            return ToolResult(
+                self.with_notes(
+                    call, f"Error: the server {label} reported a protocol error:\n{text}"
+                ),
+                error=True,
+                untrusted=cfg.taints,
+            )
+        # Other SDK/transport exceptions may include response bodies too. Keep arbitrary
+        # exception text in the owner-facing diagnostics, never in an untainted model result.
+        # 其他 SDK 或传输层的异常里，也可能带着响应体。任意的异常文本只放在给主人看的诊断里，绝不放
+        # 进未被污染标记的模型结果里。
+        log.warning(
+            "MCP call %s failed: %s",
+            label,
+            redact(describe_error(exc, cfg.call_timeout_s), known_secret_values(self._environ)),
+        )
+        return ToolResult(
+            self.with_notes(call, f"Error: the call to {label} failed ({type(exc).__name__})."),
+            error=True,
+        )
+
+    async def _call(
+        self, context: Any, server_name: str, tool_name: str, raw_args: str
+    ) -> ToolResult:
         st = self._states[server_name]
         cfg = st.config
-        server = st.server
-        if server is None or st.status != "connected":
+        conn = st.conn
+        if conn is None or st.status != "connected":
             return ToolResult(
                 f"Error: the MCP server {server_name!r} is not connected right now.", error=True
             )
@@ -716,58 +1157,20 @@ class McpHub:
             return ToolResult("Error: the arguments were not valid JSON.", error=True)
         if not isinstance(args, dict):
             return ToolResult("Error: the arguments must be a JSON object.", error=True)
+        label = f"{server_name}/{tool_name}"
+        call = self.new_call(st, tool_name, context)
         try:
-            result = await asyncio.wait_for(server.call_tool(tool_name, args), cfg.call_timeout_s)
-        except TimeoutError:
-            st.suspect = True
-            return ToolResult(
-                f"Error: {server_name}/{tool_name} did not answer within {cfg.call_timeout_s:g} "
-                "seconds. It may have partly run; check the current state before trying again.",
-                error=True,
-            )
-        except MCPError as exc:
-            st.suspect = True
-            # JSON-RPC errors are authored by the server. Preserve a bounded useful explanation,
-            # but give it the same trust boundary as a regular MCP result, even though it failed.
-            # JSON-RPC 错误是服务器写的。保留一段有界而有用的说明，但给它和普通 MCP 结果同样的信任边
-            # 界，哪怕它是失败的。
-            text = describe_error(exc, cfg.call_timeout_s)
-            if cfg.taints:
-                text = wrap_untrusted(text, f"mcp:{server_name}")
-            return ToolResult(
-                f"Error: the server {server_name}/{tool_name} reported a protocol error:\n{text}",
-                error=True,
-                untrusted=cfg.taints,
-            )
+            async with self.running(st, call):
+                # The SDK's own read limit has to outlast the owner's thinking time (an older
+                # server asks its question in the middle of this very request); the real limit is
+                # `running`'s, which stops the waiting when the call has used up its time.
+                # SDK 自己的读取时限必须比主人思考的时间长（更老的服务器就在这个请求的中途提问）；真
+                # 正的时限是 `running` 的，调用用完时间时，它会停下等待。
+                result = await conn.call_tool(
+                    tool_name, args, limit_s=cfg.call_timeout_s + self.extra_s(st)
+                )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            st.suspect = True
-            # Other SDK/transport exceptions may include response bodies too. Keep arbitrary
-            # exception text in the owner-facing diagnostics, never in an untainted model result.
-            # 其他 SDK 或传输层的异常里，也可能带着响应体。任意的异常文本只放在给主人看的诊断里，绝
-            # 不放进未被污染标记的模型结果里。
-            log.warning(
-                "MCP call %s/%s failed: %s",
-                server_name,
-                tool_name,
-                redact(describe_error(exc, cfg.call_timeout_s), known_secret_values(self._environ)),
-            )
-            return ToolResult(
-                f"Error: the call to {server_name}/{tool_name} failed ({type(exc).__name__}).",
-                error=True,
-            )
-        room = max(500, self.runtime.tool_output_chars - 800)
-        rendered = render_result(result, room=room)
-        text = rendered.text
-        if cfg.taints:
-            text = wrap_untrusted(text, f"mcp:{server_name}")
-        if rendered.is_error:
-            return ToolResult(
-                f"The tool {server_name}/{tool_name} reported a failure:\n{text}",
-                error=True,
-                untrusted=cfg.taints,
-            )
-        # Keep the established readable prefix for string-only callers; the guard uses metadata.
-        # 为只处理字符串的调用方，保留已经确立的可读前缀；守卫用的是元数据。
-        return ToolResult(
-            f"Result: {text}" if text.startswith("Error") else text, untrusted=cfg.taints
-        )
+            return self.failure(st, label, call, exc)
+        return self.answer(st, label, call, result)

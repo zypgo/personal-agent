@@ -87,6 +87,14 @@ class Paths:
         return self.home / "artifacts"
 
     @property
+    def auth_dir(self) -> Path:
+        """Sign-ins to MCP servers (`pa mcp login`), one private file each. Created by the first one.
+
+        登录 MCP 服务器的凭据（`pa mcp login`），每个服务器一个私有文件。第一个登录时才创建。
+        """
+        return self.home / "mcp-auth"
+
+    @property
     def vault_dir(self) -> Path:
         """The notes (Markdown files that Obsidian can open). Created when the first one is.
 
@@ -132,13 +140,18 @@ class Paths:
 
     @property
     def private_files(self) -> list[Path]:
-        """What holds the owner's secrets and conversations: the key file, and the database with
-        the write-ahead log SQLite keeps beside it.
+        """What holds the owner's secrets and conversations: the key file, the database with the
+        write-ahead log SQLite keeps beside it, and the sign-ins to MCP servers.
 
-        存放主人的秘密和对话的东西：密钥文件，以及数据库和 SQLite 放在它旁边的预写日志。
+        存放主人的秘密和对话的东西：密钥文件，数据库和 SQLite 放在它旁边的预写日志，以及登录 MCP 服务器
+        的凭据。
         """
         beside = [self.db_file.with_name(self.db_file.name + suffix) for suffix in ("-wal", "-shm")]
-        return [self.env_file, self.db_file, *beside]
+        try:
+            sign_ins = sorted(self.auth_dir.glob("*.json"))
+        except OSError:
+            sign_ins = []
+        return [self.env_file, self.db_file, *beside, *sign_ins]
 
     def exposed_files(self) -> list[Path]:
         """The private files that other users can read.  其他用户能读到的那些私有文件。"""

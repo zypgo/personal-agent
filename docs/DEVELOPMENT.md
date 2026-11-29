@@ -20,11 +20,12 @@ python-downloads = "never"
 ```bash
 scripts/python_envs.sh        # conda 的 Python 3.13 环境，加上建在它上面的 .venv（依赖按 uv.lock 装，含开发组）；不是第一次，就什么都不做
 scripts/check.sh              # 提交前要过的一关：格式、lint、类型（mypy strict）、全部离线测试、网页脚本测试；--fast 不跑测试
-scripts/check.sh --python 3.11   # 在声明的最低 Python 版本上跑整套测试（解释器来自 conda，用私有环境，不动 .venv）
+scripts/check.sh --python 3.11   # 在声明的最低 Python 版本上跑整套测试（解释器来自 conda，用私有环境，放在 ~/.cache/personal-agent/，不动 .venv；不放系统临时文件夹，因为 macOS 夜里会把里面好几天没人读过的文件清掉，环境一夜就坏了）
 uv run pytest                 # 测试（不需要 API key，模型由脚本化的 ScriptedModel 代替；有没关掉的文件或连接，测试就算失败）
 HYPOTHESIS_PROFILE=ci uv run pytest tests -n 4          # 属性测试用固定的随机用例，红了能重现（scripts/check.sh 用的就是这个）
 HYPOTHESIS_PROFILE=thorough uv run pytest tests -n 4    # 同样的属性，多跑很多组随机用例
 node --test tests/js/*.test.mjs   # 网页前端的纯逻辑测试
+scripts/conformance.sh        # 对着官方的 MCP 一致性测试跑连接层（要 Node 和网上的 npm 包，不在 pytest 里），通过的场景再单独跑一遍，看客户端是不是干净退出；结果和没通过的原因见 MCP.md
 uv run pa eval run            # 内置行为场景的“判分自检”（不联网）；加 --live 才用真实模型
 PA_LIVE=1 uv run pytest tests/live   # 用真实 OPENAI_API_KEY 做端到端验证（会花钱；key 只从环境读）
 uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_data.py   # 变异验证：故意把保护代码改坏，测试必须失败

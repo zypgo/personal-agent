@@ -236,7 +236,8 @@ class Strikes:
 def approval_json(approval: Approval) -> dict[str, Any]:
     return {
         "id": approval.id,
-        "tool": approval.tool,
+        "tool": plain(approval.tool),
+        "inline": approval.inline,
         "summary": plain(approval.summary),
         "status": approval.status,
         "created_at": approval.created_at,
@@ -533,7 +534,9 @@ class WebApi:
             approval_id,
             decision == "approve",
             by=f"{session.principal_id}:web",
-            note=(note or "")[:500] or None,
+            # An answer to a question a tool asked can be longer than a reason for declining.
+            # 对工具所提问题的回答，可以比拒绝的理由更长。
+            note=(note or "")[: 2_000 if decision == "approve" else 500] or None,
         )
         if result.resume_queued:
             self.wake()

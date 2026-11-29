@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from personal_agent.clock import get_tz, valid_zone
@@ -428,11 +429,13 @@ def capability_checks(paths: Paths) -> list[Check]:
         *_web_checks(cfg),
         *_skills_checks(paths, cfg),
         *_mcp_checks(paths, cfg),
+        *_obsidian_checks(paths, cfg),
         *_plugin_checks(cfg),
         *_channel_checks(paths, cfg),
         *_chat_page_checks(paths, cfg),
         *_webhook_checks(paths, cfg),
         *_service_checks(paths),
+        *_service_reach_checks(paths, cfg),
         *_secret_checks(paths, cfg),
     ]
 
@@ -503,6 +506,45 @@ def _service_checks(paths: Paths, manager: ServiceManager | None = None) -> list
             )
         ]
     return [Check("background service", "ok", f"running (pid {status.pid})")]
+
+
+def _service_reach_checks(
+    paths: Paths, cfg: Config, manager: ServiceManager | None = None
+) -> list[Check]:
+    """Notes the background service cannot read: a knowledge base or an Obsidian vault in a folder
+    macOS keeps background jobs out of (Downloads, Documents, Desktop, iCloud Drive).
+
+    A program started in a terminal reads there with the terminal's permission; one started by
+    launchd gets "Operation not permitted" and is not asked. So this only matters once a service
+    was installed for this home.
+
+    后台服务读不到的笔记：知识库，或者 Obsidian 仓库，放在 macOS 不让后台任务进去的文件夹里（下载、
+    文稿、桌面、iCloud 云盘）。在终端里启动的程序，借终端的权限读那里；launchd 启动的会得到
+    "Operation not permitted"，而且没有人会问。所以只有为这个家目录装了服务之后，它才有关系。
+    """
+    if sys.platform != "darwin":
+        return []
+    from personal_agent.launchd import ServiceManager, protected_folder
+
+    manager = manager or ServiceManager(paths)
+    if not manager.plist_file.exists():
+        return []
+    places = []
+    if cfg.vault.enabled and cfg.vault.path:
+        places.append(("knowledge base", cfg.vault.path))
+    if cfg.obsidian.enabled and cfg.obsidian.vault:
+        places.append(("Obsidian vault", cfg.obsidian.vault))
+    return [
+        Check(
+            f"background service and the {what}",
+            "warn",
+            f"the {what} is in your {folder} folder; macOS keeps background jobs out of it",
+            "Move it elsewhere (for Obsidian: Manage vaults), or run `pa serve` in a terminal "
+            "instead of the service",
+        )
+        for what, path in places
+        if (folder := protected_folder(path))
+    ]
 
 
 def _skills_checks(paths: Paths, cfg: Config) -> list[Check]:
@@ -582,11 +624,51 @@ def _mcp_checks(paths: Paths, cfg: Config) -> list[Check]:
         if count == 0 and server.pin == "ask":
             problems.append("its tools have not been reviewed, so none are offered")
             hints.append(f"Run: pa mcp trust {server.name}")
+        signed_in = False
+        if server.auth == "oauth":
+            from personal_agent.plugins.mcp_auth import FileTokenStorage, token_file
+
+            signed_in = FileTokenStorage(token_file(paths.auth_dir, server.name)).signed_in()
+            if not signed_in:
+                problems.append("it asks for a sign-in that has not been made")
+                hints.append(f"Run: pa mcp login {server.name}")
         if problems:
             checks.append(Check(label, "warn", "; ".join(problems), " ".join(hints)))
         else:
             reviewed_text = f"{count} tool(s) reviewed" if count else "tools accepted on first use"
-            checks.append(Check(label, "ok", f"{server.transport}; {reviewed_text}"))
+            sign_in_text = "; signed in" if signed_in else ""
+            checks.append(Check(label, "ok", f"{server.transport}; {reviewed_text}{sign_in_text}"))
+    return checks
+
+
+def _obsidian_checks(paths: Paths, cfg: Config) -> list[Check]:
+    """The way to the owner's Obsidian: what is in place, and what would stop it working.
+
+    通向主人的 Obsidian 的路：什么已经就位，什么会让它没法工作。
+    """
+    if not cfg.obsidian.enabled:
+        return []  # nobody asked for it: nothing to report / 没人要求用它：没什么可报告的
+    from personal_agent.obsidian import skills
+    from personal_agent.obsidian.connector import Connector
+
+    own = Path(cfg.vault.path) if cfg.vault.path else paths.vault_dir
+    connector = Connector(cfg.obsidian, cfg.vault, own_folder=own if cfg.vault.enabled else None)
+    checks = [
+        Check(f"obsidian {found.name}", found.status, found.detail, found.fix)
+        for found in connector.findings()
+    ]
+    have = skills.present(paths)
+    if have:
+        checks.append(Check("obsidian skills", "ok", ", ".join(have)))
+    else:
+        checks.append(
+            Check(
+                "obsidian skills",
+                "warn",
+                "the official skills are not installed",
+                "Run: pa obsidian connect",
+            )
+        )
     return checks
 
 

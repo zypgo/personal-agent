@@ -43,7 +43,7 @@
 
 例如：“把刚才讨论的旅行安排整理成一篇笔记，放进旅行项目。”“记一下：预算每月五号提交。”“上次预算那件事是怎么定的？”要用到那个项目时，先切到对应的空间。
 
-知识库就是一个文件夹的 Markdown 笔记，Obsidian 直接能打开，你在里面改了，栖序下次读到的就是新的。怎么接到你自己的 Obsidian 仓库，见[知识库：和 Obsidian 一起用](KNOWLEDGE_BASE.md)。
+知识库就是一个文件夹的 Markdown 笔记，Obsidian 直接能打开，你在里面改了，栖序下次读到的就是新的。怎么接到你自己的 Obsidian 仓库，见[知识库：和 Obsidian 一起用](KNOWLEDGE_BASE.md)；想让它用上 Obsidian 本体的能力（反向链接、属性、任务、每日笔记），见[连接 Obsidian](OBSIDIAN.md)。
 
 ### 定时跟进
 

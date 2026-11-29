@@ -131,14 +131,18 @@ function toast(message, { error = false } = {}) {
 }
 
 /**
- * True the first time a node is asked, once the opening screenful is on the page.
+ * True the first time a node is asked, once the opening screenful is on the page. A node that was
+ * drawn with the opening screenful counts as having entered: when it is drawn again later (an
+ * approval was answered, a message came in after it) it stays where it is, and does not arrive a
+ * second time.
  *
- * 第一次被问到某个节点时返回 true，前提是第一屏内容已经在页面上。
+ * 第一次被问到某个节点时返回 true，前提是第一屏内容已经在页面上。随第一屏画出来的节点，算已经入过场：
+ * 它之后被重画（审批有了回答，后面来了一条消息）时，留在原处，不会再入场一次。
  */
 function entrance(key) {
-  if (!settled || entered.has(key)) return false;
+  if (entered.has(key)) return false;
   entered.add(key);
-  return true;
+  return settled;
 }
 
 function reducedMotion() {
@@ -1049,14 +1053,17 @@ function releasePreviews(files) {
 // ---- approvals ------------------------------------------------------------------------------
 function approvalNode(snapshot) {
   const approval = store.approval(snapshot);
-  const card = h("section", { class: `approval ${approval.status}`, dataset: { approval: String(approval.id) } });
-  const action = h("div", { class: "tool", title: approval.tool, text: toolLabel(approval.tool) });
+  const card = h("section", { class: `approval ${approval.status}${approval.inline ? " question" : ""}`, dataset: { approval: String(approval.id) } });
+  // A question from a tool has no action to name: it is the tool that is asking.
+  // 工具提的问题没有“操作”可言：提问的就是这个工具本身。
+  const action = h("div", { class: "tool", title: approval.tool, text: approval.inline ? approval.tool : toolLabel(approval.tool) });
   const summary = h("pre", { class: "approval-summary", text: approval.summary });
   if (approval.status !== "pending") {
-    const label = { approved: "已批准", denied: "已拒绝", expired: "已过期", superseded: "已被新消息取代" }[approval.status] ?? approval.status;
+    const label = { approved: approval.inline ? "已回答" : "已批准", denied: "已拒绝", expired: "已过期", superseded: "已被新消息取代" }[approval.status] ?? approval.status;
     card.append(h("div", { class: "approval-head" }, action, h("span", { class: "stamp", text: label })), summary);
     return card;
   }
+  if (approval.inline) return questionNode(approval, card, action, summary);
   card.append(
     h("div", { class: "approval-head" }, h("span", { class: "approval-kind" }, icon("lock"), "需要你确认"), h("span", { class: "ticket", text: `#${approval.id}` })),
     action,
@@ -1081,8 +1088,42 @@ function approvalNode(snapshot) {
   return card;
 }
 
-function expiryText(expiresAt) {
+// A tool is waiting for an answer while it runs: type it here (a field value, or name=value for
+// several), or leave it empty to accept the defaults or say yes.
+// 一个工具在运行中等着一个回答：写在这里（一个字段的值，多个字段就写 名称=值），留空表示接受默认值或同意。
+function questionNode(approval, card, action, summary) {
+  card.append(
+    h("div", { class: "approval-head" }, h("span", { class: "approval-kind" }, icon("lock"), "有问题问你"), h("span", { class: "ticket", text: `#${approval.id}` })),
+    action,
+    summary,
+  );
+  // The way to write several fields is said under the box, in full, and not as a placeholder that
+  // is cut off on a narrow screen and gone as soon as there is a letter in the box.
+  // 多个字段怎么写，在框的下面说完整，而不是写成占位符：窄屏上它会被截断，框里一有字就没了。
+  const hint = `answer-hint-${approval.id}`;
+  const answer = h("input", { type: "text", class: "note answer", placeholder: "你的回答", "aria-label": "你的回答", "aria-describedby": hint, maxlength: "500" });
+  const send = h("button", { type: "button", class: "primary allow", text: "提交回答", onclick: () => decide(approval, "approve", card, answer.value.trim()) });
+  const decline = h("button", { type: "button", class: "decline", text: "拒绝", onclick: () => decide(approval, "deny", card) });
+  answer.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      send.click();
+    }
+  });
+  card.append(
+    answer,
+    h("p", { class: "answer-hint", id: hint, text: "多个字段写成 名称=值，用分号隔开；留空表示同意。" }),
+    h("div", { class: "approval-actions" }, send, decline),
+    h("div", { class: "expires", dataset: { expires: String(approval.expires_at), question: "1" }, text: expiryText(approval.expires_at, true) }),
+  );
+  return card;
+}
+
+// A question that is not answered in time is let go; an action that is not confirmed is not run.
+// 没人回答的问题，到时就作罢；没人确认的操作，就不执行。
+function expiryText(expiresAt, question = false) {
   const left = expiresIn(expiresAt, nowSeconds());
+  if (question) return expiresAt <= nowSeconds() ? "这个问题已过期，不会再等你回答。" : `${left}内未回答，这个问题将被忽略。`;
   return expiresAt <= nowSeconds() ? "确认已过期，这次操作不会执行。" : `${left}内未确认，本次操作将过期。`;
 }
 
@@ -1121,7 +1162,7 @@ function showFirstWaiting() {
 setInterval(() => {
   if (!ui) return;
   for (const node of ui.log.querySelectorAll(".expires[data-expires]")) {
-    node.textContent = expiryText(Number(node.dataset.expires));
+    node.textContent = expiryText(Number(node.dataset.expires), node.dataset.question === "1");
   }
 }, 30_000);
 

@@ -8,6 +8,7 @@
 *.pfx
 secrets.*
 auth.json
+mcp-auth/
 
 # --- local agent state (personal data!) / 本地 agent 状态（个人数据！）---
 .pa-home/

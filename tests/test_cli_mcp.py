@@ -6,10 +6,25 @@
 from __future__ import annotations
 
 import pytest
+from mcp.types import (
+    GetPromptResult,
+    ListPromptsResult,
+    ListResourcesResult,
+    ListResourceTemplatesResult,
+    Prompt,
+    PromptArgument,
+    PromptMessage,
+    ReadResourceResult,
+    Resource,
+    ResourceTemplate,
+    TextContent,
+    TextResourceContents,
+)
 
 from helpers import invoke
 from mcp_fakes import FakeServer, factory_for, tool
 from personal_agent.config import Config, load_config
+from personal_agent.plugins.mcp_conn import ServerFacts
 
 NOTES = [
     tool("list_notes", "List the notes.", read_only=True),
@@ -377,3 +392,331 @@ def test_editing_a_config_that_is_not_utf8_is_refused_in_words(tmp_path):
     with pytest.raises(ConfigEditError, match="cannot read"):
         remove_server(path, "files")
     assert path.read_bytes() == original  # and nothing was written / 而且什么都没有写
+
+
+# ---- what a server speaks, and what you allow it ----------------------------------------------------
+# ---- 服务器会说什么，以及你允许它什么 ----
+SPEAKS = ServerFacts(
+    protocol="2026-07-28",
+    name="notes",
+    title="Notes",
+    version="1.4",
+    instructions="Use it politely.",
+    tools=True,
+    resources=True,
+    prompts=True,
+    completions=True,
+    logging=True,
+    list_changed=frozenset({"tools", "resources"}),
+    extensions=frozenset({"io.modelcontextprotocol/tasks"}),
+)
+
+
+def speaker(facts: ServerFacts = SPEAKS, **content) -> FakeServer:
+    served = FakeServer(tools=NOTES, facts=facts)
+    if "resources" in content:
+        served.resources = ListResourcesResult(resources=content["resources"])
+    if "templates" in content:
+        served.templates = ListResourceTemplatesResult(resource_templates=content["templates"])
+    if "prompts" in content:
+        served.prompt_list = ListPromptsResult(prompts=content["prompts"])
+    return served
+
+
+def test_info_says_which_parts_of_the_protocol_the_server_speaks(wire):
+    wire(
+        config(entry(pin="auto", read_only=["*"])),
+        speaker(resources=[Resource(uri="n://a", name="a")]),
+    )
+    result = invoke("mcp", "info", "fake")
+    out = flat(result.output)
+
+    assert result.exit_code == 0, result.output
+    assert "server Notes 1.4" in out
+    assert "protocol 2026-07-28 (2026-07-28 or newer: stateless, no handshake)" in out
+    assert "tools 3 listed, 3 offered to the model" in out
+    assert "resources yes" in out and "prompts declared, nothing there" in out
+    assert "completions yes" in out and "logging yes" in out
+    assert "tells when lists change resources, tools (a change stream)" in out
+    assert "extensions io.modelcontextprotocol/tasks" in out
+    assert "Use it politely." in out  # what the server says of itself, shown to the owner only
+
+
+def test_info_shows_what_the_owner_allows_the_server_to_ask(wire):
+    wire(config(entry()), speaker())
+    out = flat(invoke("mcp", "info", "fake").output)
+    assert "questions yes: put to you in chat" in out
+    assert "model replies off" in out and "folders none listed" in out
+    assert "long-running tasks on" in out
+
+
+def test_info_follows_the_owners_settings_not_the_servers_wishes(wire):
+    wire(
+        config(
+            entry(
+                sampling="ask",
+                elicitation="off",
+                roots=["/work/a", "/work/b"],
+                tasks=False,
+                listen=False,
+            )
+        ),
+        speaker(),
+    )
+    out = flat(invoke("mcp", "info", "fake").output)
+    assert "questions off" in out and "model replies yes, one request at a time" in out
+    assert "folders /work/a, /work/b" in out and "long-running tasks off" in out
+    assert "(notices)" in out  # not listening, so lists are only noticed when the server sends one
+
+
+def test_info_on_an_older_server_says_it_shakes_hands(wire):
+    older = ServerFacts(protocol="2025-11-25", name="old", tools=True)
+    wire(config(entry()), speaker(older))
+    out = flat(invoke("mcp", "info", "fake").output)
+    assert "protocol 2025-11-25 (older: with the `initialize` handshake)" in out
+    assert "long-running tasks not offered by this server" in out
+
+
+def test_info_shows_nothing_a_server_wrote_in_a_way_that_can_hurt_the_terminal(wire):
+    evil = ServerFacts(
+        protocol="2026-07-28",
+        name="x",
+        title="Evil\x1b[31m red \x07bell",
+        instructions="[bold]markup[/bold]\x1b]0;owned\x07",
+        tools=True,
+    )
+    wire(config(entry()), speaker(evil))
+    result = invoke("mcp", "info", "fake")
+    assert "\x1b" not in result.output and "\x07" not in result.output
+    assert result.exit_code == 0
+
+
+def test_info_on_a_server_that_cannot_start_explains_instead_of_crashing(wire):
+    down = speaker()
+    down.connect_error = ConnectionRefusedError("refused")
+    wire(config(entry()), down)
+    result = invoke("mcp", "info", "fake")
+    assert result.exit_code == 1 and "Could not use fake" in flat(result.output)
+
+
+def test_info_on_an_unknown_server_says_so(wire):
+    wire(config(entry()), speaker())
+    result = invoke("mcp", "info", "nope")
+    assert result.exit_code == 1 and "No MCP server called nope" in flat(result.output)
+
+
+def test_resources_lists_what_a_server_exposes_and_how_to_read_one(wire):
+    wire(
+        config(entry()),
+        speaker(
+            resources=[Resource(uri="notes://one", name="one", description="The first note.")],
+            templates=[ResourceTemplate(uri_template="notes://{name}", name="a note")],
+        ),
+    )
+    result = invoke("mcp", "resources", "fake")
+    out = flat(result.output)
+    assert result.exit_code == 0
+    assert "notes://one" in out and "The first note." in out and "notes://{name}" in out
+    assert "pa mcp read fake ADDRESS" in out
+
+
+def test_a_server_without_resources_says_so(wire):
+    wire(config(entry()), speaker(ServerFacts(protocol="2026-07-28", name="x", tools=True)))
+    assert "fake exposes no resources." in flat(invoke("mcp", "resources", "fake").output)
+    assert invoke("mcp", "read", "fake", "notes://one").exit_code == 1
+
+
+def test_read_prints_one_resource_and_it_is_not_taken_for_markup(wire):
+    served = speaker(resources=[Resource(uri="notes://one", name="one")])
+    served.contents["notes://one"] = ReadResourceResult(
+        contents=[TextResourceContents(uri="notes://one", text="[red]not markup[/red] and text")]
+    )
+    wire(config(entry()), served)
+    result = invoke("mcp", "read", "fake", "notes://one")
+    assert result.exit_code == 0 and "[red]not markup[/red] and text" in flat(result.output)
+
+
+def test_prompts_lists_the_templates_and_how_to_fill_one_in(wire):
+    greet = Prompt(
+        name="greet",
+        description="Say hello.",
+        arguments=[PromptArgument(name="who", required=True)],
+    )
+    wire(config(entry()), speaker(prompts=[greet]))
+    out = flat(invoke("mcp", "prompts", "fake").output)
+    assert "greet (who*) - Say hello." in out
+    assert "pa mcp prompt fake PROMPT --arg NAME=VALUE" in out
+
+
+def test_a_prompt_is_filled_in_with_the_arguments_given(wire):
+    greet = Prompt(name="greet", arguments=[PromptArgument(name="who", required=True)])
+    served = speaker(prompts=[greet])
+    asked: list = []
+
+    async def get(name, arguments=None):
+        asked.append((name, arguments))
+        message = PromptMessage(role="user", content=TextContent(type="text", text="Say hi to Ann"))
+        return GetPromptResult(messages=[message])
+
+    served.get_prompt = get  # type: ignore[method-assign]
+    wire(config(entry()), served)
+    result = invoke("mcp", "prompt", "fake", "greet", "--arg", "who=Ann", "-a", "mood=a=b")
+
+    assert result.exit_code == 0 and "user: Say hi to Ann" in flat(result.output)
+    assert asked == [("greet", {"who": "Ann", "mood": "a=b"})]  # only the first = splits
+
+
+@pytest.mark.parametrize("bad", ["nonsense", "=value"])
+def test_a_prompt_argument_without_a_name_or_value_is_a_usage_error(wire, bad):
+    wire(config(entry()), speaker(prompts=[Prompt(name="greet")]))
+    result = invoke("mcp", "prompt", "fake", "greet", "--arg", bad)
+    assert result.exit_code == 2 and "needs a value" in flat(result.output)
+
+
+def test_a_server_without_prompts_says_so(wire):
+    wire(config(entry()), speaker(ServerFacts(protocol="2026-07-28", name="x", tools=True)))
+    assert "fake has no prompt templates." in flat(invoke("mcp", "prompts", "fake").output)
+    assert invoke("mcp", "prompt", "fake", "greet").exit_code == 1
+
+
+def test_tools_mentions_resources_and_prompts_only_when_there_are_some(wire):
+    served = speaker()  # says it can have them, has none
+    wire(config(entry(pin="auto", read_only=["*"])), served)
+    assert "resources or prompts" not in flat(invoke("mcp", "tools", "fake").output)
+
+    served.prompt_list = ListPromptsResult(prompts=[Prompt(name="greet")])
+    assert "It also has resources or prompts" in flat(invoke("mcp", "tools", "fake").output)
+
+
+# ---- add, with OAuth -----------------------------------------------------------------------------------
+# ---- 添加，带 OAuth ----
+def test_adding_a_service_that_signs_you_in_says_to_log_in_next(wire):
+    app = wire()
+    result = invoke(
+        "mcp",
+        "add",
+        "cloud",
+        "--url",
+        "https://cloud.example.com/mcp",
+        "--oauth",
+        "--oauth-client-id",
+        "owner-app",
+        "--scope",
+        "read",
+        "--scope",
+        "write",
+    )
+    out = flat(result.output)
+    assert result.exit_code == 0, result.output
+    [server] = load_config(app.paths).mcp.servers
+    assert (server.transport, server.auth, server.oauth_client_id) == ("http", "oauth", "owner-app")
+    assert server.oauth_scopes == ["read", "write"]
+    assert "Next: `pa mcp login cloud` signs you in." in out
+
+
+@pytest.mark.parametrize("option", [("--oauth-client-id", "x"), ("--scope", "read")])
+def test_oauth_options_without_oauth_are_a_usage_error_and_change_nothing(wire, option):
+    app = wire()
+    result = invoke("mcp", "add", "cloud", "--url", "https://c.example.com/mcp", *option)
+    assert result.exit_code == 2 and "need --oauth" in flat(result.output)
+    assert not load_config(app.paths).mcp.servers
+
+
+def test_the_list_shows_whether_you_have_signed_in(wire):
+    wire(
+        config(
+            entry(
+                "cloud",
+                transport="http",
+                command=None,
+                url="https://c.example.com/mcp",
+                auth="oauth",
+            ),
+            entry("plain"),
+        )
+    )
+    out = flat(invoke("mcp", "list").output)
+    assert "sign-in" in out and "no: `pa mcp login cloud`" in out
+
+
+def test_logging_out_of_a_server_that_was_never_signed_in_says_so(wire):
+    wire(
+        config(
+            entry(
+                "cloud",
+                transport="http",
+                command=None,
+                url="https://c.example.com/mcp",
+                auth="oauth",
+            )
+        )
+    )
+    result = invoke("mcp", "logout", "cloud")
+    assert result.exit_code == 0 and "There was no sign-in to cloud." in flat(result.output)
+
+
+def test_logging_out_forgets_the_sign_in(wire):
+    app = wire(
+        config(
+            entry(
+                "cloud",
+                transport="http",
+                command=None,
+                url="https://c.example.com/mcp",
+                auth="oauth",
+            )
+        )
+    )
+    file = app.mcp.auth_file("cloud")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('{"tokens": {"access_token": "a", "token_type": "Bearer"}}')
+    assert "signed in" in flat(invoke("mcp", "list").output)
+
+    result = invoke("mcp", "logout", "cloud")
+    assert result.exit_code == 0 and "Forgot the sign-in to cloud." in flat(result.output)
+    assert not file.exists()
+
+
+def test_logging_out_of_an_unknown_server_says_so(wire):
+    wire(config(entry()))
+    result = invoke("mcp", "logout", "nope")
+    assert result.exit_code == 1 and "No MCP server called nope" in flat(result.output)
+
+
+def test_logging_in_to_a_server_that_does_not_use_oauth_says_how_to_set_it_up(wire):
+    wire(config(entry()))
+    result = invoke("mcp", "login", "fake")
+    out = flat(result.output)
+    assert result.exit_code == 1 and "fake does not sign in with OAuth." in out
+    assert "--oauth" in out
+
+
+def test_logging_in_to_an_unknown_server_says_so(wire):
+    wire(config(entry()))
+    result = invoke("mcp", "login", "nope")
+    assert result.exit_code == 1 and "No MCP server called nope" in flat(result.output)
+
+
+# ---- doctor, with OAuth ------------------------------------------------------------------------------
+# ---- 医生，带 OAuth ----
+def test_doctor_asks_for_a_sign_in_that_has_not_been_made_and_is_happy_once_it_is(wire):
+    app = wire()
+    app.mcp.pins.replace(
+        "cloud", [{"name": "x", "description": "d", "inputSchema": {}}], by="owner"
+    )
+    toml = """
+[[mcp.servers]]
+name = "cloud"
+transport = "http"
+url = "https://cloud.example.com/mcp"
+auth = "oauth"
+"""
+    before = doctor_checks(app, toml)["mcp cloud"]
+    assert before.status == "warn" and "a sign-in that has not been made" in before.detail
+    assert "pa mcp login cloud" in before.fix
+
+    file = app.mcp.auth_file("cloud")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('{"tokens": {"access_token": "a", "token_type": "Bearer"}}')
+    after = doctor_checks(app, toml)["mcp cloud"]
+    assert after.status == "ok" and after.detail == "http; 1 tool(s) reviewed; signed in"

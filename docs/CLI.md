@@ -22,8 +22,14 @@ uv run pa skills                       # 已安装的技能；pa skills install 
 uv run pa mcp add files -- npx -y @modelcontextprotocol/server-filesystem ~/Documents
 uv run pa mcp tools files              # 连上去，看它有哪些工具、各自会怎么处理
 uv run pa mcp trust files              # 读过工具说明并接受；以后新增或改动的工具会再问你
+uv run pa mcp info files               # 它说哪一版协议、会哪些功能、你允许它做什么
+uv run pa mcp add tracker --url https://tracker.example.com/mcp --oauth   # 要登录的网络服务
+uv run pa mcp login tracker            # 在浏览器里登录一次，令牌只存在这台电脑上（pa mcp logout 忘掉它）
+uv run pa mcp resources files          # 它的资源和提示模板；pa mcp read、pa mcp prompts、pa mcp prompt
 uv run pa plugins                      # Python 插件；装好后还要列在 config.toml 的 [plugins] enabled 里才生效
 ```
+
+MCP 跟的是 2026-07-28 版协议：服务器在运行当中向你要一个值，会在聊天里（或终端当场）问你，用 `/approve 编号 回答` 回答；也支持长任务、资源、提示模板和 OAuth 登录。能力对照表、设置和常见问题，见 [MCP.md](MCP.md)。
 
 ## 用 Telegram 在手机上聊（不需要公网地址）
 
@@ -135,6 +141,19 @@ uv run pa vault log                    # 最近的改动，带版本号；pa vau
 ```
 
 想放进你已有的仓库：在 `config.toml` 里写 `[vault]`，`path = "~/Documents/笔记/栖序"`。助手交回的结果、它问你的问题和你的回答，原样存在 `raw/agents/<助手名>/`；升级之后交出去的任务每个一篇，放在 `threads/`；栖序写的每一笔都能撤销，保留 180 天。详细说明见[知识库：和 Obsidian 一起用](KNOWLEDGE_BASE.md)。
+
+## 连接 Obsidian
+
+用 Obsidian 官方的命令行，让栖序能查你仓库里的反向链接、标签、属性、任务和每日笔记，并读其他的笔记；要改，先问你。需要 Obsidian 1.12.7 或更新，并在 **设置 → 通用 → 命令行界面** 里打开。
+
+```bash
+uv run pa obsidian connect             # 找到 Obsidian、选仓库、写设置、装官方技能（先列出要做的事，等你确认）
+uv run pa obsidian                     # 现在是什么状态：命令行、仓库、Obsidian 开着没有、技能、设置
+uv run pa obsidian connect --vault 笔记 --read-only 归档   # 指定仓库；这个文件夹只读
+uv run pa obsidian disconnect          # 关掉连接器（选择和技能保留）
+```
+
+连上不会改你的任何一条笔记。改动的规矩、保护范围、设置和常见问题，见[连接 Obsidian](OBSIDIAN.md)。
 
 ## 让它一直在后台跑（macOS）
 

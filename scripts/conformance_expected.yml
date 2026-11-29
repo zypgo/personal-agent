@@ -1,0 +1,18 @@
+# What the client is known not to pass in the official MCP conformance run, and why. The run fails if
+# something that is not listed here fails, and also if something listed here starts to pass (then
+# the entry has to go). Used by scripts/conformance.sh.
+# 官方 MCP 一致性测试里，客户端已知过不了的场景，以及原因。列表以外的东西失败，运行就失败；这里列出的
+# 东西开始通过了，运行也失败（那一条就该去掉）。由 scripts/conformance.sh 使用。
+client:
+  # A Client ID Metadata Document is a file the client hosts at a public HTTPS address. This runs on
+  # one computer with no such address, so it registers itself with the server (or uses the id given in
+  # `oauth_client_id`) instead. The scenario reports that as a warning.
+  # 客户端元数据文档，是客户端放在一个公开 HTTPS 地址上的文件。这个产品跑在一台电脑上，没有这样的地址，
+  # 所以它向服务器自己注册（或者用 `oauth_client_id` 里给的 id）。场景把这一点报成一条警告。
+  - auth/basic-cimd
+  # A pre-registered client that has a secret. Only public clients (an id, no secret) are supported:
+  # the 2026-07-28 specification requires such credentials to be tied to the authorization server that
+  # issued them, and that is not built.
+  # 带密钥的预先注册的客户端。只支持公开客户端（只有 id，没有密钥）：2026-07-28 的规范要求这样的凭据绑定
+  # 在颁发它的授权服务器上，这一点还没有做。
+  - auth/pre-registration

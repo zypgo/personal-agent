@@ -1583,8 +1583,8 @@ M = [
     (
         "do svc: reports when nothing was asked for",
         DO,
-        "    if not manager.plist_file.exists():\n        return []",
-        "    if False:\n        return []",
+        "    if not manager.plist_file.exists():\n        return []  # nobody asked",
+        "    if False:\n        return []  # nobody asked",
         DT,
     ),
     (

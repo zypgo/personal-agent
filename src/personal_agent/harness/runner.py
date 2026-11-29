@@ -561,6 +561,7 @@ class Harness:
             prefs=prefs,
             skills=self._skills_block(profile),
             knowledge=self._offers("vault_search", profile),
+            obsidian=self._offers("obsidian", profile),
         )
 
     def _memory_view(self, key: str, last_activity: float | None) -> View:
