@@ -118,11 +118,11 @@ def test_a_minimal_server_entry_is_valid_and_defaults_are_careful():
         ),
         (
             {"name": "a", "transport": "http", "url": "https://e.com", "oauth_client_id": "id"},
-            "need `auth",
+            "only matter with",
         ),
         (
             {"name": "a", "transport": "http", "url": "https://e.com", "oauth_scopes": ["x"]},
-            "need `auth",
+            "only matter with",
         ),
         ({"name": "a", "transport": "http"}, "needs a `url`"),
         ({"name": "a", "transport": "http", "url": "ftp://e.com"}, "http:// or https://"),

@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="バージョン 0.14.0" src="https://img.shields.io/badge/version-0.14.0-2c5545">
+  <img alt="バージョン 0.15.0" src="https://img.shields.io/badge/version-0.15.0-2c5545">
   <img alt="Python 3.11 以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT ライセンス" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="セルフホスト" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -172,7 +172,7 @@ uv run pa web connect --via tailscale   # プライベート HTTPS を設定し�
 - [コマンドラインの使い方](docs/CLI.md)：バックグラウンド実行、スキルと MCP、Telegram、Web、Webhook、記憶と「夢」、ナレッジベース、launchd、評価、データベースのサイズ。
 - [ナレッジベース：Obsidian と一緒に使う](docs/KNOWLEDGE_BASE.md)：複数のアシスタントが 1 つのフォルダのノートを共有します。
 - [Obsidian とつなぐ](docs/OBSIDIAN.md)：Obsidian 公式のコマンドラインとスキルで、栖序があなたの vault を使えるようにします。変更はあなたの了承を待ちます。
-- [MCP サーバーとつなぐ](docs/MCP.md)：2026-07-28 版のプロトコルに対応。できること、OAuth でのサインイン、実行中にサーバーがあなたに尋ねる質問。
+- [MCP サーバーとつなぐ](docs/MCP.md)：2026-07-28 版のプロトコルに対応。できること、OAuth でのサインイン（ブラウザで、ブラウザのないマシンではアドレスを貼り戻して、またはエージェント自身として）、実行中にサーバーがあなたに尋ねる質問。
 - [スマートフォンとブラウザの接続](docs/MOBILE.md)：LAN、Tailscale、ペアリング、トラブルシューティング。
 - [DingTalk](docs/DINGTALK.md) · [モデル、音声、検索サービス](docs/PROVIDERS.md) · [ファイルを受け取る](docs/ARTIFACTS.md)
 

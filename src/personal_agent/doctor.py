@@ -632,13 +632,60 @@ def _mcp_checks(paths: Paths, cfg: Config) -> list[Check]:
             if not signed_in:
                 problems.append("it asks for a sign-in that has not been made")
                 hints.append(f"Run: pa mcp login {server.name}")
+        key = os.environ.get(server.oauth_private_key_env or "")
+        if server.auth == "client_credentials" and key:
+            # A key pasted into .env with its line breaks lost is found out here, not at 3 a.m.
+            # 粘进 .env 时丢了换行的密钥，在这里发现，而不是半夜三点。
+            from personal_agent.plugins.mcp_auth import pem_text, signing_algorithm
+            from personal_agent.plugins.mcp_conn import McpStartError
+
+            try:
+                signing_algorithm(pem_text(key))
+            except McpStartError as exc:
+                problems.append(f"{server.oauth_private_key_env}: {exc}")
+                hints.append("Write the key's line breaks as \\n in .env.")
         if problems:
             checks.append(Check(label, "warn", "; ".join(problems), " ".join(hints)))
         else:
             reviewed_text = f"{count} tool(s) reviewed" if count else "tools accepted on first use"
-            sign_in_text = "; signed in" if signed_in else ""
+            sign_in_text = (
+                "; signed in"
+                if signed_in
+                else "; signs in as itself"
+                if server.auth == "client_credentials"
+                else ""
+            )
             checks.append(Check(label, "ok", f"{server.transport}; {reviewed_text}{sign_in_text}"))
+    if cfg.mcp.client_metadata_url:
+        checks.append(_client_id_check(cfg))
     return checks
+
+
+def _client_id_check(cfg: Config) -> Check:
+    """Whether the address named as the agent's client ID document is one this agent serves.
+
+    作为 agent 客户端 ID 文档写下的那个地址，是不是这个 agent 自己提供的。
+    """
+    from personal_agent.plugins.mcp_auth import CLIENT_METADATA_PATH
+
+    named = cfg.mcp.client_metadata_url or ""
+    if not cfg.web.public_url:
+        return Check(
+            "mcp client id",
+            "warn",
+            f"{named} is named as the agent's client ID document, but the web page has no "
+            "public_url, so nothing serves it",
+            "Set [web] public_url (on Railway, this is automatic), or clear [mcp] client_metadata_url.",
+        )
+    served = cfg.web.public_url.rstrip("/") + CLIENT_METADATA_PATH
+    if named.rstrip("/") != served:
+        return Check(
+            "mcp client id",
+            "warn",
+            f"the web page serves the client ID document at {served}, not at {named}",
+            f"Set [mcp] client_metadata_url = {served!r}.",
+        )
+    return Check("mcp client id", "ok", f"served by the web page at {named}")
 
 
 def _obsidian_checks(paths: Paths, cfg: Config) -> list[Check]:

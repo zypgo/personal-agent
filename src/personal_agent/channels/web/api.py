@@ -572,6 +572,26 @@ class WebApi:
         self.app.db.one("SELECT 1")
         return self._json({"ok": True})
 
+    async def client_metadata(self, request: Request) -> Response:
+        """The document a provider of an MCP server fetches to learn who the agent is, in place of
+        the agent registering with it (a client ID metadata document). Public by nature: anyone
+        may read it, and it holds nothing but the product's name and the loopback redirect. It is
+        served only when `[mcp] client_metadata_url` says the agent uses one.
+
+        MCP 服务器的提供方为了弄清 agent 是谁而去取的那份文档，用来代替 agent 去它那里注册（客户端 ID
+        元数据文档）。它天生是公开的：谁都可以读，里面除了产品的名字和回环重定向地址，什么都没有。只有
+        `[mcp] client_metadata_url` 说明 agent 在用这种文档时，才会提供它。
+        """
+        from personal_agent.plugins.mcp_auth import client_metadata_document  # the SDK loads here
+
+        mcp = self.app.config.mcp
+        if not mcp.client_metadata_url:
+            raise HTTPException(404, "Not found.")
+        return JSONResponse(
+            client_metadata_document(mcp.client_metadata_url, mcp.oauth_port),
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
     async def health(self, request: Request) -> Response:
         # A local setup command proves the listener belongs to its home before configuring a
         # proxy. This response contains only a signature of caller-supplied random bytes.
@@ -748,6 +768,7 @@ class WebApi:
             *assistant_routes(self),
             Route("/api/health", self.health),
             Route("/healthz", self.ready),
+            Route("/oauth/client-metadata.json", self.client_metadata),
         ]
 
 

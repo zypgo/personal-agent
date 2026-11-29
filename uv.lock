@@ -1505,12 +1505,13 @@ wheels = [
 
 [[package]]
 name = "personal-agent"
-version = "0.14.0"
+version = "0.15.0"
 source = { editable = "." }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "click" },
     { name = "croniter" },
+    { name = "cryptography" },
     { name = "docker" },
     { name = "fastapi" },
     { name = "httpcore" },
@@ -1537,6 +1538,7 @@ dependencies = [
 dev = [
     { name = "hypothesis" },
     { name = "mypy" },
+    { name = "pyjwt" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -1554,6 +1556,7 @@ requires-dist = [
     { name = "agent-client-protocol", specifier = ">=1.0,<1.1" },
     { name = "click", specifier = ">=8.1" },
     { name = "croniter", specifier = ">=6" },
+    { name = "cryptography", specifier = ">=44" },
     { name = "docker", specifier = ">=7.2,<8" },
     { name = "fastapi", specifier = ">=0.163.1,<0.164" },
     { name = "httpcore", specifier = ">=1.0.9,<1.1" },
@@ -1580,6 +1583,7 @@ requires-dist = [
 dev = [
     { name = "hypothesis", specifier = ">=6.170.15" },
     { name = "mypy", specifier = ">=2.4.1" },
+    { name = "pyjwt", specifier = ">=2.10" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1" },
     { name = "pytest-cov", specifier = ">=7.1.0" },

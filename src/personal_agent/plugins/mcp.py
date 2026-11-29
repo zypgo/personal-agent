@@ -50,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -218,6 +219,8 @@ class ServerState:
     has_prompts: bool = False
     """It really has prompt templates, not only the ability to have them."""
     needs_login: bool = False
+    login_mark: int = 0
+    """When the sign-in was found missing, the state of its file (see `McpHub._mark`)."""
     failures: int = 0
     retry_at: float = 0.0
     listed_at: float = 0.0
@@ -344,6 +347,26 @@ class McpHub:
     def signed_in(self, name: str) -> bool:
         cfg = self._state(name).config
         return cfg.auth == "oauth" and mcp_auth.FileTokenStorage(self.auth_file(name)).signed_in()
+
+    def _mark(self, name: str) -> int:
+        """The state of a server's sign-in file: when it was last written, or 0 when there is none.
+
+        一个服务器的登录文件的状态：上次写入的时间，没有文件就是 0。
+        """
+        try:
+            return self.auth_file(name).stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def _signed_in_since(self, st: ServerState) -> bool:
+        """A server that was waiting for a sign-in has had one since (`pa mcp login`, made by another
+        process, such as a shell into the container the agent runs in): connect now rather than when
+        the back-off ends.
+
+        一个在等登录的服务器，此后已经有人登录了（`pa mcp login`，由另一个进程做的，比如进入 agent 所在
+        容器的一个 shell）：现在就连，而不是等退避结束。
+        """
+        return st.needs_login and self._mark(st.config.name) != st.login_mark
 
     def summaries(self) -> list[ServerSummary]:
         out = []
@@ -535,46 +558,80 @@ class McpHub:
         return self._report(self._state(name))
 
     async def login(
-        self, name: str, *, show: Callable[[str], None], open_browser: bool = True
+        self,
+        name: str,
+        *,
+        show: Callable[[str], None],
+        open_browser: bool = True,
+        ask: Callable[[threading.Event], str | None] | None = None,
     ) -> ServerFacts:
         """Sign in to a server that asks for OAuth: the one place where a browser is involved, and
         where the owner is waited for. The tokens are kept for `auth_file(name)`.
 
+        With `ask` there is no browser on this machine to come back to: the owner opens the address
+        anywhere and `ask` brings back the address the browser ended on (`mcp_auth.PastedCallback`).
+        A server that signs in as itself (`client_credentials`) has no one to wait for: this only
+        proves that its credentials are accepted.
+
         登录一个要求 OAuth 的服务器：整个产品里唯一会牵涉浏览器、并且会等主人的地方。令牌保存在
         `auth_file(name)` 里。
+
+        给了 `ask` 的话，这台机器上没有可让浏览器回来的地方：主人在任何地方打开那个地址，`ask` 把浏览器
+        最后停在的地址带回来（`mcp_auth.PastedCallback`）。以自己的身份登录的服务器
+        （`client_credentials`）没有人可等：这里只是证明它的凭据被接受。
         """
         cfg = self._state(name).config
+        if cfg.auth == "client_credentials":
+            return await self._prove(cfg, self._resolve(cfg), cfg.connect_timeout_s)
         if cfg.auth != "oauth":
-            raise McpStartError('this server does not sign in with OAuth (`auth = "oauth"`)')
+            raise McpStartError(
+                'this server does not sign in with OAuth (`auth = "oauth"` or `"client_credentials"`)'
+            )
+        if ask is not None:
+            interactive = mcp_auth.Interactive(
+                show, mcp_auth.PastedCallback(ask), open_browser=False
+            )
+            return await self._prove(
+                cfg,
+                self._resolve(cfg, interactive),
+                mcp_auth.LOGIN_WAIT_S + cfg.connect_timeout_s,
+            )
         async with mcp_auth.LoopbackCallback(self.config.oauth_port) as callback:
             interactive = mcp_auth.Interactive(show, callback, open_browser)
-            settings = self._resolve(cfg, interactive)
-            wait = callback.wait_s + cfg.connect_timeout_s
-            conn = ClientConnection(
-                http_transport(
-                    settings.url,
-                    headers=settings.headers or None,
-                    timeout_s=cfg.connect_timeout_s,
-                    auth=settings.auth,
-                )
-                if cfg.transport != "sse"
-                else sse_transport(
-                    settings.url,
-                    headers=settings.headers or None,
-                    timeout_s=cfg.connect_timeout_s,
-                    auth=settings.auth,
-                ),
-                name=cfg.name,
-                mode=cfg.protocol,
-                connect_timeout_s=wait,
-                call_timeout_s=cfg.call_timeout_s,
-                listen=False,
+            return await self._prove(
+                cfg, self._resolve(cfg, interactive), callback.wait_s + cfg.connect_timeout_s
             )
-            try:
-                await conn.start()
-                return conn.facts
-            finally:
-                await conn.aclose(force=True)
+
+    async def _prove(self, cfg: McpServerConfig, settings: Settings, wait: float) -> ServerFacts:
+        """Connect once, with a sign-in allowed to take `wait` seconds, and let go again.
+
+        连接一次，其间允许一次登录花上 `wait` 秒，然后放手。
+        """
+        conn = ClientConnection(
+            http_transport(
+                settings.url,
+                headers=settings.headers or None,
+                timeout_s=cfg.connect_timeout_s,
+                auth=settings.auth,
+            )
+            if cfg.transport != "sse"
+            else sse_transport(
+                settings.url,
+                headers=settings.headers or None,
+                timeout_s=cfg.connect_timeout_s,
+                auth=settings.auth,
+            ),
+            name=cfg.name,
+            mode=cfg.protocol,
+            connect_timeout_s=wait,
+            call_timeout_s=cfg.call_timeout_s,
+            listen=False,
+        )
+        try:
+            await conn.start()
+            return conn.facts
+        finally:
+            await conn.aclose(force=True)
 
     def logout(self, name: str) -> bool:
         """Forget the sign-in to a server. True if there was one.
@@ -644,7 +701,7 @@ class McpHub:
             elif changed:
                 await self._look_beyond(st)
             return
-        if now < st.retry_at:
+        if now < st.retry_at and not self._signed_in_since(st):
             return
         if st.config.pin == "ask" and self.pins.count(st.config.name) == 0:
             # 什么都提供不了，所以连程序都不启动
@@ -679,22 +736,44 @@ class McpHub:
     def _resolve(
         self, cfg: McpServerConfig, interactive: mcp_auth.Interactive | None = None
     ) -> Settings:
+        def need(ref: str) -> str:
+            value = self._environ.get(ref)
+            if not value:
+                raise McpStartError(f"{ref} is not set (put it in {self.paths.env_file})")
+            return value
+
         def expand(value: str) -> str:
             for ref in ENV_REFERENCE.findall(value):
-                if not self._environ.get(ref):
-                    raise McpStartError(f"{ref} is not set (put it in {self.paths.env_file})")
+                need(ref)
             return ENV_REFERENCE.sub(lambda m: self._environ[m.group(1)], value)
 
         url = expand(cfg.url or "")
         auth: httpx2.Auth | None = None
+        secret = need(cfg.oauth_client_secret_env) if cfg.oauth_client_secret_env else None
         if cfg.auth == "oauth":
             storage = mcp_auth.FileTokenStorage(
                 self.auth_file(cfg.name),
                 client_id=cfg.oauth_client_id,
+                client_secret=secret,
+                auth_method=cfg.oauth_auth_method,
+                issuer=cfg.oauth_issuer,
                 port=self.config.oauth_port,
             )
             auth = mcp_auth.build_provider(
-                cfg, url=url, storage=storage, port=self.config.oauth_port, interactive=interactive
+                cfg,
+                url=url,
+                storage=storage,
+                port=self.config.oauth_port,
+                interactive=interactive,
+                client_metadata_url=self.config.client_metadata_url,
+            )
+        elif cfg.auth == "client_credentials":
+            auth = mcp_auth.build_machine_provider(
+                cfg,
+                url=url,
+                storage=mcp_auth.FileTokenStorage(self.auth_file(cfg.name)),
+                secret=secret,
+                key=need(cfg.oauth_private_key_env) if cfg.oauth_private_key_env else None,
             )
         return Settings(
             env={key: expand(value) for key, value in cfg.env.items()},
@@ -831,6 +910,8 @@ class McpHub:
     ) -> None:
         st.failures += 1
         st.needs_login = login or isinstance(unwrap(exc), NeedsLogin)
+        if st.needs_login:
+            st.login_mark = self._mark(st.config.name)
         text = describe_error(exc, st.config.connect_timeout_s)
         st.error = redact(text, known_secret_values(self._environ))
         st.status = "failed"

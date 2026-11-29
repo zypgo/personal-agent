@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.14.0" src="https://img.shields.io/badge/version-0.14.0-2c5545">
+  <img alt="版本 0.15.0" src="https://img.shields.io/badge/version-0.15.0-2c5545">
   <img alt="Python 3.11 及以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT 许可" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -168,7 +168,7 @@ uv run pa web connect --via tailscale   # 配好私有 HTTPS，并打印一次�
 - [命令行常用功能](docs/CLI.md)：后台运行、技能和 MCP、Telegram、网页、Webhook、记忆和做梦、知识库、launchd、评测、数据库大小。
 - [知识库：和 Obsidian 一起用](docs/KNOWLEDGE_BASE.md)：多个助手共用一个文件夹的笔记。
 - [连接 Obsidian](docs/OBSIDIAN.md)：用 Obsidian 官方的命令行和技能，让栖序用上你的仓库。改动要等你点头。
-- [连接 MCP 服务器](docs/MCP.md)：跟上 2026-07-28 版协议，支持什么、OAuth 登录，以及服务器在运行当中问你的问题。
+- [连接 MCP 服务器](docs/MCP.md)：跟上 2026-07-28 版协议，支持什么、OAuth 登录（在浏览器里、在没有浏览器的机器上把地址贴回来、或者 agent 以自己的身份），以及服务器在运行当中问你的问题。
 - [手机和浏览器连接](docs/MOBILE.md)：局域网、Tailscale、配对和排错。
 - [钉钉](docs/DINGTALK.md) · [模型、语音和搜索服务](docs/PROVIDERS.md) · [把文件发给你](docs/ARTIFACTS.md)
 

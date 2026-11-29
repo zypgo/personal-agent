@@ -55,6 +55,11 @@ Scenario = Callable[[str], Awaitable[None]]
 SCENARIOS: dict[str, Scenario] = {}
 NAME = "conformance"
 PORT = 33418
+CIMD_URL = "https://conformance-test.local/client-metadata.json"
+"""The address the client ID document scenario expects as the client's id. The owner of a real
+agent writes the address its web page serves into `[mcp] client_metadata_url`; here it is fixed."""
+SECRET_ENV = "CONFORMANCE_CLIENT_SECRET"  # noqa: S105 (the name of a variable, not a secret)
+KEY_ENV = "CONFORMANCE_CLIENT_KEY"
 
 
 def scenario(*names: str) -> Callable[[Scenario], Scenario]:
@@ -305,10 +310,28 @@ def context() -> dict[str, Any]:
 
 
 async def signed_in(url: str, folder: Path, tool: str = "test-tool") -> None:
+    """A person signs in: with what the scenario hands over (a pre-registered client and the
+    authorization server it belongs to) or, with nothing handed over, the way a first-time user does
+    (a client ID document if the server reads them, else by registering).
+
+    一个人登录：用场景交过来的东西（预先注册的客户端，和它所属的授权服务器），或者什么也没交的话，就像
+    第一次用的人那样（服务器读客户端 ID 文档就用文档，否则注册）。
+    """
     given = context()
-    cfg = config(url, auth="oauth", oauth_client_id=given.get("client_id") or None)
+    secret = given.get("client_secret") or None
+    cfg = config(
+        url,
+        auth="oauth",
+        oauth_client_id=given.get("client_id") or None,
+        oauth_client_secret_env=SECRET_ENV if secret else None,
+        oauth_issuer=given.get("issuer") or None,
+    )
     storage = mcp_auth.FileTokenStorage(
-        folder / "tokens.json", client_id=cfg.oauth_client_id, port=PORT
+        folder / "tokens.json",
+        client_id=cfg.oauth_client_id,
+        client_secret=secret,
+        issuer=cfg.oauth_issuer,
+        port=PORT,
     )
     browser = Headless()
     provider = mcp_auth.build_provider(
@@ -317,6 +340,7 @@ async def signed_in(url: str, folder: Path, tool: str = "test-tool") -> None:
         storage=storage,
         port=PORT,
         interactive=mcp_auth.Interactive(browser.show, browser, open_browser=False),  # type: ignore[arg-type]
+        client_metadata_url=CIMD_URL,
     )
     async with connected(url, auth=provider) as conn:
         await conn.list_tools()
@@ -325,12 +349,77 @@ async def signed_in(url: str, folder: Path, tool: str = "test-tool") -> None:
         task.cancel()
 
 
+async def authorization_server_of(url: str) -> str:
+    """The authorization server a protected server names, written the way an owner who has been told
+    where to sign in writes it into `oauth_issuer`. (The agent never takes this from the server in
+    real use: that is what the setting is for. The scenarios give no other way to know it.)
+
+    一个受保护的服务器所指的授权服务器，写成一个被告知去哪里登录的主人会写进 `oauth_issuer` 的样子。
+    （实际使用中，agent 绝不会从服务器那里取这个：设置存在的意义就在这里。场景没有给别的办法去知道它。）
+    """
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    async with httpx2.AsyncClient(timeout=20.0) as http:
+        reply = await http.get(
+            f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource{path}"
+        )
+        reply.raise_for_status()
+        named = reply.json().get("authorization_servers") or []
+    if not named:
+        raise RuntimeError("the protected server names no authorization server")
+    return str(named[0])
+
+
+async def signed_in_as_itself(url: str, folder: Path, given: dict[str, Any]) -> None:
+    """No person: the agent proves who it is with a secret or a signed key and takes a token.
+
+    没有人：agent 用密钥或签名的私钥证明自己是谁，然后取得令牌。
+    """
+    secret = given.get("client_secret") or None
+    key = given.get("private_key_pem") or None
+    cfg = config(
+        url,
+        auth="client_credentials",
+        oauth_client_id=given["client_id"],
+        oauth_issuer=await authorization_server_of(url),
+        oauth_client_secret_env=SECRET_ENV if secret else None,
+        oauth_private_key_env=KEY_ENV if key else None,
+    )
+    provider = mcp_auth.build_machine_provider(
+        cfg,
+        url=url,
+        storage=mcp_auth.FileTokenStorage(folder / "tokens.json"),
+        secret=secret,
+        key=key,
+    )
+    async with connected(url, auth=provider) as conn:
+        await conn.list_tools()
+        await call(conn, "test-tool", {})
+
+
 def sign_in_scenario(url: str) -> Awaitable[None]:
     async def run() -> None:
+        given = context()
         with tempfile.TemporaryDirectory(prefix="pa-conformance-") as folder:
-            await signed_in(url, Path(folder))
+            if str(given.get("name", "")).startswith("auth/client-credentials"):
+                await signed_in_as_itself(url, Path(folder), given)
+            else:
+                await signed_in(url, Path(folder))
 
     return run()
+
+
+def handler(name: str) -> Scenario | None:
+    """What answers the scenario of this name: a handler of its own, or, for any of the sign-in
+    scenarios (`auth/...`), the sign-in path, which reads from the scenario what it needs.
+
+    回答这个名字的场景的东西：它自己的处理函数，或者对任何登录场景（`auth/...`），是登录路径，它从场景里
+    读取所需要的东西。
+    """
+    found = SCENARIOS.get(name)
+    if found is None and name.startswith("auth/"):
+        return sign_in_scenario
+    return found
 
 
 # ---- main ------------------------------------------------------------------------------------------
@@ -341,9 +430,7 @@ def main() -> int:
         say("usage: conformance_client.py SERVER_URL (the scenario is in MCP_CONFORMANCE_SCENARIO)")
         return 2
     url = sys.argv[-1]
-    run: Scenario | None = SCENARIOS.get(name)
-    if run is None and name.startswith("auth/"):
-        run = sign_in_scenario
+    run = handler(name)
     if run is None:
         say(f"no handler for the scenario {name!r}")
         return 2

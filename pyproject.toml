@@ -1,6 +1,6 @@
 [project]
 name = "personal-agent"
-version = "0.14.0"
+version = "0.15.0"
 description = "Qixu: a personal AI assistant for everyday tasks, lasting memory, and trusted agent collaboration."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -34,6 +34,9 @@ dependencies = [
     "pyyaml>=6",
     "qrcode>=8",
     "mcp>=2.3,<3",
+    # Read directly by the MCP sign-in (a private key that signs an agent in as itself); the SDK brings it too.
+    # MCP 登录直接用到（让 agent 以自己的身份登录的私钥）；SDK 也会带上它。
+    "cryptography>=44",
     "agent-client-protocol>=1.0,<1.1",
     "tomlkit>=0.13",
     "fastapi>=0.163.1,<0.164",
@@ -50,6 +53,7 @@ pa = "personal_agent.cli:main"
 [dependency-groups]
 dev = [
     "hypothesis>=6.170.15",
+    "pyjwt>=2.10",  # the test provider checks signed assertions / 测试用的提供方校验签名的断言
     "mypy>=2.4.1",
     "pytest>=8",
     "pytest-asyncio>=1",

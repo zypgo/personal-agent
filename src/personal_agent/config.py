@@ -840,12 +840,27 @@ class McpServerConfig(_Section):
     """`auto`: speak the newest protocol the server understands (2026-07-28, stateless) and fall
     back to the older handshake when it does not. `legacy` forces the older handshake; a version
     pins the newer one without probing."""
-    auth: Literal["none", "oauth"] = "none"
-    """`oauth`: sign in with `pa mcp login NAME` (browser, PKCE). The tokens stay on this machine,
-    outside config.toml. Only for http servers."""
+    auth: Literal["none", "oauth", "client_credentials"] = "none"
+    """`oauth`: sign in with `pa mcp login NAME` (a browser, PKCE). `client_credentials`: the agent
+    signs itself in, with a client id and a secret (or a key) the provider gave you: no browser,
+    so it works on a server too. The tokens stay on this machine, outside config.toml. Only for
+    http servers."""
     oauth_client_id: str | None = None
     """A client id you registered with the server's authorization server. Left empty, the agent
-    registers itself where the server allows it."""
+    registers itself where the server allows it (`oauth` only)."""
+    oauth_client_secret_env: str | None = None
+    """The name of the variable in `.env` that holds the client's secret, when the registration you
+    made has one. The secret itself is never written here or into the token file."""
+    oauth_issuer: str | None = None
+    """The authorization server your client id (and secret) belong to, as it names itself
+    (`https://auth.example.com`). They are only ever sent there: a server that points somewhere else
+    is refused. Needed with a secret or a key."""
+    oauth_auth_method: Literal["client_secret_basic", "client_secret_post"] | None = None
+    """How the secret is presented at the token endpoint. Empty: `client_secret_basic`."""
+    oauth_private_key_env: str | None = None
+    """`client_credentials` only: the name of the variable in `.env` that holds a PEM private key,
+    in place of a secret. The agent signs a short-lived assertion with it for each token
+    (`private_key_jwt`)."""
     oauth_scopes: list[str] = []
     """Scopes to ask for at sign-in; empty asks for whatever the server names."""
     elicitation: Literal["ask", "off"] = "ask"
@@ -932,7 +947,7 @@ class McpServerConfig(_Section):
             raise ValueError(f"server {self.name!r}: a stdio server needs a `command`")
         if self.url or self.headers:
             raise ValueError(f"server {self.name!r}: `url` and `headers` are for http servers")
-        if self.auth != "none" or self.oauth_client_id or self.oauth_scopes:
+        if self.auth != "none" or self._oauth_settings():
             raise ValueError(f"server {self.name!r}: signing in (`auth`) is for http servers")
 
     def _check_http(self) -> None:
@@ -943,14 +958,104 @@ class McpServerConfig(_Section):
                 f"server {self.name!r}: `command`, `args`, `env` and `cwd` are for stdio servers"
             )
         self._check_url(ENV_REFERENCE.sub("x", self.url or ""))
-        if self.auth == "oauth" and any(key.lower() == "authorization" for key in self.headers):
+        if self.auth != "none" and any(key.lower() == "authorization" for key in self.headers):
             raise ValueError(
-                f'server {self.name!r}: `auth = "oauth"` and an Authorization header would fight '
-                "over the same header; use one of them"
+                f'server {self.name!r}: `auth = "{self.auth}"` and an Authorization header would '
+                "fight over the same header; use one of them"
             )
-        if self.auth == "none" and (self.oauth_client_id or self.oauth_scopes):
+        self._check_sign_in()
+
+    def _oauth_settings(self) -> list[str]:
+        """The `oauth_*` settings that were written, by name."""
+        given = {
+            "oauth_client_id": self.oauth_client_id,
+            "oauth_client_secret_env": self.oauth_client_secret_env,
+            "oauth_issuer": self.oauth_issuer,
+            "oauth_auth_method": self.oauth_auth_method,
+            "oauth_private_key_env": self.oauth_private_key_env,
+            "oauth_scopes": self.oauth_scopes,
+        }
+        return [name for name, value in given.items() if value]
+
+    def _check_sign_in(self) -> None:
+        """Which sign-in settings go together. A secret goes only to the authorization server
+        that issued it, so a secret or a key comes with that server's name."""
+        written = self._oauth_settings()
+        where = f"server {self.name!r}"
+        if self.auth == "none":
+            if written:
+                raise ValueError(
+                    f"{where}: {', '.join(f'`{n}`' for n in written)} only matter with "
+                    '`auth = "oauth"` or `auth = "client_credentials"`'
+                )
+            return
+        for field, held in (
+            ("oauth_client_secret_env", self.oauth_client_secret_env),
+            ("oauth_private_key_env", self.oauth_private_key_env),
+        ):
+            if held is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", held):
+                # What was typed is not repeated: it is likely the secret itself, pasted by mistake.
+                # 输入的内容不会被重复：它很可能就是被误贴进来的密钥本身。
+                raise ValueError(
+                    f"{where}: `{field}` is not an environment variable name (write the name "
+                    "of a variable from .env, not the secret itself)"
+                )
+        if self.oauth_issuer is not None:
+            self._check_issuer(self.oauth_issuer)
+        if self.oauth_auth_method and not self.oauth_client_secret_env:
             raise ValueError(
-                f'server {self.name!r}: `oauth_client_id` and `oauth_scopes` need `auth = "oauth"`'
+                f"{where}: `oauth_auth_method` is how a secret is presented; there is none"
+            )
+        secret = bool(self.oauth_client_secret_env)
+        key = bool(self.oauth_private_key_env)
+        if self.auth == "oauth":
+            if key:
+                raise ValueError(
+                    f'{where}: `oauth_private_key_env` is for `auth = "client_credentials"`'
+                )
+            if secret and not self.oauth_client_id:
+                raise ValueError(f"{where}: a secret needs the `oauth_client_id` it belongs to")
+            if secret and not self.oauth_issuer:
+                raise ValueError(
+                    f"{where}: a secret is sent only to the authorization server that issued it; "
+                    "name it in `oauth_issuer`"
+                )
+            return
+        # client_credentials
+        if not self.oauth_client_id:
+            raise ValueError(f"{where}: `client_credentials` needs an `oauth_client_id`")
+        if not self.oauth_issuer:
+            raise ValueError(
+                f"{where}: `client_credentials` sends a secret (or a signed key) to the "
+                "authorization server; name that server in `oauth_issuer`"
+            )
+        if secret == key:
+            raise ValueError(
+                f"{where}: `client_credentials` needs one of `oauth_client_secret_env` or "
+                "`oauth_private_key_env`"
+            )
+
+    def _check_issuer(self, issuer: str) -> None:
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(issuer)
+        host = (parts.hostname or "").lower()
+        if (
+            parts.scheme not in ("http", "https")
+            or not host
+            or parts.query
+            or parts.fragment
+            or parts.username
+            or parts.password
+        ):
+            raise ValueError(
+                f"server {self.name!r}: `oauth_issuer` is the authorization server's address, "
+                "like https://auth.example.com (no query, no fragment)"
+            )
+        if parts.scheme == "http" and host not in _LOOPBACK_HOSTS:
+            raise ValueError(
+                f"server {self.name!r}: `oauth_issuer` must be https "
+                "(plain http is only allowed for this machine)"
             )
 
     def _check_no_literal_credential(self) -> None:
@@ -1003,6 +1108,9 @@ class McpServerConfig(_Section):
             for name in env_references(value):
                 if name not in found:
                     found.append(name)
+        for given in (self.oauth_client_secret_env, self.oauth_private_key_env):
+            if given and given not in found:
+                found.append(given)
         return found
 
 
@@ -1020,6 +1128,36 @@ class McpConfig(_Section):
     oauth_port: int = Field(33418, ge=1024, le=65535)
     """The port on this machine where a sign-in (`pa mcp login`) receives the browser's answer.
     It stays the same between sign-ins, because a server remembers the address it registered."""
+    client_metadata_url: str | None = None
+    """Where a provider can read this agent's description of itself (a client ID metadata
+    document), so that it need not register the agent. The web page serves one at
+    `/oauth/client-metadata.json`: write that address here, https, on a host the provider can reach
+    (a tailnet name is not). Empty: the agent registers itself where the provider allows it."""
+
+    @field_validator("client_metadata_url")
+    @classmethod
+    def _client_metadata_url_is_a_public_file(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(value.strip())
+        host = (parts.hostname or "").lower()
+        if (
+            parts.scheme != "https"
+            or not host
+            or host in _LOOPBACK_HOSTS
+            or parts.path in ("", "/")
+            or parts.query
+            or parts.fragment
+            or parts.username
+            or parts.password
+        ):
+            raise ValueError(
+                "client_metadata_url is the https address of a file, like "
+                "https://my-agent.example.com/oauth/client-metadata.json"
+            )
+        return value.strip()
 
     @field_validator("servers")
     @classmethod
@@ -1271,6 +1409,12 @@ transcribe_model = "gpt-transcribe"
 
 # MCP servers add tools (files, GitHub, a database, ...). A server's tools are offered after you run
 # `pa mcp trust NAME`. Credentials go in .env as ${NAME}.
+#
+# Where the agent has a public address, it can tell a provider who it is by a small file the web page
+# serves (so the provider need not register it): write that address here.
+# [mcp]
+# client_metadata_url = "https://my-agent.example.com/oauth/client-metadata.json"
+#
 # [[mcp.servers]]
 # name = "filesystem"
 # command = "npx"
@@ -1283,7 +1427,8 @@ transcribe_model = "gpt-transcribe"
 # url = "https://example.com/mcp"
 # headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
 #
-# A server that signs you in (OAuth) needs no token here: `pa mcp login docs` does it in a browser.
+# A server that signs you in (OAuth) needs no token here: `pa mcp login tracker` does it in a browser
+# (`--paste` on a machine with none, such as a server).
 # [[mcp.servers]]
 # name = "tracker"
 # transport = "http"
@@ -1291,6 +1436,18 @@ transcribe_model = "gpt-transcribe"
 # auth = "oauth"
 # elicitation = "ask"            # the server may ask you for a value; you answer in the chat
 # sampling = "off"               # ask: the server may request a model reply, each one shown to you first
+#
+# A provider that gives the agent a client id and secret of its own lets it sign in with no person and
+# no browser, so it works on a server too. The secret stays in .env; the issuer is the only server it
+# is sent to.
+# [[mcp.servers]]
+# name = "service"
+# transport = "http"
+# url = "https://service.example.com/mcp"
+# auth = "client_credentials"
+# oauth_client_id = "my-agent"
+# oauth_client_secret_env = "SERVICE_CLIENT_SECRET"
+# oauth_issuer = "https://auth.service.example.com"
 
 # [plugins]
 # enabled = []                   # Python packages (entry point group personal_agent.plugins) allowed to add tools

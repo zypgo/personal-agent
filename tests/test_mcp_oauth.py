@@ -16,7 +16,6 @@ import socket
 import stat
 import time
 
-import httpx2
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from mcp.client.auth import OAuthFlowError
@@ -24,6 +23,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
 
 from helpers import owner_message
+from oauth_flow import cloud, config, restart, say_it_ran_out, sign_in, stored, the_owners_browser
 from oauth_server import free_port, serving
 from personal_agent.config import Config, McpServerConfig
 from personal_agent.plugins import mcp_auth
@@ -132,12 +132,19 @@ async def test_a_client_the_owner_registered_with_the_provider_is_used_as_it_is(
     assert [str(u) for u in info.redirect_uris or []] == ["http://127.0.0.1:40123/callback"]
     assert info.token_endpoint_auth_method == "none"  # a public client: no secret to keep
 
-    # What the provider issued later takes the place of the first guess.
-    # 提供方后来发的，取代最初的猜测。
+    # What the owner wrote in the configuration is the client to use, whatever an earlier run
+    # stored (a registration made before the owner had a client of their own).
+    # 主人在配置里写下的客户端就是要用的那个，不管之前某次运行存过什么（在主人有自己的客户端之前做的
+    # 注册）。
     later = info.model_copy(update={"client_id": "issued"})
     await storage.set_client_info(later)
     again = await storage.get_client_info()
-    assert again is not None and again.client_id == "issued"
+    assert again is not None and again.client_id == "mine"
+
+    # Without a client in the configuration, what is stored is what there is.
+    # 配置里没有客户端的话，存着的就是现有的。
+    bare = await mcp_auth.FileTokenStorage(storage.path, port=40123).get_client_info()
+    assert bare is not None and bare.client_id == "issued"
 
 
 async def test_no_client_at_all_is_left_for_the_sdk_to_register(tmp_path):
@@ -313,61 +320,6 @@ def test_the_address_the_provider_sends_the_browser_back_to_is_on_this_machine()
 
 # ---- the whole sign-in, against a real protected server ------------------------------------------------
 # ---- 整个登录流程，对着一个真实的受保护服务器 ----
-def cloud(url: str, **extra) -> dict:
-    return {
-        "name": "cloud",
-        "transport": "http",
-        "url": url,
-        "auth": "oauth",
-        "pin": "auto",
-        "read_only": ["whoami"],
-        "oauth_scopes": ["mcp"],
-        **extra,
-    }
-
-
-def config(*servers: dict, port: int) -> Config:
-    return Config.model_validate({"mcp": {"oauth_port": port, "servers": list(servers)}})
-
-
-async def the_owners_browser(addresses: list[str], *, then: str = "follow") -> None:
-    """What the owner does with the address `pa mcp login` printed: opens it, signs in (the test
-    provider asks nobody), and lets the browser be sent back.
-
-    主人拿到 `pa mcp login` 打印的地址之后做的事：打开它、登录（测试用的提供方不问任何人），让浏览器被送回来。
-    """
-    for _ in range(1000):
-        if addresses:
-            break
-        await asyncio.sleep(0.01)
-    else:
-        raise AssertionError("no address was shown to the owner")
-    async with httpx2.AsyncClient() as http:
-        if then == "follow":
-            response = await http.get(addresses[0], follow_redirects=False)
-            assert response.status_code == 302
-            await http.get(response.headers["location"])
-        else:
-            port = then
-            await http.get(f"http://127.0.0.1:{port}/callback?error=access_denied")
-
-
-async def sign_in(app, *, name: str = "cloud") -> list[str]:
-    """Run the sign-in the way `pa mcp login` does, and return the addresses it showed.
-
-    像 `pa mcp login` 那样跑一遍登录，返回它显示过的地址。
-    """
-    addresses: list[str] = []
-    await asyncio.wait_for(
-        asyncio.gather(
-            app.mcp.login(name, show=addresses.append, open_browser=False),
-            the_owners_browser(addresses),
-        ),
-        30,
-    )
-    return addresses
-
-
 @pytest.fixture
 async def apps(make_app):
     made = []
@@ -481,27 +433,6 @@ async def test_a_client_the_owner_registered_is_used_and_nothing_is_registered(a
         assert conn is not None
         result = await conn.call_tool("whoami", {}, limit_s=10)
         assert result.content[0].text == "owner-app|mcp"  # type: ignore[union-attr]
-
-
-def stored(app) -> dict:
-    return json.loads(app.mcp.auth_file("cloud").read_text())
-
-
-def say_it_ran_out(app, *, left: float = -10.0) -> None:
-    """Make the file say the access token has `left` seconds to live (the way time would).
-
-    让文件说访问令牌还剩 `left` 秒（就像时间会做的那样）。
-    """
-    path = app.mcp.auth_file("cloud")
-    data = json.loads(path.read_text())
-    data["expires_at"] = time.time() + left
-    path.write_text(json.dumps(data))
-
-
-async def restart(app) -> None:
-    """As if the process had been stopped and started again.  就像进程被停掉，又重新启动。"""
-    await app.stop_services()
-    app.clock.advance(10_000)
 
 
 async def test_the_expiry_is_kept_with_the_token_so_that_a_restart_still_knows_it(apps):

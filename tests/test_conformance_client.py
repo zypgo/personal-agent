@@ -16,17 +16,20 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import re
 import sys
 from pathlib import Path
 
 import mcp_types as types
 import pytest
+import yaml
 
-from oauth_server import serving
+from oauth_server import MachineAuthority, made_up, serving, serving_machine
 from personal_agent.plugins.mcp_input import ActiveCall, Question
 
 ROOT = Path(__file__).resolve().parents[1]
+GIVEN_SECRET = made_up("given", "secret", "3c1d")
 
 
 def _load():
@@ -82,11 +85,28 @@ def test_the_scenarios_of_the_2026_07_28_revision_that_are_not_sign_in_have_a_ha
 
 
 def test_every_failure_that_is_expected_says_why():
-    lines = (ROOT / "scripts" / "conformance_expected.yml").read_text(encoding="utf-8").splitlines()
-    listed = [i for i, line in enumerate(lines) if line.startswith("  - ")]
-    assert listed
-    for i in listed:
-        assert lines[i - 1].lstrip().startswith("#"), f"{lines[i]!r} has no comment above it"
+    # (Since 0.15.0 none is expected; whenever one is, it must say why.)
+    # （0.15.0 起没有一个是预期的；以后只要有，就必须说明原因。）
+    text = (ROOT / "scripts" / "conformance_expected.yml").read_text(encoding="utf-8")
+    assert yaml.safe_load(text) == {"client": []}
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("  - "):
+            assert lines[i - 1].lstrip().startswith("#"), f"{line!r} has no comment above it"
+
+
+def test_every_sign_in_scenario_is_answered_by_the_sign_in_path_and_nothing_else_is():
+    for name in (
+        "auth/basic-cimd",
+        "auth/pre-registration",
+        "auth/client-credentials-basic",
+        "auth/client-credentials-jwt",
+        "auth/iss-wrong-issuer",
+        "auth/dpop",
+    ):
+        assert cc.handler(name) is cc.sign_in_scenario
+    assert cc.handler("tools_call") is cc.SCENARIOS["tools_call"]
+    assert cc.handler("nothing-like-it") is None
 
 
 def test_a_scenario_that_is_not_known_is_refused(monkeypatch, capsys):
@@ -218,3 +238,86 @@ async def test_the_sign_in_path_works_against_a_real_protected_server(tmp_path):
 
     kept = (tmp_path / "tokens.json").read_text(encoding="utf-8")
     assert "access_token" in kept  # the sign-in went through the product's own token file
+
+
+async def test_a_client_id_document_is_what_the_sign_in_path_offers_a_provider_that_reads_them(
+    tmp_path,
+):
+    # The harness always has an address for its client ID document (the owner of a real agent writes
+    # theirs into `[mcp] client_metadata_url`); a provider that does not read them is signed in to by
+    # registering, as before.
+    # 脚手架总有一个客户端 ID 文档的地址（真实 agent 的主人把自己的写进 `[mcp] client_metadata_url`）；
+    # 不读文档的提供方，照旧靠注册来登录。
+    async with serving() as served:
+        await cc.signed_in(served.url, tmp_path, tool="whoami")
+
+    assert cc.CIMD_URL.startswith("https://") and cc.CIMD_URL.count("/") >= 3
+    assert served.authority.registrations == 1  # this provider does not read client documents
+
+
+async def test_what_a_scenario_hands_over_is_used_as_a_pre_registered_client(tmp_path, monkeypatch):
+    from mcp.shared.auth import OAuthClientInformationFull
+
+    from personal_agent.plugins import mcp_auth
+
+    async with serving() as served:
+        served.authority.clients["given"] = OAuthClientInformationFull.model_validate(
+            {
+                "client_id": "given",
+                "client_secret": GIVEN_SECRET,
+                "redirect_uris": [mcp_auth.redirect_uri(cc.PORT)],
+                "token_endpoint_auth_method": "client_secret_basic",
+                "scope": "mcp",
+            }
+        )
+        handed_over = {
+            "client_id": "given",
+            "client_secret": GIVEN_SECRET,
+            "issuer": served.issuer,
+        }
+        monkeypatch.setenv("MCP_CONFORMANCE_CONTEXT", json.dumps(handed_over))
+        await cc.signed_in(served.url, tmp_path, tool="whoami")
+
+    assert served.authority.registrations == 0  # no one was registered: the given client was used
+    assert GIVEN_SECRET not in (tmp_path / "tokens.json").read_text(encoding="utf-8")
+
+
+async def test_the_authorization_server_is_read_from_what_the_protected_server_names(tmp_path):
+    machine = MachineAuthority()
+    async with serving_machine(machine) as served:
+        named = await cc.authorization_server_of(served.url)
+
+    assert named.rstrip("/") == machine.issuer
+
+
+async def test_an_agent_that_signs_in_as_itself_proves_who_it_is_with_the_secret_it_was_given(
+    tmp_path,
+):
+    machine = MachineAuthority()
+    async with serving_machine(machine) as served:
+        await cc.signed_in_as_itself(
+            served.url,
+            tmp_path,
+            {"client_id": machine.client_id, "client_secret": machine.secret},
+        )
+
+    assert machine.proofs == ["client_secret_basic"]
+    assert machine.secret not in (tmp_path / "tokens.json").read_text(encoding="utf-8")
+
+
+async def test_an_agent_that_signs_in_as_itself_proves_who_it_is_with_the_key_it_was_given(
+    tmp_path,
+):
+    from test_mcp_oauth_hosted import pair
+
+    private, public = pair("p256")
+    machine = MachineAuthority(methods=frozenset({"private_key_jwt"}), public_key=public)
+    async with serving_machine(machine) as served:
+        await cc.signed_in_as_itself(
+            served.url,
+            tmp_path,
+            {"client_id": machine.client_id, "private_key_pem": private},
+        )
+
+    assert machine.proofs == ["private_key_jwt"]
+    assert "PRIVATE KEY" not in (tmp_path / "tokens.json").read_text(encoding="utf-8")

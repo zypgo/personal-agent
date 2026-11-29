@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.14.0" src="https://img.shields.io/badge/version-0.14.0-2c5545">
+  <img alt="Version 0.15.0" src="https://img.shields.io/badge/version-0.15.0-2c5545">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -172,7 +172,7 @@ The pages below are written in Chinese.
 - [Command-line guide](docs/CLI.md): background running, skills and MCP, Telegram, the web page, webhooks, memory and dreaming, the knowledge base, launchd, evals, database size.
 - [Knowledge base, with Obsidian](docs/KNOWLEDGE_BASE.md): one folder of notes shared by several assistants.
 - [Connecting Obsidian](docs/OBSIDIAN.md): Obsidian's own command line and official skills, so Qixu can work with your vault. Changes wait for your yes.
-- [Connecting MCP servers](docs/MCP.md): the 2026-07-28 protocol, what is supported, sign-in with OAuth, and the questions a server may ask you mid-call.
+- [Connecting MCP servers](docs/MCP.md): the 2026-07-28 protocol, what is supported, sign-in with OAuth (in a browser, pasted back on a machine with none, or as the agent itself), and the questions a server may ask you mid-call.
 - [Phone and browser connection](docs/MOBILE.md): LAN, Tailscale, pairing and troubleshooting.
 - [DingTalk](docs/DINGTALK.md) · [Models, speech and search](docs/PROVIDERS.md) · [Files sent to you](docs/ARTIFACTS.md)
 

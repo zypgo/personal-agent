@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.14.0" src="https://img.shields.io/badge/version-0.14.0-2c5545">
+  <img alt="版本 0.15.0" src="https://img.shields.io/badge/version-0.15.0-2c5545">
   <img alt="Python 3.11 以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT 授權" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -172,7 +172,7 @@ uv run pa web connect --via tailscale   # 設好私有 HTTPS，並印出一次�
 - [命令列常用功能](docs/CLI.md)：背景執行、技能和 MCP、Telegram、網頁、Webhook、記憶和做夢、知識庫、launchd、評測、資料庫大小。
 - [知識庫：和 Obsidian 一起用](docs/KNOWLEDGE_BASE.md)：多個助理共用一個資料夾的筆記。
 - [連接 Obsidian](docs/OBSIDIAN.md)：用 Obsidian 官方的命令列和技能，讓栖序用上你的儲存庫。改動要等你點頭。
-- [連接 MCP 伺服器](docs/MCP.md)：跟上 2026-07-28 版協定，支援什麼、OAuth 登入，以及伺服器在執行當中問你的問題。
+- [連接 MCP 伺服器](docs/MCP.md)：跟上 2026-07-28 版協定，支援什麼、OAuth 登入（在瀏覽器裡、在沒有瀏覽器的機器上把位址貼回來、或者 agent 以自己的身分），以及伺服器在執行當中問你的問題。
 - [手機和瀏覽器連線](docs/MOBILE.md)：區域網路、Tailscale、配對和排錯。
 - [釘釘](docs/DINGTALK.md) · [模型、語音和搜尋服務](docs/PROVIDERS.md) · [把檔案傳給你](docs/ARTIFACTS.md)
 

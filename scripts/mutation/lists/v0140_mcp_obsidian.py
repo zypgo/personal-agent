@@ -7,6 +7,11 @@ Format and meaning: scripts/mutation/run.py.
 
 运行：uv run python scripts/mutation/run.py scripts/mutation/lists/v0140_mcp_obsidian.py --timeout 90
 格式和含义：scripts/mutation/run.py。
+
+Four mutations of this list moved to scripts/mutation/lists/v0150_mcp_auth.py (same names): the code
+they break was rewritten in 0.15.0.
+这份列表里的四个变异搬到了 scripts/mutation/lists/v0150_mcp_auth.py（名字相同）：它们所破坏的代码在
+0.15.0 里被重写了。
 """
 
 # ruff: noqa
@@ -1289,13 +1294,6 @@ M = [
         T_AU,
     ),
     (
-        "ma client: a registered one is used",
-        MA,
-        "        if self._client_id:",
-        "        if False:",
-        T_AU,
-    ),
-    (
         "ma callback: only its own address",
         MA,
         "        if target is None or target.path != CALLBACK_PATH:",
@@ -1643,13 +1641,6 @@ M = [
         T_HB,
     ),
     (
-        "mh resolve: a variable that is not set",
-        MH,
-        "                if not self._environ.get(ref):",
-        "                if False:",
-        T_HB,
-    ),
-    (
         "mh login: only for OAuth servers",
         MH,
         '        if cfg.auth != "oauth":',
@@ -1786,20 +1777,6 @@ M = [
         CF,
         '    sampling: Literal["off", "ask"] = "off"',
         '    sampling: Literal["off", "ask"] = "ask"',
-        T_CFM,
-    ),
-    (
-        "cf mcp: one way to sign in",
-        CF,
-        'if self.auth == "oauth" and any(key.lower() == "authorization" for key in self.headers):',
-        "if False:",
-        T_CFM,
-    ),
-    (
-        "cf mcp: a program does not sign in",
-        CF,
-        'if self.auth != "none" or self.oauth_client_id or self.oauth_scopes:',
-        "if False:",
         T_CFM,
     ),
     (

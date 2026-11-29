@@ -2,7 +2,10 @@
 # Runs the official MCP conformance scenarios for clients against this product's connection layer.
 # 对着本产品的连接层，运行官方 MCP 一致性测试里属于客户端的场景。
 #
-#   scripts/conformance.sh                 everything the 2026-07-28 revision requires, then the
+#   scripts/conformance.sh                 everything the 2026-07-28 revision requires (and, reported
+#                                          but not scored, the extension scenarios: signing in as
+#                                          itself passes; enterprise-managed authorization, DPoP and
+#                                          workload identity are not built, see docs/MCP.md), then the
 #                                          scenarios of the older handshake
 #   scripts/conformance.sh --scenario NAME [--spec-version V]   one scenario, with the tool's own options
 #
@@ -57,7 +60,7 @@ run --requirements 2026-07-28 --expected-failures "$repo/scripts/conformance_exp
 # 再单独跑一遍；在那里，以错误退出的客户端会被报出来。
 passed="$(LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*m//g' "$log" | sed -nE 's/^✓ ([^:]+): .*/\1/p')"
 for scenario in $passed; do
-  out="$(run --scenario "$scenario" --spec-version 2026-07-28 2>&1 || true)"
+  out="$(run --scenario "$scenario" --spec-version 2026-07-28 --force 2>&1 || true)"
   if ! grep -q "OVERALL: PASSED" <<<"$out" || grep -q "CLIENT EXITED WITH ERROR" <<<"$out"; then
     echo "✗ $scenario passed its checks but the client did not finish cleanly:" >&2
     tail -n 20 <<<"$out" >&2

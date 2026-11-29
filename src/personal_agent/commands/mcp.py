@@ -39,7 +39,7 @@ from personal_agent.security.sanitize import hides_text
 
 if TYPE_CHECKING:
     from personal_agent.app import App
-    from personal_agent.plugins.mcp import ServerReport, ToolInfo
+    from personal_agent.plugins.mcp import ServerReport, ServerSummary, ToolInfo
     from personal_agent.plugins.mcp_conn import Connection
 
 T = TypeVar("T")
@@ -114,6 +114,16 @@ def _kind(info: ToolInfo) -> str:
 
 # ---- list ---------------------------------------------------------------------------------
 # ---- 列表 ----
+def _sign_in_cell(item: ServerSummary) -> str:
+    if item.auth == "oauth":
+        if item.signed_in:
+            return "[green]signed in[/green]"
+        return f"[yellow]no: `pa mcp login {escape(item.name)}`[/yellow]"
+    if item.auth == "client_credentials":
+        return "as itself"  # nobody to sign in: it presents its own credentials
+    return "-"
+
+
 def _list_servers() -> None:
     with opened() as agent:
         summaries = agent.mcp.summaries()
@@ -123,7 +133,7 @@ def _list_servers() -> None:
                 "or `pa mcp add NAME --url https://...`.[/dim]"
             )
             return
-        signs = any(item.auth == "oauth" for item in summaries)
+        signs = any(item.auth != "none" for item in summaries)
         rows = table("name", "kind", "runs", "state", "reviewed", *(["sign-in"] if signs else []))
         for item in summaries:
             if item.reviewed_tools:
@@ -138,17 +148,7 @@ def _list_servers() -> None:
                 escape(item.target if len(item.target) <= 60 else item.target[:59] + "…"),
                 "on" if item.enabled else "off",
                 reviewed,
-                *(
-                    [
-                        "[green]signed in[/green]"
-                        if item.signed_in
-                        else f"[yellow]no: `pa mcp login {escape(item.name)}`[/yellow]"
-                    ]
-                    if signs and item.auth == "oauth"
-                    else ["-"]
-                    if signs
-                    else []
-                ),
+                *([_sign_in_cell(item)] if signs else []),
             )
         console.print(rows)
 
@@ -269,6 +269,8 @@ def info(name: NameArg) -> None:
         )
         if conf.auth == "oauth":
             allowed.add_row("sign-in", "signed in" if agent.mcp.signed_in(name) else "not yet")
+        elif conf.auth == "client_credentials":
+            allowed.add_row("sign-in", "as itself, with its own credentials")
         console.print(allowed)
         if facts.instructions:
             say(
@@ -377,6 +379,16 @@ def login(
     no_browser: Annotated[
         bool, typer.Option("--no-browser", help="Only print the address; do not open it.")
     ] = False,
+    paste: Annotated[
+        bool,
+        typer.Option(
+            "--paste",
+            help=(
+                "For a machine with no browser (a shell into the container the agent runs in): "
+                "open the address anywhere, then paste back the address the browser ends on."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Sign in to a server that asks for OAuth (the browser opens; this waits for you)."""
     with opened() as agent:
@@ -384,17 +396,30 @@ def login(
         if state is None:
             fail(f"No MCP server called {name}.", "See `pa mcp list`.")
         assert state is not None
-        if state.config.auth != "oauth":
+        by_itself = state.config.auth == "client_credentials"
+        if state.config.auth not in ("oauth", "client_credentials"):
             fail(
                 f"{name} does not sign in with OAuth.",
                 f'Add it with `pa mcp add {name} --url ADDRESS --oauth`, or set auth = "oauth".',
             )
+        if by_itself and (paste or no_browser):
+            fail(f"{name} signs in as itself: there is no browser and nothing to paste.")
 
         already = agent.mcp.signed_in(name)
         shown: list[str] = []
 
         def show(address: str) -> None:
             shown.append(address)
+            if paste:
+                say(
+                    "Open this address in a browser, on any machine (check that it is the service you expect):"
+                )
+                say(f"  {escape(address)}")
+                say(
+                    "Sign in. The browser will then fail to open an address on 127.0.0.1: that is "
+                    "expected. Copy the whole address from its address bar and paste it here, then Enter:"
+                )
+                return
             say("Open this address to sign in (check that it is the service you expect):")
             say(f"  {escape(address)}")
             port = agent.mcp.config.oauth_port
@@ -403,12 +428,21 @@ def login(
             )
 
         async def go() -> Any:
+            from personal_agent.plugins.mcp_auth import read_line  # the SDK loads only here
+
             try:
-                return await agent.mcp.login(name, show=show, open_browser=not no_browser)
+                return await agent.mcp.login(
+                    name,
+                    show=show,
+                    open_browser=not no_browser,
+                    ask=read_line if paste else None,
+                )
             finally:
                 await agent.stop_services()
 
-        if already:
+        if by_itself:
+            say(f"Checking the credentials {escape(name)} signs in with ...")
+        elif already:
             say(f"Already signed in to {escape(name)}; checking that it still works ...")
         else:
             say(f"Signing in to {escape(name)} ...")
@@ -419,6 +453,13 @@ def login(
 
             fail("Could not sign in:", escape(describe_error(exc, state.config.connect_timeout_s)))
         who = _server_words(facts.title or facts.name, 80)
+        if by_itself:
+            say(
+                f"[green]Connected[/green] to {escape(name)}{f' ({who})' if who else ''} with its own "
+                f"credentials. It signs in again by itself whenever the token runs out. "
+                f"Next: `pa mcp trust {escape(name)}`."
+            )
+            return
         say(f"[green]Signed in[/green] to {escape(name)}{f' ({who})' if who else ''}.")
         if already and not shown:
             say(
@@ -569,9 +610,47 @@ def add(
         bool,
         typer.Option("--oauth", help="The service signs you in with OAuth (then `pa mcp login`)."),
     ] = False,
+    client_credentials: Annotated[
+        bool,
+        typer.Option(
+            "--client-credentials",
+            help=(
+                "The agent signs in as itself, no person and no browser (needs --oauth-client-id, "
+                "--oauth-issuer and --oauth-secret-env or --oauth-key-env)."
+            ),
+        ),
+    ] = False,
     client_id: Annotated[
         str | None,
         typer.Option("--oauth-client-id", help="A client id the provider gave you, if any."),
+    ] = None,
+    secret_env: Annotated[
+        str | None,
+        typer.Option(
+            "--oauth-secret-env",
+            help="The name of the .env variable holding the client secret the provider gave you.",
+        ),
+    ] = None,
+    key_env: Annotated[
+        str | None,
+        typer.Option(
+            "--oauth-key-env",
+            help="The name of the .env variable holding a PEM private key the agent signs in with.",
+        ),
+    ] = None,
+    issuer: Annotated[
+        str | None,
+        typer.Option(
+            "--oauth-issuer",
+            help="The authorization server the client belongs to: the secret goes to it and no other.",
+        ),
+    ] = None,
+    auth_method: Annotated[
+        str | None,
+        typer.Option(
+            "--oauth-auth-method",
+            help="How the secret is sent: client_secret_basic (default) or client_secret_post.",
+        ),
     ] = None,
     scope: Annotated[
         list[str] | None, typer.Option("--scope", help="An OAuth scope to ask for (repeatable).")
@@ -606,14 +685,27 @@ def add(
         entry["read_only"] = list(read_only)
     if auto:
         entry["pin"] = "auto"
-    if oauth:
-        entry["auth"] = "oauth"
-        if client_id:
-            entry["oauth_client_id"] = client_id
+    if oauth and client_credentials:
+        fail("Give --oauth or --client-credentials, not both.", code=USAGE)
+    if oauth or client_credentials:
+        entry["auth"] = "client_credentials" if client_credentials else "oauth"
+        for field, given in (
+            ("oauth_client_id", client_id),
+            ("oauth_issuer", issuer),
+            ("oauth_client_secret_env", secret_env),
+            ("oauth_private_key_env", key_env),
+            ("oauth_auth_method", auth_method),
+        ):
+            if given:
+                entry[field] = given
         if scope:
             entry["oauth_scopes"] = list(scope)
-    elif client_id or scope:
-        fail("--oauth-client-id and --scope need --oauth.", code=USAGE)
+    elif any((client_id, secret_env, key_env, issuer, auth_method, scope)):
+        fail(
+            "--oauth-client-id, --oauth-secret-env, --oauth-key-env, --oauth-issuer, "
+            "--oauth-auth-method and --scope need --oauth or --client-credentials.",
+            code=USAGE,
+        )
 
     with opened() as agent:
         try:
@@ -623,6 +715,7 @@ def add(
         say(f"[green]Added[/green] {escape(name)} to {escape(str(agent.paths.config_file))}")
         referenced = sorted(
             {ref for text in (*values.values(), *headers.values()) for ref in env_references(text)}
+            | {held for held in (secret_env, key_env) if held}
         )
         if referenced:
             say(
@@ -631,6 +724,8 @@ def add(
             )
         if oauth:
             say(f"Next: `pa mcp login {escape(name)}` signs you in.")
+        if client_credentials:
+            say(f"Next: `pa mcp login {escape(name)}` checks that its credentials are accepted.")
         say(
             f"Next: `pa mcp tools {escape(name)}` shows what it offers, "
             f"`pa mcp trust {escape(name)}` reviews it and switches its tools on."

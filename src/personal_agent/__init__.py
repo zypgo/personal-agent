@@ -3,4 +3,4 @@
 栖序（personal-agent）：日常工作用的个人 AI 助手。
 """
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"

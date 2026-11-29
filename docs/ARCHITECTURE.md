@@ -351,12 +351,14 @@ MCP 服务器是你选的程序或网络服务，给 agent 增加工具（文件
 - **服务器向你要东西**（`mcp_input.py`、`mcp_form.py`）：服务器在一次调用中途，可以问你一个问题（elicitation：一张小表单，或“打开这个链接”）、要一次模型回复（sampling）、要文件夹（roots）、写日志。**问题默认开**（`elicitation = "ask"`），但只问你，而且只在你在场的时候：它变成一个带编号的请求，和审批用同一张表、同一条消息，用 `/approve 12 文字` 回答、`/deny 12` 拒绝；表单被翻成一句话，你写回来的那一行，才被翻成服务器要的值（对不上，就说哪里不对，再问一次）。你输入的值只发给那个服务器，不进对话、审计和模型的上下文。定时任务、webhook 的运行没人能回答，不问，直接告诉服务器“被驳回”；写了别的消息，等于你转向了别处，问题被关掉，工具接着往下走；`all` 永远不会替你对一个问题说“是”。**模型回复和文件夹默认关**（`sampling = "ask"`、`roots = [...]` 才开），模型回复要你先看过那一次请求，用一个没有工具、没有记忆的模型，计入预算。链接只显示，不打开。
 - **资源和提示模板**（`mcp_tool.py`）：一个带 `action` 的 `mcp_hub` 工具（`servers`、`resources`、`read`、`prompts`、`prompt`、`task`、`cancel_task`），不是每个服务器、每种东西各一个工具；只有某个连着的服务器真的有这些的时候才提供（SDK 做的服务器，总会声明有资源和提示模板，哪怕是空的，所以枢纽会去看一眼）。带回来的是服务器自己的文字：围起来当外部内容，污染这次运行。
 - **长任务**（`mcp_tasks.py`，扩展 `io.modelcontextprotocol/tasks`）：服务器可以不给结果、给一个任务句柄。调用最多跟进 `task_wait_s`，期间完成的，模型拿到的就是普通结果；到时还没完的，模型拿到任务号，可以再问、取消或先去做别的；任务向你要东西，走的是同一条路。SDK 里只有旧的、不兼容的那一版设计，所以这一块按规范自己写。
-- **登录（OAuth）**（`mcp_auth.py`）：`auth = "oauth"` 的 http 服务器，由 `pa mcp login 名字` 登录一次（浏览器，PKCE）；令牌放在 `mcp-auth/名字.json`（0600，不在数据库里），连同过期时间一起存，所以重启之后，过期的令牌会直接刷新，不会去重新登录。运行期间的连接，不会打开浏览器，也不会等人：没有可用的令牌，就停下来说“请运行 `pa mcp login 名字`”。
+- **登录（OAuth）**（`mcp_auth.py`）：`auth = "oauth"` 的 http 服务器，由 `pa mcp login 名字` 登录一次（浏览器，PKCE；没有浏览器的机器用 `--paste`，把浏览器最后停在的地址贴回来）；令牌放在 `mcp-auth/名字.json`（0600，不在数据库里），连同过期时间和**授权服务器在哪**一起存，所以重启之后，过期的令牌会直接对着授权服务器刷新，不会去重新登录（SDK 只在内存里记着授权服务器的位置，授权服务器和 MCP 服务器不在同一个地址时，重启后的第一次刷新会发到 MCP 服务器自己的 `/token`；这一条是我们补的）。运行期间的连接，不会打开浏览器，也不会等人：没有可用的令牌，就停下来说“请运行 `pa mcp login 名字`”；而登录是另一个进程做的（比如进到容器里的 shell），运行中的枢纽看令牌文件的修改时间，发现了就马上重连，不等退避结束。
+- **客户端是谁**：默认向提供方注册；提供方声明读客户端 ID 元数据文档、而且配置了 `[mcp] client_metadata_url` 时，用文档：网页在 `/oauth/client-metadata.json` 提供一份只有名字和回环回调地址的说明，不需要登录就能读（天生公开）。你给了 `oauth_client_id` 的，用你给的；带密钥的（`oauth_client_secret_env`，只从环境变量读，不写进文件）必须同时写 `oauth_issuer`：密钥只发往这个授权服务器的令牌端点，服务器指向别处、或授权服务器自称别人，什么也不发。
+- **以自己的身份登录**：`auth = "client_credentials"`（OAuth 客户端凭据扩展）没有人和浏览器：用密钥（请求头或请求体）或一把私钥签的断言（`private_key_jwt`，RS256、ES256/384/512）自己换令牌，到期自己再换；`pa mcp login` 在这里只是试一次凭据；`pa doctor` 检查私钥读得出来、变量设了。
 - **变化**：2026-07-28 的服务器，用一条 `subscriptions/listen` 的流说工具、资源、提示模板变了，更老的用通知；连接要等这条流真的开了才算就绪，所以列出和开流之间的变化不会丢。变了，下一次 run 之前重新列出。缓存提示（`ttlMs`、`cacheScope`）由 SDK 的缓存遵守，枢纽最迟每 `refresh_s` 问一次。
-- **没有做**：资源订阅（`resources/subscribe`）、Events 扩展（还在孵化）、Skills-over-MCP 扩展、企业托管的授权、进度通知、补全（`completion/complete`）的使用、MCP Apps。
+- **没有做**：资源订阅（`resources/subscribe`）、Events 扩展（还在孵化）、Skills-over-MCP 扩展、企业托管的授权、DPoP、工作负载身份、进度通知、补全（`completion/complete`）的使用、MCP Apps。理由在 [MCP.md](MCP.md) 的“它不做什么”。
 - **审批可以在重启之后才来**：批准的时候，服务器可能已经重启或者消失；恢复时会重新连接，工具已经不存在的话，模型会被告知“已批准，但工具现在不可用，什么也没做”，审计记为 `unavailable`。
 - **生命周期**：一个枢纽绑定一个事件循环；所有会让循环结束的地方（`pa ask`、`pa chat`、守护进程、`pa mcp ...`、评测的每个试验）先 `stop_services()`，关掉 MCP 的连接和程序，也关掉到模型和语音转写服务的 HTTP 连接；守护进程在后台预先连接，第一个 run 不用等。
-- **`pa mcp`**：`list`（不连接）、`tools 名字`（连接，并列出每个工具会被怎样处理）、`info 名字`（连接，说它会哪些协议功能、你允许它什么）、`resources` / `read` / `prompts` / `prompt`（看服务器的资源和提示模板）、`trust 名字`（看过并接受）、`login` / `logout`（OAuth 的登录和忘掉登录）、`add 名字 -- 命令 参数…` 或 `add 名字 --url … [--oauth]`（写进 `config.toml`，保留注释和排版，先校验，再原子写入）、`remove 名字`（同时忘掉审阅记录）。`pa doctor` 会指出：程序找不到、环境变量没设置、还没看过定义、还没登录。
+- **`pa mcp`**：`list`（不连接）、`tools 名字`（连接，并列出每个工具会被怎样处理）、`info 名字`（连接，说它会哪些协议功能、你允许它什么）、`resources` / `read` / `prompts` / `prompt`（看服务器的资源和提示模板）、`trust 名字`（看过并接受）、`login [--no-browser | --paste]` / `logout`（OAuth 的登录和忘掉登录）、`add 名字 -- 命令 参数…` 或 `add 名字 --url … [--oauth | --client-credentials] [--oauth-client-id …] [--oauth-secret-env …] [--oauth-key-env …] [--oauth-issuer …]`（写进 `config.toml`，保留注释和排版，先校验，再原子写入）、`remove 名字`（同时忘掉审阅记录）。`pa doctor` 会指出：程序找不到、环境变量没设置、还没看过定义、还没登录。
 
 ### Python 插件（`plugins/registry.py`）
 
@@ -550,6 +552,7 @@ Anthropic 的 always-on 文章说“先安静，再去赢得注意力”，“De
 | `python-dotenv` | `.env` | |
 | `pyyaml` | Skills frontmatter | |
 | `mcp` (>=2.3,<3) | MCP 客户端类型和传输 | 随 `openai-agents` 一起装；这里显式声明，因为我们直接用它的类型 |
+| `cryptography` | 读私钥，认出它用哪种算法签名（`private_key_jwt`） | 随 `mcp` 一起装；这里显式声明，因为 `mcp_auth.py` 直接用它 |
 | `tomlkit` | `pa mcp add/remove` 改 `config.toml` 的时候，保留注释和排版 | 只在写配置的时候用；读配置，仍然用标准库 `tomllib` |
 | `qrcode` | 手机登录的二维码 | |
 | 开发：`pytest`、`pytest-asyncio`、`ruff` | | |
@@ -570,6 +573,7 @@ Anthropic 的 always-on 文章说“先安静，再去赢得注意力”，“De
 | Agent Skills（渐进披露、安装审阅、`$name` 激活、起步技能） | ✅ 迭代 3b |
 | MCP（stdio / Streamable HTTP / SSE；审阅并扣下工具定义；`pa mcp`） | ✅ 迭代 3b |
 | MCP 跟上 2026-07-28 版协议：无状态连接、变化流、服务器向你要东西（问题 / 模型回复 / 文件夹）、资源和提示模板（`mcp_hub`）、长任务扩展、OAuth 登录；Obsidian 换成官方命令行加官方技能（`pa obsidian`） | ✅ 0.14.0 |
+| MCP 登录补全：授权服务器的位置重启后不丢、带密钥的预先注册客户端（绑定授权服务器）、agent 以自己的身份登录（客户端凭据）、没有浏览器的机器贴回地址（`--paste`）、客户端 ID 元数据文档；官方一致性测试规范要求的 32 个场景全部通过 | ✅ 0.15.0 |
 | Python 插件注册表（entry points + 白名单）、外部文字清洗 | ✅ 迭代 3b |
 | 渠道基础：配对、对话历史、命令、语音转文字、图片、实时事件；Telegram | ✅ 迭代 4a |
 | Web 页面（PWA）/ Webhook / 插件渠道 / 真实模型验证套件 | ✅ 迭代 4b |
@@ -609,7 +613,7 @@ MCP 工具的结果，用单独的 `error` / `untrusted` 元数据传递状态�
 - **网页本身只说 HTTP**：要加密访问，用 `tailscale serve`；`pa doctor` 会提醒。
 - **Webhook 要让 GitHub 访问得到**，就得自己转发这一个端口（`tailscale funnel` / 反向代理）。
 - **只有四种签名方案**：`github`、`gitlab`（令牌）、`standard`（HMAC，`v1`）和 `generic`；不含非对称签名（`v1a`）、Slack、Stripe 的专有格式。
-- **MCP 没接的**：资源订阅（`resources/subscribe`）、Events 和 Skills-over-MCP 两个扩展、企业托管的授权、进度通知、补全、MCP Apps；图片/音频结果，只留一行说明。OAuth 只支持“人在浏览器里登录一次”这一种（见 [MCP.md](MCP.md)）；服务器要的重定向地址 `http://127.0.0.1:端口/callback` 要在它那边登记过，`oauth_port` 要一直不变。
+- **MCP 没接的**：资源订阅（`resources/subscribe`）、Events 和 Skills-over-MCP 两个扩展、企业托管的授权、进度通知、补全、MCP Apps；图片/音频结果，只留一行说明。OAuth 有三种：人在浏览器里登录（没有浏览器的机器贴回地址）、agent 以自己的身份登录（客户端凭据）、不用注册的客户端 ID 文档（见 [MCP.md](MCP.md)）；服务器要的重定向地址 `http://127.0.0.1:端口/callback` 要在它那边登记过，`oauth_port` 要一直不变。企业托管的授权、DPoP、工作负载身份没做。
 - **没有注册对应的渠道时**，发往它的消息，留在发件箱里（`pa outbox` 可见）；终端的消息，留到下次 `pa chat` 打开。
 - **Telegram 只有私聊**：不支持群、频道、视频、文件（PDF 等）和贴纸——会明说“只能读文字、图片与语音”，不会只回答说明文字。
 - **语音需要 ffmpeg**（Telegram 语音是 Ogg/Opus）；没有，就把原文件发给 API，失败的时候，提示安装。转写按分钟计费，单条受 `max_voice_seconds` 限制，并计入每日预算；音频不保存。

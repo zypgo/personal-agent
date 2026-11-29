@@ -25,6 +25,9 @@ uv run pa mcp trust files              # 读过工具说明并接受；以后新
 uv run pa mcp info files               # 它说哪一版协议、会哪些功能、你允许它做什么
 uv run pa mcp add tracker --url https://tracker.example.com/mcp --oauth   # 要登录的网络服务
 uv run pa mcp login tracker            # 在浏览器里登录一次，令牌只存在这台电脑上（pa mcp logout 忘掉它）
+uv run pa mcp login tracker --paste    # 没有浏览器的机器（Railway 的容器）：把浏览器最后停在的地址贴回来
+uv run pa mcp add crm --url https://crm.example.com/mcp --client-credentials --oauth-client-id agent-7 \
+    --oauth-issuer https://auth.example.com --oauth-secret-env CRM_SECRET   # agent 以自己的身份登录，没有人
 uv run pa mcp resources files          # 它的资源和提示模板；pa mcp read、pa mcp prompts、pa mcp prompt
 uv run pa plugins                      # Python 插件；装好后还要列在 config.toml 的 [plugins] enabled 里才生效
 ```

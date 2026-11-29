@@ -12,75 +12,19 @@ printed (or tried to open).
 
 from __future__ import annotations
 
-import asyncio
 import socket
 import stat
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from typing import Any
+from collections.abc import Callable
 
-import httpx2
 import pytest
 
 from helpers import invoke, within
-from oauth_server import Served, free_port, serving
+from oauth_flow import server_on_a_thread, the_owner_follows
+from oauth_server import free_port
 from personal_agent.commands import mcp as mcp_commands
 from personal_agent.config import Config
 from personal_agent.plugins import mcp_auth
-
-
-@contextmanager
-def server_on_a_thread() -> Iterator[Served]:
-    started = threading.Event()
-    box: dict[str, Any] = {}
-
-    def run() -> None:
-        async def main() -> None:
-            async with serving() as served:
-                box["served"] = served
-                box["loop"] = asyncio.get_running_loop()
-                box["stop"] = asyncio.Event()
-                started.set()
-                await box["stop"].wait()
-
-        try:
-            asyncio.run(main())
-        except BaseException as exc:
-            box["error"] = exc
-            started.set()
-
-    thread = threading.Thread(target=run, daemon=True)
-    thread.start()
-    assert started.wait(20), "the test server did not start"
-    if "error" in box:
-        raise AssertionError(f"the test server failed: {box['error']!r}")
-    try:
-        yield box["served"]
-    finally:
-        box["loop"].call_soon_threadsafe(box["stop"].set)
-        thread.join(15)
-
-
-def the_owner_follows(address: str, *, refuse: int | None = None) -> threading.Thread:
-    """The owner's browser: sign in at the address and be sent back, or refuse.
-
-    主人的浏览器：在这个地址登录并被送回来，或者拒绝。
-    """
-
-    def go() -> None:
-        with httpx2.Client() as http:
-            if refuse is not None:
-                http.get(
-                    f"http://127.0.0.1:{refuse}/callback?error=access_denied&error_description=No"
-                )
-                return
-            response = http.get(address, follow_redirects=False)
-            http.get(response.headers["location"])
-
-    thread = threading.Thread(target=go, daemon=True)
-    thread.start()
-    return thread
 
 
 @pytest.fixture

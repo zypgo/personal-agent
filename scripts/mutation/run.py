@@ -8,7 +8,7 @@ file `old` (which must occur there) is replaced once by `new`; the listed tests 
 mutation they let through "survived": the protection it names is not pinned by any test.
 
 What keeps the answer honest
-- It works on a COPY of src/, tests/, docs/, README.md and pyproject.toml in a temporary folder,
+- It works on a COPY of src/, tests/, docs/, scripts/, README.md and pyproject.toml in a temporary folder,
   so a crash or Ctrl-C can never leave the real source broken.
 - It first runs every distinct group of tests against the unchanged copy. A test that already fails
   would "kill" every mutation in its group and hide the ones that survive. (This happened once,
@@ -28,7 +28,7 @@ Exit status: 0 every mutation killed, 1 one survived or its anchor is gone, 3 a 
 它所指的保护，没有被任何测试固定住。
 
 是什么让答案可信：
-- 它在一个临时文件夹里，对 src/、tests/、docs/、README.md 和 pyproject.toml 的一份副本上工作，所以崩
+- 它在一个临时文件夹里，对 src/、tests/、docs/、scripts/、README.md 和 pyproject.toml 的一份副本上工作，所以崩
   溃或 Ctrl-C，绝不会让真正的源码处于损坏状态。
 - 它先对没有改动的副本，运行每一个不同的测试组。一个本来就失败的测试，会“杀死”它所在组里的每个变异，
   把幸存的那些藏起来。
@@ -90,7 +90,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="pa-mutation-") as folder:
         copy = Path(folder)
         skip = shutil.ignore_patterns("__pycache__")
-        for name in ("src", "tests", "docs"):
+        for name in ("src", "tests", "docs", "scripts"):
             shutil.copytree(ROOT / name, copy / name, ignore=skip)
         for name in ("pyproject.toml", "README.md"):
             shutil.copy(ROOT / name, copy / name)

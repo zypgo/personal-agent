@@ -185,9 +185,15 @@ async def test_an_answer_that_does_not_come_in_time_is_stopped_with_everything_i
 ):
     pidfile = tmp_path / "child.pid"
     started = time.monotonic()
-    with pytest.raises(TimedOut, match=r"did not answer within 0\.5 seconds"):
-        await go(program, tmp_path, "slow", str(pidfile), wait=0.5)
-    assert time.monotonic() - started < 10
+    # The program is a Python script that starts another Python: on a busy machine that takes well
+    # over half a second, and the child's pid is written only after that. The time given has to be
+    # longer than the program needs to get that far, or the test fails for a reason that has
+    # nothing to do with the code.
+    # 这个程序是一个会再启动一个 Python 的 Python 脚本：机器忙的时候，这要花远不止半秒，而子进程的 pid
+    # 是在那之后才写下的。给的时间必须比程序走到那一步所需要的长，不然这个测试会因为和代码无关的原因失败。
+    with pytest.raises(TimedOut, match=r"did not answer within 3(\.0)? seconds"):
+        await go(program, tmp_path, "slow", str(pidfile), wait=3.0)
+    assert time.monotonic() - started < 15
     child = int(pidfile.read_text())
     for _ in range(100):
         try:
