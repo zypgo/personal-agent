@@ -835,27 +835,14 @@ class Harness:
                 )
             app.memory_views.told(key, view.token)
 
-        static = self._channel_layout(ctx, static)
+        if ctx.origin.channel == "feishu" and ctx.profile == "full":
+            from personal_agent.channels.feishu.cards import LAYOUT_INSTRUCTIONS
+
+            static += "\n\n" + LAYOUT_INSTRUCTIONS
         prompt = Prompt(static, view.memory)
         layout = self._layout(ctx, prompt, model, model_name)
         agent = self._agent(ctx, prompt, model, layered=layout.layered)
         return await self._drive(agent, [], ctx, model_name, layout)
-
-    def _channel_layout(self, ctx: RunContext, static: str) -> str:
-        if ctx.profile != "full":
-            return static
-        if ctx.origin.channel == "feishu":
-            from personal_agent.channels.feishu.cards import LAYOUT_INSTRUCTIONS
-
-            return static + "\n\n" + LAYOUT_INSTRUCTIONS
-        if ctx.origin.channel == "dingtalk" and self.app.config.dingtalk.a2ui:
-            from personal_agent.channels.dingtalk.a2ui import target_for
-            from personal_agent.channels.dingtalk.cards import LAYOUT_INSTRUCTIONS
-            from personal_agent.collaboration.models import OWNER_SPACE
-
-            if self.app.space_id == OWNER_SPACE and target_for(ctx.origin.recipient):
-                return static + "\n\n" + LAYOUT_INSTRUCTIONS
-        return static
 
     # ---- driving the SDK loop ----------------------------------------------------------------
     # ---- 驱动 SDK 的循环 ----
@@ -1021,7 +1008,10 @@ class Harness:
         # 同一段对话继续：它保留看到过的那份记忆，除非它已经等了那么久、保持不变也不再省钱。之后变了
         # 什么，这里不宣布；下一条消息会宣布。
         view = self._memory_view(ctx.session_key, app.sessions.last_activity(ctx.session_key))
-        static = self._channel_layout(ctx, static)
+        if ctx.origin.channel == "feishu" and ctx.profile == "full":
+            from personal_agent.channels.feishu.cards import LAYOUT_INSTRUCTIONS
+
+            static += "\n\n" + LAYOUT_INSTRUCTIONS
         prompt = Prompt(static, view.memory)
         layout = self._layout(ctx, prompt, model, model_name)
         agent = self._agent(ctx, prompt, model, layered=layout.layered)

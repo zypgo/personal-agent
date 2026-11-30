@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from personal_agent.channels.card_layout import Block, Chart, Layout, Metrics, Section
 from personal_agent.security.redact import known_secret_values, redact
 
 CARD_FENCE = re.compile(r"(?ms)^ *```feishu-card[ \t]*\n(.*?)^ *```[ \t]*$")
@@ -23,6 +22,54 @@ Write the answer in Markdown. For a report, comparison, or dashboard where layou
 - {"type":"chart","kind":"bar" or "line","title":"title","points":[{"label":"category","value":12.3}]} (at least 2 points, up to 40)
 - {"type":"section","title":"heading","text":"Markdown content"}
 Use bars for comparisons and lines for time series. Name the units in the title and include the values in a table or in the answer. Use ordinary Markdown links for citations. Omit the layout for a simple answer. Never generate executable UI or callback commands."""
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class _Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+class Metric(_Spec):
+    label: ShortText
+    value: ShortText
+
+
+class Metrics(_Spec):
+    type: Literal["metrics"]
+    items: list[Metric] = Field(min_length=1, max_length=3)
+
+
+class Table(_Spec):
+    type: Literal["table"]
+    columns: list[ShortText] = Field(min_length=1, max_length=6)
+    rows: list[list[ShortText]] = Field(min_length=1, max_length=25)
+
+
+class Point(_Spec):
+    label: ShortText
+    value: float
+
+
+class Chart(_Spec):
+    type: Literal["chart"]
+    kind: Literal["bar", "line"]
+    title: ShortText
+    points: list[Point] = Field(min_length=2, max_length=40)
+
+
+class Section(_Spec):
+    type: Literal["section"]
+    title: ShortText
+    text: str = Field(min_length=1, max_length=3000)
+
+
+Block = Annotated[Metrics | Table | Chart | Section, Field(discriminator="type")]
+
+
+class Layout(_Spec):
+    title: ShortText
+    blocks: list[Block] = Field(min_length=1, max_length=8)
 
 
 def safe_markdown(text: str) -> str:

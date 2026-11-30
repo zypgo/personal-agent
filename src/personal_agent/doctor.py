@@ -792,19 +792,7 @@ def _channel_checks(paths: Paths, cfg: Config) -> list[Check]:
                 )
             )
     dingtalk = cfg.dingtalk
-    if dingtalk.enabled and dingtalk.a2ui_direct:
-        from personal_agent.channels.dingtalk.a2ui import configured_target
-
-        ready = configured_target() is not None and shutil.which("dws") is not None
-        checks.append(
-            Check(
-                "dingtalk",
-                "ok" if ready else "fail",
-                "DWS recipient configured" if ready else "DWS or its recipient is missing",
-                "Run `pa channels test dingtalk` to check the configured DWS login.",
-            )
-        )
-    elif dingtalk.enabled:
+    if dingtalk.enabled:
         missing = [
             name
             for name in (dingtalk.client_id_env, dingtalk.client_secret_env)

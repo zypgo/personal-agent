@@ -68,14 +68,9 @@ def build_channels(app: App, *, terminal: Channel | None = None) -> ChannelSet:
 
         chosen.add(TelegramChannel(app))
     if app.config.dingtalk.enabled:
-        if app.config.dingtalk.a2ui_direct:
-            from personal_agent.channels.dingtalk.a2ui_channel import DingTalkA2UIChannel
+        from personal_agent.channels.dingtalk.channel import DingTalkChannel
 
-            chosen.add(DingTalkA2UIChannel(app))
-        else:
-            from personal_agent.channels.dingtalk.channel import DingTalkChannel
-
-            chosen.add(DingTalkChannel(app))
+        chosen.add(DingTalkChannel(app))
     if app.config.feishu.enabled:
         from personal_agent.channels.feishu.channel import FeishuChannel
 

@@ -10,8 +10,6 @@
 !docs/
 !docs/licenses/
 !docs/licenses/restic-BSD-2-Clause.txt
-!docs/licenses/dws-LICENSE.txt
-!docs/licenses/dws-NOTICE.txt
 **/__pycache__
 **/*.py[cod]
 **/.env

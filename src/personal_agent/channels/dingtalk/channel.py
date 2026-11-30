@@ -26,13 +26,6 @@ from websockets.asyncio.client import connect
 
 from personal_agent.channels import pacing
 from personal_agent.channels.base import ChannelCapabilities, ChannelError
-from personal_agent.channels.dingtalk import cards
-from personal_agent.channels.dingtalk.a2ui import (
-    DwsCardClient,
-    card_delivered,
-    deliver_card,
-    target_for,
-)
 from personal_agent.channels.dingtalk.api import (
     MESSAGE_TOPIC,
     DeliveryUncertain,
@@ -156,7 +149,6 @@ class DingTalkChannel:
         api: DingTalkApi | None = None,
         connect_stream: Callable[[str], AbstractAsyncContextManager[StreamSocket]] = open_stream,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-        card_client: DwsCardClient | None = None,
     ) -> None:
         self.app = app
         self.cfg = app.config.dingtalk
@@ -167,7 +159,6 @@ class DingTalkChannel:
         self.robot_code = self.cfg.robot_code or self.client_id
         self._api, self._owns_api = api, api is None
         self._connect, self._sleep = connect_stream, sleep
-        self._cards = card_client or DwsCardClient()
         self.state = "stopped"
         self.last_error: str | None = None
         self.last_connected_at: float | None = None
@@ -178,13 +169,7 @@ class DingTalkChannel:
 
         只负责投递的视图，共用传输，但绝不共用根记忆或产物。
         """
-        view = DingTalkChannel(
-            app,
-            api=self.api,
-            connect_stream=self._connect,
-            sleep=self._sleep,
-            card_client=self._cards,
-        )
+        view = DingTalkChannel(app, api=self.api, connect_stream=self._connect, sleep=self._sleep)
         view.cfg = self.cfg
         view.robot_code = self.robot_code
         return view
@@ -263,22 +248,6 @@ class DingTalkChannel:
     async def send(self, message: OutMessage) -> None:
         staff = self._staff_for(message)
         text = message.text
-        if message.channel == self.name and message.payload.get("final_response") is True:
-            if card_delivered(self.app, message):
-                return
-            if self.cfg.a2ui and self.app.space_id == OWNER_SPACE:
-                target = target_for(message.recipient)
-                if target is not None:
-                    try:
-                        if await deliver_card(
-                            self.app, message, target, self._cards, lambda: self._staff_for(message)
-                        ):
-                            return
-                    except ChannelError:
-                        log.warning(
-                            "DingTalk A2UI CLI could not start; using the paired robot reply"
-                        )
-                text = cards.visible_text(text) or "这次未能生成卡片内容。"
         if message.kind == "approval_request" and not message.payload.get("question"):
             # (A question a tool asks already says how to answer it, with the value to write.)
             # （工具提的问题，自己已经说了怎么回答，包括要写的那个值。）

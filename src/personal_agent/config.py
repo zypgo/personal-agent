@@ -1535,27 +1535,11 @@ def apply_environment(config: Config, environ: Mapping[str, str]) -> Config:
         public_url = "https://" + environ["RAILWAY_PUBLIC_DOMAIN"]
     control_only = environ.get("PA_CONTROL_ONLY") == "1"
     feishu_enabled = environ.get("PA_FEISHU_ENABLED") == "1"
-    dingtalk_enabled = environ.get("PA_DINGTALK_ENABLED") == "1"
-    dingtalk_a2ui = environ.get("PA_DINGTALK_A2UI") == "1"
-    dingtalk_direct = environ.get("PA_DINGTALK_A2UI_DIRECT") == "1"
-    if not (
-        public_url
-        or control_only
-        or feishu_enabled
-        or dingtalk_enabled
-        or dingtalk_a2ui
-        or dingtalk_direct
-    ):
+    if not public_url and not control_only and not feishu_enabled:
         return config
     data = config.model_dump()
     if feishu_enabled:
         data["feishu"]["enabled"] = True
-    if dingtalk_enabled:
-        data["dingtalk"]["enabled"] = True
-    if dingtalk_a2ui:
-        data["dingtalk"]["a2ui"] = True
-    if dingtalk_direct:
-        data["dingtalk"].update(enabled=True, a2ui_direct=True)
     if control_only:
         data["tools"]["shell"] = False
     if public_url:
