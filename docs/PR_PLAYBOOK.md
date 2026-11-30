@@ -92,7 +92,7 @@ git push origin main                                    # origin 保存完整历
 .venv/bin/python scripts/github_export.py               # 去掉 workflow、扫描敏感内容，再快进推送到 GitHub
 ```
 
-- 往 GitHub 推送，只走 `scripts/github_export.py`；不在 GitHub 网页上点合并，不强推，不移动标签。
+- 往 GitHub 推送，只走 `scripts/github_export.py`；不在 GitHub 网页上点合并，不强推（用户明确说了要改写历史除外，见下面），不移动标签。
 - 导出时，只改写 GitHub 上还没有的提交，GitHub 上已经有的，原样保留。要是在 GitHub 网页上合并了 PR，会生成一个带 GitHub 签名的新提交；
   如果把它改写，签名会丢，提交号也会变，导出就不再是快进，会被拒绝。把这样的提交合并回本地 `main` 之后，下一次导出，仍然是快进。
 - 导出被拒绝的时候（原因可能是：隐私名单、`.env` 里的值、gitleaks、不是 noreply 的邮箱、体积、GitHub 上有本地没有的新提交），**从源头上修**，再重跑。本地还没推到 origin 的提交，可以改写。
@@ -118,6 +118,27 @@ git push origin main                                    # origin 保存完整历
      （只有第一次历史不相关，才要加 `--allow-unrelated-histories`）。
      之后 `git rev-list main..github/main` 为空，就表示 GitHub 上没有本地没有的东西。
   推完，GitHub 会触发一次重新部署：只读地看部署的状态、启动日志和 `/healthz`，不要改任何设置。
+- **要改写 GitHub 上已经有的历史**（比如发现里面有个人信息）：导出脚本不强推，这件事不归它管，**只有用户明确说了要强推才做**
+  （2026-11-30 做过一次：把 0.13.0 到 0.14.0 的四个提交重做，再放上 0.15.0）。步骤：
+  1. 在临时克隆里（`--no-tags`，加上 `github` 远程），从出问题的第一个提交的前一个提交起，一个提交一个提交地重做：
+     用一个临时的索引（`GIT_INDEX_FILE`）`git read-tree` 原来的提交，把带痕迹的文件换成干净的版本（`git update-index --cacheinfo`），
+     `git write-tree`，再 `git commit-tree`；作者、提交者、日期都照 `git cat-file commit` 里原来的写，说明里有痕迹的，改说明。
+     最后一个重做的提交，它的树要和原来公开的最新提交的树一模一样（比较 `git rev-parse <提交>^{tree}`）：这样，改写本身不会改变部署的内容；
+  2. 重做好的链子上面，再放新版本的提交（做法同上一条）；
+  3. 重做出来的每个提交，整棵树和说明，都对着私有名单，和本机的路径、项目目录名扫一遍；
+  4. 演练：建一个本地的裸仓库，只放重做起点的前一个提交（`git init --bare`，再 `git push <裸仓库> <提交>:refs/heads/main`），临时克隆里
+     `git remote add rehearsal <裸仓库>`，跑 `scripts/github_export.py --source <临时目录> --remote rehearsal`（先 `--dry-run`）。
+     起点之后的每个提交、每个对象，脚本做的是平时的全部检查，推进的是裸仓库；检查过的，就是后面真正推出去的、同一批提交号；
+  5. 真的推。先 `git ls-remote --refs github` 存一份，再
+     `git push --force-with-lease=refs/heads/main:<GitHub 上 main 现在的完整提交号> github <新的最新提交>:refs/heads/main`：只推 `main`，
+     租约写死现在的提交号，中间有人推过，就被拒绝。推完再列一次，和存下来的对比：只有 `refs/heads/main` 一行变，标签、别的分支、PR 的引用都不变；
+  6. 回到本地，照上面第 4 步 `git merge -s ours github/main`，再 `git push origin main`（普通推送）；只读地看部署；最后，在一份新的
+     `git clone --mirror`（取自 GitHub，不是自己的临时目录）上，对每一个引用查一遍：`git log --all -G<名单里的词>`，
+     和 `gitleaks git --log-opts="--all" --redact`。
+
+  旧的提交号，直接用链接，在 GitHub 上还会看到一阵子，直到 GitHub 自己清理；要马上清掉，只能联系 GitHub 支持。`refs/pull/*` 是 GitHub 自己管的，
+  推不动，那里面的旧提交，只能这样处理。zsh 里有两个坑，都碰到过：`"$提交号:refs/heads/main"` 里的 `:r` 会被当成修饰符，要写成
+  `"${提交号}:refs/heads/main"`；循环变量不能叫 `path`（它和 `PATH` 是同一个东西，整条命令都找不到 `curl`、`rm`）。
 
 **7. 收尾，同样按顺序：**
 
