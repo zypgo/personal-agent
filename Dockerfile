@@ -2,6 +2,35 @@
 # 官方发布的镜像，固定到多平台的 manifest；运行时不下载任何东西。
 FROM restic/restic:0.19.1@sha256:136600b6ff6843d61d355f7f71f460a166429f35de6fd11b568fece3c9a4d510 AS restic
 
+FROM python:3.12-slim-bookworm AS dws
+RUN python - <<'PY'
+import hashlib
+import io
+import pathlib
+import platform
+import tarfile
+import urllib.request
+
+arch, expected = {
+    "x86_64": ("amd64", "b3273c91b23d7f300c5b1dae0a6737919fffc2badd3a9834de3289d3e89cdb81"),
+    "aarch64": ("arm64", "b5631700e7c86f88fdfcb9278aa28ca83577832991089a23cf77968e414d02b8"),
+}[platform.machine()]
+url = (
+    "https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/download/"
+    f"v1.0.70/dws-linux-{arch}.tar.gz"
+)
+request = urllib.request.Request(url, headers={"User-Agent": "personal-agent-build"})
+with urllib.request.urlopen(request, timeout=60) as response:
+    archive = response.read(32 * 1024 * 1024)
+if hashlib.sha256(archive).hexdigest() != expected:
+    raise SystemExit("DWS release checksum mismatch")
+with tarfile.open(fileobj=io.BytesIO(archive)) as package:
+    [binary] = [m for m in package if pathlib.PurePosixPath(m.name).name == "dws" and m.isfile()]
+    output = pathlib.Path("/usr/local/bin/dws")
+    output.write_bytes(package.extractfile(binary).read())
+    output.chmod(0o755)
+PY
+
 FROM python:3.12-slim-bookworm AS builder
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
@@ -24,11 +53,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=restic /usr/bin/restic /usr/local/bin/restic
+COPY --from=dws /usr/local/bin/dws /usr/local/bin/dws
 COPY docs/licenses/restic-BSD-2-Clause.txt /usr/share/doc/restic/LICENSE
+COPY docs/licenses/dws-LICENSE.txt /usr/share/doc/dws/LICENSE
+COPY docs/licenses/dws-NOTICE.txt /usr/share/doc/dws/NOTICE
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONNODEBUGRANGES=1 \
     PYTHONUNBUFFERED=1 \
+    DWS_CONFIG_DIR=/data/.qixu-dws/config \
+    DWS_KEYCHAIN_DIR=/data/.qixu-dws/keychain \
+    XDG_CACHE_HOME=/data/.qixu-dws/cache \
     PA_HOME=/data \
     PA_CONTROL_ONLY=1
 # Railway volumes are root-owned at mount time. deploy prepares only /data and drops to 10001

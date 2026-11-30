@@ -27,7 +27,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from personal_agent.channels.base import Channel, ChannelError
+from personal_agent.channels.base import Channel, ChannelError, UnconfirmedDelivery
 from personal_agent.clock import in_quiet_hours, parse_quiet_hours, quiet_hours_end
 from personal_agent.core.outbox import OutMessage
 from personal_agent.memory.store import Actor
@@ -105,6 +105,9 @@ class Dispatcher:
                 continue
             try:
                 await channel.send(message)
+            except UnconfirmedDelivery as exc:
+                outbox.mark_maybe_sent(message.id, str(exc))
+                report.unknown.append(message.id)
             except ChannelError as exc:
                 retry_in = (
                     None if exc.permanent else (exc.retry_after or self._backoff(message.attempts))

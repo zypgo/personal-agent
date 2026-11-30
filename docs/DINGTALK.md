@@ -84,6 +84,28 @@ uv run pa channels senders
 
 身份由 `Client ID + Corp ID + Staff ID` 三项一起绑定。换了应用，要重新配对。收消息要求是私聊，发送者和机器人在同一个组织，RobotCode 匹配；配置了 `corp_id` 的话，必须一致。
 
+### 可选的 A2UI 回复卡片
+
+钉钉 AI Card V0.8 使用 A2UI 1.0。启用后，栖序可以将最终答复渲染成原生 Markdown、指标、分页表格和图表。图表旁的「数据」页签由钉钉客户端本地切换。发送时创建卡片，再用同一张卡片的 `bizId` 更新为 `FINISH`。这是最终答复的投递，生成中的正文和服务器按钮回调尚未接入。
+
+公开 A2UI 投递使用 [DingTalk Workspace CLI](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases/tag/v1.0.70) 登录的身份。卡片出现在该身份与收件人的单聊中。Railway 镜像自带校验过的 DWS，登录和刷新状态保存在持久卷 `/data/.qixu-dws`。
+
+直接投递用 `PA_DINGTALK_A2UI_DIRECT=1`，或在 `[dingtalk]` 设置 `enabled = true` 和 `a2ui_direct = true`。这个模式接受栖序所有者发件箱中明确发往钉钉的消息，适合在自聊收取通知和报告。它只发给配置的收件人。钉钉事件服务会过滤自发消息，所以自聊无法提交 Agent 任务。
+
+将钉钉选作主动通知渠道时，在私有配置的 `[notify]` 下设置 `channel = "dingtalk"`。用 `pa channels test dingtalk` 检查指定 DWS 身份，登录检查本身不会发消息。
+
+已有机器人也可继续用应用身份接收私聊，再由 DWS 发卡。完成机器人配对后，在 `[dingtalk]` 设置 `a2ui = true`。部署环境可用 `PA_DINGTALK_ENABLED=1` 启用机器人，再用 `PA_DINGTALK_A2UI=1` 启用卡片。以下值只写入该实例的私有运行环境：
+
+| 变量 | 对应值 |
+| --- | --- |
+| `DINGTALK_A2UI_PROFILE` | 发卡账号的 DWS `corpId:userId` Profile |
+| `DINGTALK_A2UI_BINDING` | 仅机器人混合模式使用。`pa channels senders` 中与收件人对应的配对键，形如 `["应用ID","组织ID","员工ID"]` |
+| `DINGTALK_A2UI_OPEN_ID` | 通过上述 DWS Profile 核对的同一收件人的 `openDingTalkId` |
+
+配置只适用于这一个配对。普通命令、审批及未配置收件人的回复仍沿用机器人投递。卡片写入回执不明确时，发件箱会标记为待核实。
+
+参考 [钉钉 A2UI 规范](https://github.com/DingTalk-Real-AI/dingtalk-aicard)、[官方 Python SDK 的发送身份和回调约定](https://github.com/DingTalk-Real-AI/dingtalk-channel-sdk-python/blob/main/A2UI.md)。
+
 撤销账号时，从 `pa channels senders` 复制完整的 ID，用单引号括起来：
 
 ```bash

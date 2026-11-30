@@ -20,6 +20,10 @@ class DingTalkConfig(BaseModel):
     """The application's RobotCode. None uses its ClientID (AppKey)."""
     corp_id: str | None = None
     """Optionally restrict the robot to this organization. Cross-organization chats are refused."""
+    a2ui: bool = False
+    """Use an explicitly bound DWS identity to deliver A2UI replies."""
+    a2ui_direct: bool = False
+    """Deliver the owner's messages via DWS without starting an application robot."""
 
     @field_validator("client_id_env", "client_secret_env")
     @classmethod

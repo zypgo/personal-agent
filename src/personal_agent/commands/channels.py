@@ -117,11 +117,20 @@ def _list(ctx: typer.Context) -> None:
         ]
         state = "[dim]off[/dim] (\\[dingtalk] enabled = true)"
         if cfg.dingtalk.enabled:
-            state = (
-                "[red]on, but missing " + escape(", ".join(missing)) + "[/red]"
-                if missing
-                else "[green]on[/green] (configured; connection not probed)"
-            )
+            if cfg.dingtalk.a2ui_direct:
+                from personal_agent.channels.dingtalk.a2ui import configured_target
+
+                state = (
+                    "[green]on[/green] (DWS outbound)"
+                    if configured_target() is not None
+                    else "[red]DWS recipient missing[/red]"
+                )
+            else:
+                state = (
+                    "[red]on, but missing " + escape(", ".join(missing)) + "[/red]"
+                    if missing
+                    else "[green]on[/green] (configured; connection not probed)"
+                )
         rows.add_row(
             "dingtalk",
             state,
@@ -394,6 +403,16 @@ async def _test_feishu(agent: App) -> int:
 async def _test_dingtalk(agent: App) -> int:
     from personal_agent.channels.base import ChannelError
     from personal_agent.channels.dingtalk.channel import DingTalkChannel
+
+    if agent.config.dingtalk.a2ui_direct:
+        from personal_agent.channels.dingtalk.a2ui import DwsCardClient, configured_target
+
+        target = configured_target()
+        if target is None or not await DwsCardClient().authenticated(target):
+            say("[red]DingTalk DWS authentication or recipient configuration is missing.[/red]")
+            return 1
+        say("[green]The configured DingTalk DWS profile is authenticated.[/green]")
+        return 0
 
     channel = DingTalkChannel(agent)
     try:
