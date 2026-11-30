@@ -71,6 +71,7 @@ def derive_space_config(root: Config) -> Config:
     }
     data["telegram"] = {"enabled": False}
     data["dingtalk"] = {"enabled": False}
+    data["feishu"] = {"enabled": False}
     data["webhooks"] = {"enabled": False, "routes": {}}
     data["web"]["enabled"] = False
     # 一个空间把它的笔记放在它自己的文件夹里

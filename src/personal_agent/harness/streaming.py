@@ -12,7 +12,9 @@ from agents import RunResultStreaming
 from personal_agent.core.live import LiveBus
 
 
-async def consume_stream(result: RunResultStreaming, live: LiveBus, run_id: str) -> None:
+async def consume_stream(
+    result: RunResultStreaming, live: LiveBus, run_id: str, *, channel: str = "web"
+) -> None:
     """Consume the SDK completely before recording a final result or an approval checkpoint.
 
     Browser disconnects do not own this task. A cancelled worker, however, must settle the SDK
@@ -24,14 +26,14 @@ async def consume_stream(result: RunResultStreaming, live: LiveBus, run_id: str)
     浏览器断开，不拥有这个任务。但被取消的 worker，必须在它的数据库和工具关闭之前，把 SDK 任务处理完。
     一次失败的流式请求，绝不会被悄悄当作非流式请求重放，因为工具可能已经改变了外部世界。
     """
-    live.response_started(run_id)
+    live.response_started(run_id, channel=channel)
     try:
         async for event in result.stream_events():
             if event.type != "raw_response_event":
                 continue
             data = event.data
             if data.type == "response.created":
-                live.response_started(run_id)
+                live.response_started(run_id, channel=channel)
             elif data.type == "response.output_text.delta":
                 live.response_text(run_id, data.delta)
             elif data.type == "response.output_text.done":

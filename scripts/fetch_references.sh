@@ -68,6 +68,8 @@ REFS=(
   "mcp-conformance|https://github.com/modelcontextprotocol/conformance.git|src examples requirements|Conformance scenarios for MCP clients and servers, per spec version (the API reports the licence as NOASSERTION: read LICENSE before reusing anything)"
   "mcp-python-sdk|https://github.com/modelcontextprotocol/python-sdk.git|docs examples|The Python SDK we build on (v2): modern client, multi round-trip driver, auth providers, client extensions"
   "gemini-cli|https://github.com/google-gemini/gemini-cli.git|packages/core/src/mcp packages/core/src/tools|Google's coding agent (Apache-2.0): MCP client manager, OAuth discovery and token storage, trusted servers, prompts as commands"
+  "upstream/larksuite/channel-sdk-python|https://github.com/larksuite/channel-sdk-python.git||Feishu CardKit sequencing and WebSocket framing"
+  "upstream/larksuite/oapi-sdk-python|https://github.com/larksuite/oapi-sdk-python.git||Feishu app registration and tenant credentials"
 )
 
 LOCK="references/SOURCES.lock"
@@ -92,6 +94,7 @@ for entry in "${REFS[@]}"; do
     fi
   else
     echo ">> cloning $name"
+    mkdir -p "$(dirname "$dir")"
     if [[ -n "$sparse" ]]; then
       git clone --quiet --depth 1 --filter=blob:none --sparse "$url" "$dir"
       # shellcheck disable=SC2086

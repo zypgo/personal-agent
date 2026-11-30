@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.15.0" src="https://img.shields.io/badge/version-0.15.0-2c5545">
+  <img alt="版本 0.16.0" src="https://img.shields.io/badge/version-0.16.0-2c5545">
   <img alt="Python 3.11 及以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT 许可" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-2c5545">

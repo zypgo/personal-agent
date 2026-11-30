@@ -31,6 +31,7 @@ from pydantic import (
 )
 
 from personal_agent.channels.dingtalk.config import DingTalkConfig
+from personal_agent.channels.feishu.config import FeishuConfig
 from personal_agent.clock import parse_quiet_hours
 from personal_agent.core.artifact_config import ArtifactConfig
 from personal_agent.parsing import loads_toml
@@ -1205,6 +1206,7 @@ class Config(_Section):
     artifacts: ArtifactConfig = ArtifactConfig()
     telegram: TelegramConfig = TelegramConfig()
     dingtalk: DingTalkConfig = DingTalkConfig()
+    feishu: FeishuConfig = FeishuConfig()
     web: WebConfig = WebConfig()
     webhooks: WebhooksConfig = WebhooksConfig()
     secrets: dict[str, SecretConfig] = {}
@@ -1532,9 +1534,12 @@ def apply_environment(config: Config, environ: Mapping[str, str]) -> Config:
     if not public_url and environ.get("RAILWAY_PUBLIC_DOMAIN"):
         public_url = "https://" + environ["RAILWAY_PUBLIC_DOMAIN"]
     control_only = environ.get("PA_CONTROL_ONLY") == "1"
-    if not public_url and not control_only:
+    feishu_enabled = environ.get("PA_FEISHU_ENABLED") == "1"
+    if not public_url and not control_only and not feishu_enabled:
         return config
     data = config.model_dump()
+    if feishu_enabled:
+        data["feishu"]["enabled"] = True
     if control_only:
         data["tools"]["shell"] = False
     if public_url:

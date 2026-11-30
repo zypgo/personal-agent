@@ -453,8 +453,8 @@ class ExecutionStore:
             raise ExecutionError("A task needs an actor and a stable request identifier.")
         if not title.strip() or len(title) > 200 or not session_key or len(session_key) > 256:
             raise ExecutionError("Give a title up to 200 characters and a valid conversation.")
-        if channel not in {"web", "cli", "telegram", "dingtalk"} or (
-            channel in {"telegram", "dingtalk"} and not recipient
+        if channel not in {"web", "cli", "telegram", "dingtalk", "feishu"} or (
+            channel in {"telegram", "dingtalk", "feishu"} and not recipient
         ):
             raise ExecutionError("A task needs an explicit, fixed delivery target.")
         plan = make_plan(

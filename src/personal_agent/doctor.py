@@ -819,15 +819,30 @@ def _channel_checks(paths: Paths, cfg: Config) -> list[Check]:
                     "`pa channels approve dingtalk CODE`.",
                 )
             )
+    if cfg.feishu.enabled:
+        from personal_agent.channels.feishu.config import REQUIRED_ENV
+
+        missing = [name for name in REQUIRED_ENV if not os.environ.get(name, "").strip()]
+        checks.append(
+            Check(
+                "feishu",
+                "fail" if missing else "ok",
+                "enabled, but missing " + ", ".join(missing)
+                if missing
+                else "private owner binding configured",
+                "See docs/FEISHU.md and use `pa channels test feishu` to check gateway authentication.",
+            )
+        )
     notify = cfg.notify.channel
     known = (
         {"cli", "auto"}
         | ({"telegram"} if telegram.enabled else set())
         | ({"web"} if cfg.web.enabled else set())
         | ({"dingtalk"} if dingtalk.enabled else set())
+        | ({"feishu"} if cfg.feishu.enabled else set())
     )
     if notify not in known:
-        if cfg.plugins.enabled and notify not in {"telegram", "web", "dingtalk"}:
+        if cfg.plugins.enabled and notify not in {"telegram", "web", "dingtalk", "feishu"}:
             # Doctor does not run plugin code, so it cannot see which channels they offer.
             # doctor 不运行插件代码，所以看不到它们提供了哪些渠道。
             checks.append(

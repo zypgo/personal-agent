@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from personal_agent.channels.base import PULL_ONLY
+from personal_agent.channels.feishu.config import REQUIRED_ENV as FEISHU_ENV
 from personal_agent.channels.pairing import PairingStore
 from personal_agent.channels.transcribe import OpenAITranscriber, Transcriber
 from personal_agent.channels.web.auth import WebAuth
@@ -175,6 +176,8 @@ class App:
             names.add("telegram")
         if self.config.dingtalk.enabled:
             names.add("dingtalk")
+        if self.config.feishu.enabled:
+            names.add("feishu")
         return names - PULL_ONLY
 
     def notify_channel(self) -> str:
@@ -340,6 +343,7 @@ def build_app(
     register_secret_envs(secret.env for secret in cfg.secrets.values())
     register_secret_envs(route.secret_env for route in cfg.webhooks.routes.values())
     register_secret_envs((cfg.dingtalk.client_id_env, cfg.dingtalk.client_secret_env))
+    register_secret_envs(FEISHU_ENV)
     tz = get_tz(cfg.agent.timezone)
     inbox = Inbox(database, clock)
     runs = RunStore(database, clock)

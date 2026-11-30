@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 app = typer.Typer(help="Chat channels and who may use them.", invoke_without_command=True)
 
-ChannelArg = Annotated[str, typer.Argument(help="telegram or dingtalk")]
+ChannelArg = Annotated[str, typer.Argument(help="telegram, dingtalk, or feishu")]
 
 
 def _owner_binding_scope(agent: App, channel: str, recipient: str) -> tuple[str, str]:
@@ -128,6 +128,18 @@ def _list(ctx: typer.Context) -> None:
             str(len(agent.pairing.senders("dingtalk"))),
             str(len(agent.pairing.pending("dingtalk"))),
         )
+        if cfg.feishu.enabled:
+            from personal_agent.channels.feishu.channel import FeishuChannel
+
+            configured = FeishuChannel(agent).configured
+            state = (
+                "[green]on[/green] (owner bound)"
+                if configured
+                else "[red]owner binding incomplete[/red]"
+            )
+            rows.add_row("feishu", state, "1" if configured else "0", "-")
+        else:
+            rows.add_row("feishu", "[dim]off[/dim]", "-", "-")
         for name, spec in sorted(agent.plugin_channels.items()):
             rows.add_row(
                 escape(name), f"[green]on[/green] (plugin {escape(spec.plugin)})", "-", "-"
@@ -146,6 +158,7 @@ def capabilities() -> None:
     from dataclasses import asdict
 
     from personal_agent.channels.dingtalk.channel import DingTalkChannel
+    from personal_agent.channels.feishu.channel import FeishuChannel
     from personal_agent.channels.telegram import TelegramChannel
     from personal_agent.channels.web.channel import WebChannel
 
@@ -163,7 +176,7 @@ def capabilities() -> None:
         cfg = agent.config
         rows = table("channel", "enabled", "supported features")
         rows.add_row("cli", "yes", "text, local commands")
-        for channel in (TelegramChannel, WebChannel, DingTalkChannel):
+        for channel in (TelegramChannel, WebChannel, DingTalkChannel, FeishuChannel):
             channel_cfg = getattr(cfg, channel.name)
             flags = asdict(channel.capabilities)
             flags["images_in"] &= cfg.media.images
@@ -171,6 +184,8 @@ def capabilities() -> None:
             flags["documents_out"] &= cfg.artifacts.enabled
             if channel.name == "web":
                 flags["streaming"] &= cfg.web.stream_responses
+            if channel.name == "feishu":
+                flags["streaming"] &= cfg.feishu.stream_responses
             rows.add_row(
                 channel.name,
                 "yes" if channel_cfg.enabled else "no",
@@ -350,12 +365,30 @@ def revoke(
 def test(
     channel: ChannelArg = "telegram",
 ) -> None:
-    """Check the Telegram bot identity or the DingTalk gateway login."""
-    if channel.lower() not in {"telegram", "dingtalk"}:
+    """Check a bot identity or long-connection gateway login."""
+    probes = {"telegram": _test_telegram, "dingtalk": _test_dingtalk, "feishu": _test_feishu}
+    probe = probes.get(channel.lower())
+    if probe is None:
         fail(f"No test for {channel}.", code=USAGE)
     with opened() as agent:
-        probe = _test_dingtalk if channel.lower() == "dingtalk" else _test_telegram
         raise typer.Exit(asyncio.run(probe(agent)))
+
+
+async def _test_feishu(agent: App) -> int:
+    from personal_agent.channels.feishu.channel import FeishuChannel
+
+    channel = FeishuChannel(agent)
+    try:
+        await channel.api.endpoint()
+    except Exception:
+        say("[red]Feishu gateway authentication failed.[/red] See docs/FEISHU.md.")
+        return 1
+    finally:
+        await channel.close()
+    say(
+        "[green]Feishu gateway authentication passed.[/green] Send a private message to test delivery."
+    )
+    return 0
 
 
 async def _test_dingtalk(agent: App) -> int:

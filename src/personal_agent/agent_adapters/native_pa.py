@@ -66,6 +66,7 @@ def native_config(config: Config) -> Config:
         or config.webhooks.routes
         or config.telegram.enabled
         or config.dingtalk.enabled
+        or config.feishu.enabled
         or config.plugins.enabled
         or config.notify.channel not in {"auto", "cli"}
     ):

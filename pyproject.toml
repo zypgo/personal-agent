@@ -1,6 +1,6 @@
 [project]
 name = "personal-agent"
-version = "0.15.0"
+version = "0.16.0"
 description = "Qixu: a personal AI assistant for everyday tasks, lasting memory, and trusted agent collaboration."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,6 +19,7 @@ dependencies = [
     # DingTalk Stream uses the async client; explicit even when the model SDK also needs it.
     # 钉钉 Stream 用异步客户端；即使模型 SDK 也需要它，这里也明确写出来。
     "websockets>=16.1.1,<17",
+    "protobuf>=6.33.5,<8",  # Feishu long-connection frames
     # Web channel (starlette is already a transitive dependency of the SDK). python-multipart is
     # what starlette's request.form() needs for the page's message and picture uploads.
     # Web 渠道（starlette 已经是 SDK 的传递依赖）。python-multipart 是 starlette 的 request.form() 处理页面消息和图片上传所需要的。
@@ -62,6 +63,7 @@ dev = [
     "ruff>=0.8",
     "types-croniter>=6.2.4.20261006",
     "types-docker>=7.1,<8",
+    "types-protobuf>=6.32,<8",
     "types-psutil>=7.2.2.20261111",
     "types-pyyaml>=6.0.12.20261113",
     "types-qrcode>=8.2.0.20260518",

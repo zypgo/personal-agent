@@ -113,10 +113,11 @@ class LiveBus:
         self._busy: Counter[str] = Counter()
         self._drafts: dict[str, Event] = {}
         self._draft_text: dict[str, str] = {}
+        self._draft_channels: dict[str, str] = {}
         self._draft_revision = 0
         self._draft_notified_at = 0.0
 
-    def response_started(self, run_id: str) -> None:
+    def response_started(self, run_id: str, *, channel: str = "web") -> None:
         """Start or replace one model attempt's preview. Never used for background work.
 
         开始或替换一次模型尝试的预览。绝不用于后台工作。
@@ -124,6 +125,7 @@ class LiveBus:
         if run_id not in self._drafts and len(self._drafts) >= MAX_DRAFTS:
             return
         self._draft_text[run_id] = ""
+        self._draft_channels[run_id] = channel
         self._draft_revision += 1
         self._drafts[run_id] = {"run_id": run_id, "sequence": self._draft_revision, "text": ""}
         self.publish({"type": "drafts"})
@@ -158,15 +160,20 @@ class LiveBus:
         完成、审批、失败或取消时，移除预览。
         """
         self._draft_text.pop(run_id, None)
+        self._draft_channels.pop(run_id, None)
         if self._drafts.pop(run_id, None) is not None:
             self.publish({"type": "drafts"})
 
-    def response_drafts(self) -> list[Event]:
+    def response_drafts(self, *, channel: str = "web") -> list[Event]:
         """Current safe previews for a newly connected browser. Not a durable transcript.
 
         给新连上的浏览器看的当前安全预览。不是持久的对话记录。
         """
-        return [dict(value) for value in self._drafts.values()]
+        return [
+            dict(value)
+            for run_id, value in self._drafts.items()
+            if self._draft_channels.get(run_id) == channel
+        ]
 
     def subscribe(self, maxsize: int = 64) -> Subscription:
         """Listen for events. Call it from inside the event loop that will read them.

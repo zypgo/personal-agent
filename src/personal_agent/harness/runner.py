@@ -835,6 +835,10 @@ class Harness:
                 )
             app.memory_views.told(key, view.token)
 
+        if ctx.origin.channel == "feishu" and ctx.profile == "full":
+            from personal_agent.channels.feishu.cards import LAYOUT_INSTRUCTIONS
+
+            static += "\n\n" + LAYOUT_INSTRUCTIONS
         prompt = Prompt(static, view.memory)
         layout = self._layout(ctx, prompt, model, model_name)
         agent = self._agent(ctx, prompt, model, layered=layout.layered)
@@ -854,11 +858,16 @@ class Harness:
         resuming = isinstance(run_input, RunState)
         try:
             stream = (
-                cfg.web.enabled
-                and cfg.web.stream_responses
-                and ctx.origin.channel == "web"
-                and ctx.origin.interactive
+                ctx.origin.interactive
                 and ctx.profile == "full"
+                and (
+                    (ctx.origin.channel == "web" and cfg.web.enabled and cfg.web.stream_responses)
+                    or (
+                        ctx.origin.channel == "feishu"
+                        and cfg.feishu.enabled
+                        and cfg.feishu.stream_responses
+                    )
+                )
             )
             options: dict[str, Any] = dict(
                 session=SdkSession(
@@ -883,7 +892,7 @@ class Harness:
             result: RunResult | RunResultStreaming
             if stream:
                 result = Runner.run_streamed(agent, run_input, **options)
-                await consume_stream(result, app.live, ctx.run_id)
+                await consume_stream(result, app.live, ctx.run_id, channel=ctx.origin.channel)
             else:
                 result = await Runner.run(agent, run_input, **options)
         except MaxTurnsExceeded:
@@ -999,6 +1008,10 @@ class Harness:
         # 同一段对话继续：它保留看到过的那份记忆，除非它已经等了那么久、保持不变也不再省钱。之后变了
         # 什么，这里不宣布；下一条消息会宣布。
         view = self._memory_view(ctx.session_key, app.sessions.last_activity(ctx.session_key))
+        if ctx.origin.channel == "feishu" and ctx.profile == "full":
+            from personal_agent.channels.feishu.cards import LAYOUT_INSTRUCTIONS
+
+            static += "\n\n" + LAYOUT_INSTRUCTIONS
         prompt = Prompt(static, view.memory)
         layout = self._layout(ctx, prompt, model, model_name)
         agent = self._agent(ctx, prompt, model, layered=layout.layered)

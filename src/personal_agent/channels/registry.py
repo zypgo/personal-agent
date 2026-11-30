@@ -71,6 +71,10 @@ def build_channels(app: App, *, terminal: Channel | None = None) -> ChannelSet:
         from personal_agent.channels.dingtalk.channel import DingTalkChannel
 
         chosen.add(DingTalkChannel(app))
+    if app.config.feishu.enabled:
+        from personal_agent.channels.feishu.channel import FeishuChannel
+
+        chosen.add(FeishuChannel(app))
     if app.config.web.enabled:
         from personal_agent.channels.web.channel import WebChannel
 

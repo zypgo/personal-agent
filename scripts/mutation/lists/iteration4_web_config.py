@@ -121,7 +121,7 @@ M = [
     (
         "doctor: plugin notify wording",
         D,
-        'if cfg.plugins.enabled and notify not in {"telegram", "web", "dingtalk"}:',
+        'if cfg.plugins.enabled and notify not in {"telegram", "web", "dingtalk", "feishu"}:',
         "if False:",
         DOC,
     ),
