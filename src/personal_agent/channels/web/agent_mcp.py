@@ -61,15 +61,12 @@ class WorkerMCP:
             ),
         )
 
-        def checked() -> None:
-            revalidate()
-
         def atomic(function: Callable[P, T]) -> Callable[P, T]:
             @wraps(function)
             def guarded(*args: P.args, **kwargs: P.kwargs) -> T:
                 try:
                     with app.db.tx():
-                        checked()
+                        revalidate()
                         return function(*args, **kwargs)
                 except ValidationError:
                     raise ToolError("Invalid worker arguments.") from None
@@ -87,7 +84,6 @@ class WorkerMCP:
         @atomic
         def claim_task(worker_id: str, task_id: str | None = None) -> dict[str, Any]:
             """Claim one eligible task, or recover the original receipt using the same worker_id."""
-            checked()
             data = dto.ClaimInput(worker_id=worker_id, task_id=task_id)
             result = store.claim(agent["id"], data.worker_id, task_id=data.task_id)
             changed()
@@ -97,7 +93,6 @@ class WorkerMCP:
         @atomic
         def task_status(attempt_id: str | None = None) -> dict[str, Any]:
             """Read cancellation, lease, questions and recorded outcome for your own attempt."""
-            checked()
             return (
                 store.attempt_status(attempt_id, agent["id"])
                 if attempt_id
@@ -108,7 +103,6 @@ class WorkerMCP:
         @atomic
         def heartbeat(attempt_id: str, generation: int, lease_token: str) -> dict[str, Any]:
             """Keep an attempt alive. If the answer says cancel, stop what you are doing."""
-            checked()
             data = dto.HeartbeatInput(generation=generation, lease_token=lease_token)
             return store.heartbeat(attempt_id, agent["id"], **data.model_dump())
 
@@ -122,7 +116,6 @@ class WorkerMCP:
             text: str,
         ) -> dict[str, Any]:
             """Say briefly how it is going. Number the updates upward, and reuse the number if you retry."""
-            checked()
             data = dto.EventInput(
                 generation=generation, lease_token=lease_token, sequence=sequence, text=text
             )
@@ -149,7 +142,6 @@ class WorkerMCP:
             artifacts: list[dto.FileInput] | None = None,
         ) -> dict[str, Any]:
             """Hand in the final result: text, and files only if the task is about files. The owner reviews it afterwards."""
-            checked()
             data = dto.ResultInput.model_validate(
                 {
                     "generation": generation,
@@ -187,7 +179,6 @@ class WorkerMCP:
         @atomic
         def fetch_artifact(attempt_id: str, artifact_id: str) -> dict[str, Any]:
             """Fetch a file from an accepted direct dependency of your current live attempt."""
-            checked()
             if not store.allowed_artifact(attempt_id, agent["id"], artifact_id):
                 return {"error": "File unavailable to this attempt."}
             record = app.db.one("SELECT * FROM orchestration_artifacts WHERE id=?", (artifact_id,))
@@ -213,7 +204,6 @@ class WorkerMCP:
             choices: list[str] | None = None,
         ) -> dict[str, Any]:
             """Ask whoever gave you the task for what you need to go on."""
-            checked()
             data = dto.QuestionInput(
                 generation=generation,
                 lease_token=lease_token,

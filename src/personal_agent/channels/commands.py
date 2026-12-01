@@ -137,7 +137,7 @@ class ChatCommands:
             lines.append(result.message)
             resumed = resumed or result.resume_queued
         if resumed:
-            self.wake()  # the paused work continues now / 被暂停的工作现在继续
+            app.db.after_commit(self.wake)  # the paused work continues now / 被暂停的工作现在继续
         if "all" in targets and (left := app.approvals.pending()):
             lines.append(f"Still waiting elsewhere: {elsewhere(left)}. Name one to answer it.")
         return "\n".join(lines)

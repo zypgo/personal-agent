@@ -295,34 +295,36 @@ class Ingress:
     ) -> Accepted:
         app = self.app
         key = f"command:{channel}:{external_id}" if external_id else None
-        if key is not None and app.db.kv_get(key) is not None:
-            # 重复送达的更新：不要执行两次
-            return Accepted("duplicate")  # a re-delivered update: do not run it twice
-        turn = app.transcript.add_in(channel, body, meta=authority)
-        name, args = parsed
-        try:
-            answer = self.commands.run(
-                name,
-                args,
-                channel=channel,
+        with app.db.tx():
+            if key is not None and app.db.kv_get(key) is not None:
+                # 重复送达的更新：不要执行两次
+                return Accepted("duplicate")  # a re-delivered update: do not run it twice
+            turn = app.transcript.add_in(channel, body, meta=authority)
+            name, args = parsed
+            try:
+                with app.db.tx():
+                    answer = self.commands.run(
+                        name,
+                        args,
+                        channel=channel,
+                        session_key=self.session_key,
+                        principal_id=authority["principal_id"],
+                    )
+            except Exception:
+                log.exception("command /%s failed", name)
+                answer = f"/{name} 没有成功，详情在日志里。"
+            if key is not None:
+                app.db.kv_set(key, "1", now=app.clock.now())
+            app.outbox.enqueue(
                 session_key=self.session_key,
-                principal_id=authority["principal_id"],
+                channel=channel,
+                recipient=recipient,
+                text=answer,
+                kind="notice",
+                dedupe_key=key or f"command:{channel}:{uuid.uuid4().hex}",
+                extra={"interactive": True, **authority},
             )
-        except Exception:
-            log.exception("command /%s failed", name)
-            answer = f"/{name} 没有成功，详情在日志里。"
-        if key is not None:
-            app.db.kv_set(key, "1", now=app.clock.now())
-        app.outbox.enqueue(
-            session_key=self.session_key,
-            channel=channel,
-            recipient=recipient,
-            text=answer,
-            kind="notice",
-            dedupe_key=key or f"command:{channel}:{uuid.uuid4().hex}",
-            extra={"interactive": True, **authority},
-        )
-        self.wake()
+        app.db.after_commit(self.wake)
         return Accepted("command", turn=turn)
 
     # ---- voice and pictures -----------------------------------------------------------

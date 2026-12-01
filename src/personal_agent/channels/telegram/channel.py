@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from personal_agent.channels import pacing
-from personal_agent.channels.base import ChannelCapabilities, ChannelError
+from personal_agent.channels.base import BUILTIN_CAPABILITIES, ChannelError
 from personal_agent.channels.ingress import Accepted, Ingress, Upload
 from personal_agent.channels.pairing import PAIRING_TTL_S
 from personal_agent.channels.telegram.api import NotSent, TelegramApi, TelegramApiError
@@ -129,14 +129,7 @@ def approval_markup(
 
 class TelegramChannel:
     name = "telegram"
-    capabilities = ChannelCapabilities(
-        markdown=True,
-        images_in=True,
-        audio_in=True,
-        documents_out=True,
-        proactive=True,
-        approval_buttons=True,
-    )
+    capabilities = BUILTIN_CAPABILITIES[name]
 
     def __init__(
         self,

@@ -13,7 +13,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from personal_agent.channels.base import ChannelCapabilities, ChannelError
+from personal_agent.channels.base import BUILTIN_CAPABILITIES, ChannelError
 from personal_agent.channels.feishu import cards
 from personal_agent.channels.feishu.api import (
     MAX_CARD_MESSAGE,
@@ -61,15 +61,7 @@ class Preview:
 
 class FeishuChannel:
     name = "feishu"
-    capabilities = ChannelCapabilities(
-        markdown=True,
-        images_in=True,
-        audio_in=True,
-        documents_out=True,
-        proactive=True,
-        approval_buttons=True,
-        streaming=True,
-    )
+    capabilities = BUILTIN_CAPABILITIES[name]
 
     def __init__(self, app: App, *, api: FeishuApi | None = None) -> None:
         self.app = app
@@ -351,25 +343,43 @@ class FeishuChannel:
         if message.kind == "artifact":
             await self._send_file(message)
             return
-        text = redact(message.text, known_secret_values())
+        secrets = known_secret_values()
+        text = redact(message.text, secrets)
         buttons = self._buttons(message)
-        spec = cards.response_card(text, buttons)
+        spec = cards.response_card(text, buttons, secrets=secrets)
         visible = cards.visible_text(text)
         if len(encode(encode(spec)).encode()) > MAX_CARD_MESSAGE or len(visible) > _FINAL_CHARS:
-            spec = cards.response_card(visible[:_FINAL_CHARS], buttons)
+            spec = cards.response_card(visible[:_FINAL_CHARS], buttons, secrets=secrets)
         if message.run_id and (
             message.payload.get("final_response") or message.kind in {"notice", "approval_request"}
         ):
             async with self._lock:
+                receipt = self.app.db.one(
+                    "SELECT recipient,remaining,next_offset FROM feishu_preview_deliveries WHERE outbox_id=?",
+                    (message.id,),
+                )
+                if receipt is not None:
+                    if receipt["recipient"] != self.recipient:
+                        raise ChannelError(
+                            "Feishu owner binding changed during delivery", permanent=True
+                        )
+                    await self._send_rest(
+                        message, receipt["remaining"], preview_offset=receipt["next_offset"]
+                    )
+                    return
                 state = self._read_preview(message.run_id)
                 if state and state.message_id:
                     try:
-                        await self._settle_preview(message.run_id, state, spec)
-                    except FeishuRejected:
-                        # A confirmed rejection can fall back to a new static card.
-                        pass
+                        tail = visible[_FINAL_CHARS:]
+                        await self._settle_preview(
+                            message.run_id, state, spec, message=message, tail=tail
+                        )
+                    except FeishuRejected as exc:
+                        if not exc.permanent:
+                            raise
+                        # A permanent rejection can fall back to a new static card.
                     else:
-                        await self._send_rest(message, visible[_FINAL_CHARS:])
+                        await self._send_rest(message, tail, preview_offset=0)
                         return
         try:
             await self.api.send(
@@ -390,7 +400,16 @@ class FeishuChannel:
     def _send_id(self, message: OutMessage, suffix: str) -> str:
         return _hash(self.recipient, str(message.id), str(message.created_at), suffix)[:48]
 
-    async def _send_rest(self, message: OutMessage, text: str, *, suffix: str = "text") -> None:
+    async def _send_rest(
+        self,
+        message: OutMessage,
+        text: str,
+        *,
+        suffix: str = "text",
+        preview_offset: int | None = None,
+    ) -> None:
+        if not text:
+            return
         text = redact(text, known_secret_values())
         for index in range(0, len(text), _FINAL_CHARS):
             self._authorize(message.recipient, message.payload)
@@ -399,12 +418,20 @@ class FeishuChannel:
                     self.owner,
                     "text",
                     {"text": text[index : index + _FINAL_CHARS]},
-                    uuid=self._send_id(message, f"{suffix}:{index}"),
+                    uuid=self._send_id(message, f"{suffix}:{(preview_offset or 0) + index}"),
                 )
             except ChannelError:
+                if preview_offset is not None:
+                    raise  # The original card and every confirmed chunk have a durable receipt.
                 if index or suffix == "text":
                     raise FeishuUncertain("Part of the Feishu reply was already accepted") from None
                 raise
+            if preview_offset is not None:
+                end = min(index + _FINAL_CHARS, len(text))
+                self.app.db.execute(
+                    "UPDATE feishu_preview_deliveries SET remaining=?, next_offset=? WHERE outbox_id=?",
+                    (text[end:], preview_offset + end, message.id),
+                )
 
     async def _send_file(self, message: OutMessage) -> None:
         refs = message.payload.get("artifacts")
@@ -434,7 +461,15 @@ class FeishuChannel:
     def _save_preview(self, run_id: str, state: Preview) -> None:
         self.app.db.kv_set(self._prefix + run_id, encode(asdict(state)), now=self.app.clock.now())
 
-    async def _settle_preview(self, run_id: str, state: Preview, spec: dict[str, Any]) -> None:
+    async def _settle_preview(
+        self,
+        run_id: str,
+        state: Preview,
+        spec: dict[str, Any],
+        *,
+        message: OutMessage | None = None,
+        tail: str = "",
+    ) -> None:
         assert state.message_id is not None
         if not state.closed:
             state.sequence += 1
@@ -447,7 +482,13 @@ class FeishuChannel:
             state.closed = True
             self._save_preview(run_id, state)
         await self.api.replace_card(state.message_id, spec)
-        self.app.db.execute("DELETE FROM kv WHERE key = ?", (self._prefix + run_id,))
+        with self.app.db.tx():
+            if message is not None:
+                self.app.db.execute(
+                    "INSERT INTO feishu_preview_deliveries(outbox_id,recipient,message_id,remaining) VALUES (?,?,?,?)",
+                    (message.id, self.recipient, state.message_id, tail),
+                )
+            self.app.db.execute("DELETE FROM kv WHERE key = ?", (self._prefix + run_id,))
         self._failed_preview[run_id] = self.app.clock.now()
 
     async def _show_preview(self, run_id: str, text: str, state: Preview | None) -> None:
@@ -517,6 +558,14 @@ class FeishuChannel:
                             or now - state.touched < _PREVIEW_GRACE
                         ):
                             continue
+                        if state.message_id and self.app.db.one(
+                            "SELECT 1 FROM outbox WHERE run_id=? AND channel=? "
+                            "AND status IN ('pending','sending') AND "
+                            "(kind IN ('notice','approval_request') OR json_extract(payload,'$.final_response')=1) "
+                            "LIMIT 1",
+                            (run_id, self.name),
+                        ):
+                            continue  # A delayed or retried reply still owns this preview.
                         if state.message_id is None or now - state.touched > 600:
                             self.app.db.execute("DELETE FROM kv WHERE key = ?", (row["key"],))
                             continue

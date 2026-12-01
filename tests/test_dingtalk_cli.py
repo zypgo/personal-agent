@@ -191,3 +191,9 @@ def test_explicit_dingtalk_notify_setting_is_flagged_if_the_channel_is_disabled(
     assert "notify channel" not in {
         c.name: c for c in _channel_checks(enabled.paths, enabled.config)
     }
+
+
+def test_cli_rejects_unroutable_dingtalk_recipient(configured):
+    target = '["offline-app","corp","id with space"]'
+    assert invoke("channels", "allow", "dingtalk", target).exit_code == 1
+    assert not configured.pairing.is_approved("dingtalk", target)

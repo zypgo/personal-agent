@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from personal_agent.channels.base import BUILTIN_CAPABILITIES
 from personal_agent.clock import Clock, SystemClock
 from personal_agent.core.artifact_config import ArtifactConfig
 from personal_agent.core.outbox import Outbox
@@ -316,7 +317,8 @@ class ArtifactStore:
                     os.fsync(output.fileno())
                 os.fsync(directory)
                 text = description.strip() or f"文件已准备好：{filename}（{len(data)} 字节）。"
-                if channel not in ("web", "telegram"):
+                capabilities = BUILTIN_CAPABILITIES.get(channel)
+                if capabilities is None or not capabilities.documents_out:
                     text += (
                         " 请在已登录的栖序网页里下载这个文件。"
                         if web_enabled

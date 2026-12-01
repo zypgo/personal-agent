@@ -72,10 +72,12 @@ class Layout(_Spec):
     blocks: list[Block] = Field(min_length=1, max_length=8)
 
 
-def safe_markdown(text: str) -> str:
+def safe_markdown(text: str, secrets: list[str] | None = None) -> str:
     # Feishu also understands inline HTML tags, mentions and image links. Text from a model or
     # tool is never a reason to ping a user or fetch an external image in the reader's client.
-    text = redact(text, known_secret_values()).replace("<", "&lt;").replace(">", "&gt;")
+    if secrets is None:
+        secrets = known_secret_values()
+    text = redact(text, secrets).replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r"!\[((?:\\.|[^\]\\])*)\]", r"[\1]", text)
     return re.sub(r"\]\(\s*(?!https?://|#)[^\n)]*\)", "]", text, flags=re.I)
 
@@ -93,8 +95,11 @@ def preview_text(text: str) -> str:
     return safe_markdown(visible[:PREVIEW_CHARS])
 
 
-def plain(content: str) -> dict[str, str]:
-    return {"tag": "plain_text", "content": redact(content, known_secret_values())}
+def plain(content: str, secrets: list[str] | None = None) -> dict[str, str]:
+    return {
+        "tag": "plain_text",
+        "content": redact(content, known_secret_values() if secrets is None else secrets),
+    }
 
 
 def markdown(content: str, **fields: str) -> dict[str, str]:
@@ -102,7 +107,11 @@ def markdown(content: str, **fields: str) -> dict[str, str]:
 
 
 def card(
-    elements: list[dict[str, Any]], *, title: str = "", streaming: bool = False
+    elements: list[dict[str, Any]],
+    *,
+    title: str = "",
+    streaming: bool = False,
+    secrets: list[str] | None = None,
 ) -> dict[str, Any]:
     config: dict[str, Any] = {
         "wide_screen_mode": True,
@@ -117,13 +126,15 @@ def card(
         "body": {"direction": "vertical", "elements": elements},
     }
     if title:
-        result["header"] = {"title": plain(title), "template": "blue"}
+        result["header"] = {"title": plain(title, secrets), "template": "blue"}
     return result
 
 
-def _render(block: Block) -> dict[str, Any]:
+def _render(block: Block, secrets: list[str]) -> dict[str, Any]:
     if isinstance(block, Section):
-        return markdown(f"**{safe_markdown(block.title)}**\n\n{safe_markdown(block.text)}")
+        return markdown(
+            f"**{safe_markdown(block.title, secrets)}**\n\n{safe_markdown(block.text, secrets)}"
+        )
     if isinstance(block, Metrics):
         return {
             "tag": "column_set",
@@ -135,7 +146,9 @@ def _render(block: Block) -> dict[str, Any]:
                     "width": "weighted",
                     "weight": 1,
                     "elements": [
-                        markdown(f"{safe_markdown(item.label)}\n**{safe_markdown(item.value)}**")
+                        markdown(
+                            f"{safe_markdown(item.label, secrets)}\n**{safe_markdown(item.value, secrets)}**"
+                        )
                     ],
                 }
                 for item in block.items
@@ -146,10 +159,10 @@ def _render(block: Block) -> dict[str, Any]:
             "tag": "chart",
             "chart_spec": {
                 "type": block.kind,
-                "title": {"text": plain(block.title)["content"]},
+                "title": {"text": redact(block.title, secrets)},
                 "data": {
                     "values": [
-                        {"label": plain(p.label)["content"], "value": p.value} for p in block.points
+                        {"label": redact(p.label, secrets), "value": p.value} for p in block.points
                     ]
                 },
                 "xField": "label",
@@ -161,32 +174,37 @@ def _render(block: Block) -> dict[str, Any]:
         "tag": "table",
         "page_size": min(len(block.rows), 8),
         "columns": [
-            {"name": column, "display_name": plain(label)["content"], "data_type": "text"}
+            {"name": column, "display_name": redact(label, secrets), "data_type": "text"}
             for column, label in zip(columns, block.columns, strict=True)
         ],
         "rows": [
-            {column: plain(value)["content"] for column, value in zip(columns, row, strict=True)}
+            {column: redact(value, secrets) for column, value in zip(columns, row, strict=True)}
             for row in block.rows
         ],
     }
 
 
-def response_card(text: str, actions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    body: list[dict[str, Any]] = [markdown(safe_markdown(visible_text(text)))]
+def response_card(
+    text: str, actions: list[dict[str, Any]] | None = None, *, secrets: list[str] | None = None
+) -> dict[str, Any]:
+    if secrets is None:
+        secrets = known_secret_values()
+    visible = visible_text(text)
+    body: list[dict[str, Any]] = [markdown(safe_markdown(visible, secrets))]
     title = ""
     match = CARD_FENCE.search(text)
     if match and len(match[1]) <= CARD_BYTES:
         try:
             layout = Layout.model_validate_json(match[1])
-            blocks = [_render(block) for block in layout.blocks]
+            blocks = [_render(block, secrets) for block in layout.blocks]
         except (ValidationError, ValueError):
             pass  # The accompanying Markdown summary is still usable.
         else:
             title = layout.title
-            if not visible_text(text):
+            if not visible:
                 body.clear()
             body.extend(blocks)
-    return card(body + (actions or []), title=title)
+    return card(body + (actions or []), title=title, secrets=secrets)
 
 
 def approval_buttons(approval_id: int, can_approve: bool) -> list[dict[str, Any]]:

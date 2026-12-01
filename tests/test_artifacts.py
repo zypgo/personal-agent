@@ -461,3 +461,13 @@ async def test_the_queued_file_knows_whether_a_person_is_waiting(make_app, inter
     await publish_artifact_tool.on_invoke_tool(ctx, ARGS)
     queued = app.outbox.get(rc.queued_messages[0])
     assert queued.payload["interactive"] is interactive
+
+
+@pytest.mark.parametrize("web_enabled", [True, False])
+def test_feishu_file_delivery_needs_no_web_download_instruction(make_app, web_enabled):
+    app = make_app()
+    source(app)
+    artifact = publish(
+        app, channel="feishu", description="report", web_enabled=web_enabled
+    ).artifact
+    assert app.outbox.get(artifact.outbox_id).text == "report"

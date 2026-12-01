@@ -54,6 +54,36 @@ class ChannelCapabilities:
     streaming: bool = False
 
 
+BUILTIN_CAPABILITIES = {
+    "telegram": ChannelCapabilities(
+        markdown=True,
+        images_in=True,
+        audio_in=True,
+        documents_out=True,
+        proactive=True,
+        approval_buttons=True,
+    ),
+    "web": ChannelCapabilities(
+        markdown=True,
+        images_in=True,
+        audio_in=True,
+        documents_out=True,
+        approval_buttons=True,
+        streaming=True,
+    ),
+    "dingtalk": ChannelCapabilities(markdown=True, proactive=True),
+    "feishu": ChannelCapabilities(
+        markdown=True,
+        images_in=True,
+        audio_in=True,
+        documents_out=True,
+        proactive=True,
+        approval_buttons=True,
+        streaming=True,
+    ),
+}
+
+
 class Channel(Protocol):
     name: str
 

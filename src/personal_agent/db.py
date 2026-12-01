@@ -515,6 +515,20 @@ MIGRATIONS.extend(
         migrate_notes_and_threads,
         CACHE_LEDGER,
         SERVICE_TIER_AND_MEMORY_USE,
+        """
+        CREATE TABLE feishu_preview_deliveries (
+            outbox_id INTEGER PRIMARY KEY REFERENCES outbox(id) ON DELETE CASCADE,
+            recipient TEXT NOT NULL,
+            message_id TEXT NOT NULL,
+            remaining TEXT NOT NULL,
+            next_offset INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TRIGGER clear_finished_feishu_delivery AFTER UPDATE OF status ON outbox
+        WHEN NEW.channel='feishu' AND NEW.status IN ('sent','cancelled')
+        BEGIN
+            DELETE FROM feishu_preview_deliveries WHERE outbox_id=NEW.id;
+        END;
+        """,
     ]
 )
 SCHEMA_VERSION = len(MIGRATIONS)

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from websockets.asyncio.client import connect
 
 from personal_agent.channels import pacing
-from personal_agent.channels.base import ChannelCapabilities, ChannelError
+from personal_agent.channels.base import BUILTIN_CAPABILITIES, ChannelError
 from personal_agent.channels.dingtalk.api import (
     MESSAGE_TOPIC,
     DeliveryUncertain,
@@ -104,6 +104,26 @@ def recipient_key(client_id: str, corp_id: str, staff_id: str) -> str:
     return json.dumps([client_id, corp_id, staff_id], ensure_ascii=False, separators=(",", ":"))
 
 
+def parse_recipient(
+    target: str, client_id: str, corp_id: str | None
+) -> tuple[str, str, str] | None:
+    try:
+        parts = json.loads(target)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parts, list) or len(parts) != 3:
+        return None
+    app, corp, staff = parts
+    if (
+        not all(_identifier(part) for part in parts)
+        or app != client_id
+        or (corp_id is not None and corp != corp_id)
+        or recipient_key(app, corp, staff) != target
+    ):
+        return None
+    return app, corp, staff
+
+
 def account_key(client_id: str, corp_id: str) -> str:
     """Stable account scope; staff IDs are only meaningful within this app and organization.
 
@@ -140,7 +160,7 @@ def chunks(text: str, *, max_bytes: int = MESSAGE_CHUNK_BYTES) -> list[str]:
 
 class DingTalkChannel:
     name = "dingtalk"
-    capabilities = ChannelCapabilities(markdown=True, proactive=True)
+    capabilities = BUILTIN_CAPABILITIES[name]
 
     def __init__(
         self,
@@ -218,18 +238,8 @@ class DingTalkChannel:
                     permanent=True,
                 )
             target = recent.sender
-        try:
-            parts = json.loads(target)
-        except (TypeError, ValueError):
-            parts = None
-        if (
-            not isinstance(parts, list)
-            or len(parts) != 3
-            or not all(_identifier(part) for part in parts)
-            or parts[0] != self.client_id
-            or (self.cfg.corp_id is not None and parts[1] != self.cfg.corp_id)
-            or recipient_key(*parts) != target
-        ):
+        parts = parse_recipient(target, self.client_id, self.cfg.corp_id)
+        if parts is None:
             raise ChannelError(
                 "That DingTalk pairing belongs to a different application or organization",
                 permanent=True,

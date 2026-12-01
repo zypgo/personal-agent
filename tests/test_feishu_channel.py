@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import base64
 import json
+import sqlite3
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -200,3 +202,73 @@ async def test_fragmented_callback_acknowledges_only_after_reassembly():
     assert json.loads(base64.b64decode(answer["data"]))["toast"]["content"] == "accepted"
     with pytest.raises(ValueError, match="outside"):
         _connect_target({"URL": "wss://open.feishu.cn.invalid/?service_id=12"}, "feishu")
+
+
+async def test_command_reply_and_dedupe_rollback_together(rig, monkeypatch):
+    app, channel, ingress = rig
+    event = inbound(content={"text": "/status"})
+    with monkeypatch.context() as patch:
+        patch.setattr(app.outbox, "enqueue", Mock(side_effect=sqlite3.OperationalError("busy")))
+        with pytest.raises(sqlite3.OperationalError):
+            await channel.handle(event, ingress)
+    assert app.transcript.latest() == []
+    await channel.handle(event, ingress)
+    await channel.handle(event, ingress)
+    assert app.db.scalar("SELECT count(*) FROM outbox WHERE channel='feishu'") == 1
+    assert len(app.transcript.latest()) == 1
+
+
+async def test_long_preview_retry_resumes_after_last_confirmed_chunk(rig):
+    app, channel, _ = rig
+    api = AsyncMock()
+    api.create_card.return_value = "123"
+    api.send.side_effect = ["om_preview", "om_tail1", ChannelError("busy"), "om_tail2"]
+    channel._api = api
+    await channel._show_preview("run", "draft", None)
+    text = "a" * 3500 + "b" * 3500 + "end"
+    queued = app.outbox.enqueue(
+        session_key=channel.session,
+        channel="feishu",
+        recipient=channel.recipient,
+        text=text,
+        run_id="run",
+        extra={"interactive": True, "final_response": True},
+    )
+    [message] = app.outbox.claim_due(channels={"feishu"})
+    with pytest.raises(ChannelError, match="busy"):
+        await channel.send(message)
+    restarted = FeishuChannel(app, api=api)
+    await restarted.send(message)
+    await restarted.send(message)  # a crash before the dispatcher marks the row as sent
+    api.end_stream.assert_awaited_once()
+    api.replace_card.assert_awaited_once()
+    calls = api.send.await_args_list
+    assert [call.args[1] for call in calls] == ["interactive", "text", "text", "text"]
+    assert [call.args[2]["text"] for call in calls[1:]] == ["b" * 3500, "end", "end"]
+    assert calls[2].kwargs["uuid"] == calls[3].kwargs["uuid"]
+    assert channel._read_preview("run") is None
+    assert (
+        app.db.scalar(
+            "SELECT remaining FROM feishu_preview_deliveries WHERE outbox_id=?", (queued,)
+        )
+        == ""
+    )
+    app.outbox.mark_sent(queued)
+    assert app.db.scalar("SELECT count(*) FROM feishu_preview_deliveries") == 0
+
+
+def test_table_render_uses_one_secret_snapshot(monkeypatch):
+    secret = "synthetic-sensitive-value"
+    snapshot = Mock(return_value=[secret])
+    monkeypatch.setattr(cards, "known_secret_values", snapshot)
+    layout = {
+        "title": secret,
+        "blocks": [
+            {"type": "table", "columns": [secret] * 6, "rows": [[secret] * 6 for _ in range(25)]}
+        ],
+    }
+    fence = "```"
+    result = cards.response_card(f"{secret}\n{fence}feishu-card\n{json.dumps(layout)}\n{fence}")
+    assert len(result["body"]["elements"][1]["rows"]) == 25
+    assert secret not in json.dumps(result)
+    snapshot.assert_called_once_with()

@@ -12,7 +12,6 @@ the bot from a chat app cannot approve themselves, and neither can anything the 
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 from typing import TYPE_CHECKING, Annotated
 
@@ -44,25 +43,13 @@ def _owner_binding_scope(agent: App, channel: str, recipient: str) -> tuple[str,
             )
         return account, recipient
     if channel == "dingtalk":
-        from personal_agent.channels.dingtalk.channel import account_key, recipient_key
+        from personal_agent.channels.dingtalk.channel import account_key, parse_recipient
 
-        try:
-            parts = json.loads(recipient)
-        except (TypeError, ValueError):
-            parts = None
-        client = os.environ.get(agent.config.dingtalk.client_id_env, "").strip()
-        if (
-            not isinstance(parts, list)
-            or len(parts) != 3
-            or not all(isinstance(part, str) and part and len(part) <= 200 for part in parts)
-            or not client
-            or parts[0] != client
-            or (
-                agent.config.dingtalk.corp_id is not None
-                and parts[1] != agent.config.dingtalk.corp_id
-            )
-            or recipient_key(*parts) != recipient
-        ):
+        cfg = agent.config.dingtalk
+        parts = parse_recipient(
+            recipient, os.environ.get(cfg.client_id_env, "").strip(), cfg.corp_id
+        )
+        if parts is None:
             fail(
                 "That DingTalk identity does not match the configured app and organization.",
                 "Use the workspace Devices page and send /bind CODE in the robot's private chat.",
@@ -75,8 +62,13 @@ def _bind_local_owner(agent: App, channel: str, recipient: str, scope: tuple[str
     from personal_agent.collaboration.models import OWNER_ID, OWNER_SPACE
 
     if agent.identities is not None:
-        invitation = agent.identities.create_channel_binding(OWNER_ID, OWNER_SPACE)
-        agent.identities.bind_channel(invitation.code, channel, scope[0], scope[1], recipient)
+        from personal_agent.collaboration.models import IdentityError
+
+        try:
+            invitation = agent.identities.create_channel_binding(OWNER_ID, OWNER_SPACE)
+            agent.identities.bind_channel(invitation.code, channel, scope[0], scope[1], recipient)
+        except IdentityError:
+            fail("Could not bind this channel identity to the owner's space.")
 
 
 @app.callback()
@@ -157,10 +149,7 @@ def capabilities() -> None:
     """Show the built-in channels' features without connecting to any service."""
     from dataclasses import asdict
 
-    from personal_agent.channels.dingtalk.channel import DingTalkChannel
-    from personal_agent.channels.feishu.channel import FeishuChannel
-    from personal_agent.channels.telegram import TelegramChannel
-    from personal_agent.channels.web.channel import WebChannel
+    from personal_agent.channels.base import BUILTIN_CAPABILITIES
 
     labels = {
         "text": "text",
@@ -176,18 +165,18 @@ def capabilities() -> None:
         cfg = agent.config
         rows = table("channel", "enabled", "supported features")
         rows.add_row("cli", "yes", "text, local commands")
-        for channel in (TelegramChannel, WebChannel, DingTalkChannel, FeishuChannel):
-            channel_cfg = getattr(cfg, channel.name)
-            flags = asdict(channel.capabilities)
+        for name, declared in BUILTIN_CAPABILITIES.items():
+            channel_cfg = getattr(cfg, name)
+            flags = asdict(declared)
             flags["images_in"] &= cfg.media.images
             flags["audio_in"] &= cfg.media.voice
             flags["documents_out"] &= cfg.artifacts.enabled
-            if channel.name == "web":
+            if name == "web":
                 flags["streaming"] &= cfg.web.stream_responses
-            if channel.name == "feishu":
+            if name == "feishu":
                 flags["streaming"] &= cfg.feishu.stream_responses
             rows.add_row(
-                channel.name,
+                name,
                 "yes" if channel_cfg.enabled else "no",
                 ", ".join(labels[key] for key, enabled in flags.items() if enabled),
             )

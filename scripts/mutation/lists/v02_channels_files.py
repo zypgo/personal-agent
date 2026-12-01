@@ -241,7 +241,7 @@ M = [
     (
         "ar publish: the answer to a chat app has no way to the file",
         AR,
-        '                if channel not in ("web", "telegram"):',
+        "                if capabilities is None or not capabilities.documents_out:",
         "                if False:",
         FILES,
     ),
