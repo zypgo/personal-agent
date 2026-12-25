@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from personal_agent.channels.web.contracts import RequestModel
+from personal_agent.tools.agent_routing import CostLimit, TaskKind
 
 Identifier = Annotated[str, Field(min_length=1, max_length=128)]
 AgentKind = Literal["grok", "muse", "personal_agent", "codex", "cursor"]
@@ -35,12 +36,28 @@ class StepInput(RequestModel):
     required: bool = True
 
 
+class RoutingPreviewInput(RequestModel):
+    # New routing options are strict. Ignoring a misspelled ceiling can select a costlier agent.
+    # 不忽略写错的费用上限或其它约束，防止无意放宽选人条件。
+    model_config = ConfigDict(extra="forbid")
+
+    task_kind: TaskKind
+    max_cost: CostLimit = "any"
+    require_recent: bool = False
+    visibility: Literal["private", "space"] = "private"
+
+
+class RoutingInput(RoutingPreviewInput):
+    preview_id: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
 class TaskInput(RequestModel):
     client_request_id: Identifier
     title: Annotated[str, Field(min_length=1, max_length=200)]
     steps: Annotated[list[StepInput], Field(min_length=1, max_length=16)]
     timeout_s: Annotated[float, Field(ge=60, le=604800, allow_inf_nan=False)] = 86400
     visibility: Literal["private", "space"] = "private"
+    routing: RoutingInput | None = None
 
 
 class PlanDecision(RequestModel):

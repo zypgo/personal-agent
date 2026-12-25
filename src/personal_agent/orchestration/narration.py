@@ -25,6 +25,16 @@ from personal_agent.config import ThreadsConfig
 from personal_agent.orchestration.models import TASK_TERMINAL
 
 NEED_WORDS = {"approve": "批准", "answer": "回答", "accept": "验收", "check": "确认"}
+DELIVERY_WORDS = {
+    "awaiting_approval": "计划待批准",
+    "waiting_input": "等待回答",
+    "awaiting_acceptance": "成果待验收",
+    "execution_risk": "执行待核对",
+    "approval_timeout": "批准超时",
+    "claim_timeout": "领取超时",
+    "execution_timeout": "执行超时",
+    "acceptance_timeout": "验收超时",
+}
 STATE_WORDS = {
     "planned": "等你批准",
     "queued": "等助手接手",
@@ -69,10 +79,10 @@ def phase_of(state: str, need: str | None, *, archived: bool = False) -> str:
     return "needs_you" if need else "running"
 
 
-def label_of(state: str, need: str | None) -> str:
+def label_of(state: str, need: str | None, *, stage: str = "") -> str:
     if need:
         return f"等你{NEED_WORDS[need]}"
-    return STATE_WORDS.get(state, state)
+    return DELIVERY_WORDS.get(stage, STATE_WORDS.get(state, state))
 
 
 def span(seconds: float) -> str:
@@ -115,6 +125,7 @@ def say(
     detail: str = "",
     options: Sequence[str] = (),
     web: bool = True,
+    stage: str = "",
 ) -> str:
     """The message for one thing that happened. `detail` is what the agent wrote (a question, the
     start of a result, a reason), already shortened and cleaned by the caller.
@@ -142,7 +153,15 @@ def say(
     if kind == "failed":
         return f"{task}没做成。" + (f"{detail}" if detail else "")
     if kind == "expired":
-        return f"{task}超过时限了，我已经把它收起来。要接着做的话告诉我，我重新安排。"
+        if stage == "acceptance_timeout":
+            return f"{task}的结果已交回，验收超过时限。可到任务页查看原始结果，不能再验收。"
+        if stage == "approval_timeout":
+            return f"{task}的计划超过时限，未批准，未派发。"
+        if stage == "claim_timeout":
+            return f"{task}超过时限，仍有步骤未领取。可到任务页核对派发记录。"
+        return f"{task}超过时限了。可到任务页查看记录。"
+    if kind == "execution_timeout":
+        return f"{task}执行超过时限，尚未确认{named(agent, after_chinese=True)}已停止。请先核对原执行，不会自动重发。"
     if kind == "revoked":
         return f"{task}的授权变了，这个任务作废了。"
     raise ValueError(kind)
@@ -258,8 +277,15 @@ def plan_patrol(
             if waited >= cfg.remind_again_hours * 3600:
                 text = remind(f.need, title=f.title, agent=f.agent, again=True)
                 nudges.append(Nudge(f.task_id, f"{base}:2:{int(f.since)}", text, line))
-            elif waited >= cfg.remind_minutes * 60:
+            elif waited >= cfg.remind_minutes * 60 or (
+                f.need == "check" and f.since < baseline and waited >= cfg.stall_minutes * 60
+            ):
                 text = remind(f.need, title=f.title, agent=f.agent, again=False)
+                # A lease lost during sleep still gets the usual quiet-period check after
+                # waking. Use the same reminder key so reconciliation cannot repeat it.
+                # 休眠期间失联，醒来后仍按静默时长核对。沿用提醒键，校准后不再重复催办。
+                if f.need == "check" and f.since < baseline and f.activity <= baseline:
+                    text = f"恢复运行后，{_quoted(f.title)}没有新动静。请确认{named(f.agent, after_chinese=True)}是不是已经停了。"
                 nudges.append(Nudge(f.task_id, f"{base}:1:{int(f.since)}", text, line))
         else:
             idle = now - max(f.activity, baseline)

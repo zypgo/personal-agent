@@ -41,6 +41,10 @@ const artifactUrls = new Set();
 // 在做任何网络工作之前，先把 URL 片段取走。它绝不进入存储或 API 的 URL。
 const fragment = new URLSearchParams(location.hash.slice(1));
 state.pendingInvite = fragment.get("invite") || "";
+// The fragment never goes to the server. Re-select only after the space's authorized list is loaded.
+// 片段不会发送给服务端，只在对应空间已加载授权列表后定位。
+let linkedTask = !state.pendingInvite && state.tab==="tasks" && state.taskView==="collaboration" && fragment.get("task")
+  ? {id:fragment.get("task"),space:state.space,timeline:fragment.get("timeline")==="1"} : null;
 // Pairing belongs to the chat's login route. Do not silently erase its one-time credential
 // when a copied link was opened from the workspace instead of the home page.
 // 配对属于聊天页的登录流程。复制来的链接如果是在工作台、而不是首页打开的，不能悄悄把里面那个
@@ -149,7 +153,6 @@ function showPanel({focus=false}={}) {
       $("task-view-" + name).classList.toggle("selected",active);
       $("task-view-" + name).setAttribute("aria-pressed",String(active));
     }
-    $("tasks-intro").textContent=state.taskView==="collaboration" ? "把目标交给助手，进度与成果都在这里。" : "安排电脑去做具体的事。";
     document.title=`${WORKSPACE_TABS[state.tab]} · 栖序`;
     $("masthead-title").textContent=WORKSPACE_TABS[state.tab];
     productShell?.setActive(state.tab);
@@ -182,6 +185,7 @@ function cancelRequests() {
   requests.clear();
 }
 function clearSpace() {
+  linkedTask=null;
   notice("");
   state.taskId = null;
   for(const name of Object.keys(reads)) reads[name]++;
@@ -402,7 +406,14 @@ async function refresh(force = false) {
     if(tab==="agents" || (tab==="tasks" && view==="collaboration")) {
       const ui=await agentUI();
       if(epoch!==state.epoch || tab!==state.tab || view!==state.taskView || !state.me) return;
-      if(tab==="agents") await ui.loadAgents(); else await ui.refreshTasks(force);
+      if(tab==="agents") await ui.loadAgents();
+      else {
+        await ui.refreshTasks(force);
+        if(linkedTask && epoch===state.epoch && tab===state.tab && view===state.taskView && serial===refreshSerial) {
+          const link=linkedTask;linkedTask=null;
+          if(!link.space || link.space===state.space)await ui.openTask(link.id,{timeline:link.timeline});
+        }
+      }
     } else if(tab==="tasks") await loadTasks(force && !editingTask());
     else if(tab==="spaces") await loadMembers();
     else if(tab==="knowledge") {

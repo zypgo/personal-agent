@@ -559,3 +559,14 @@ SQLite 保证每一次提交都是原子的，所以数据库文件自己，经�
 4. **官方一致性测试的“扩展”场景，不计分，也不自己跑。** 客户端凭据的两个场景，要用 `--spec-version` 单独跑时，必须加 `--force`，否则“该版本不适用”被当成没跑完；套件汇总里它们也不算，所以要去看单独的输出，才知道真的过了。`scripts/conformance.sh` 处理了这两点。
 5. **默认配置里新加的示例，让一个旧测试失败了。** 那个测试把所有注释掉的示例打开、再校验，它的期望里没有新加的两个（带密钥的服务器、`client_metadata_url`）。是故意改坏代码的基线检查先发现的：基线必须全绿，才能开始改。
 6. **故意改坏代码，第一次整份跑有 5 处没被发现，都是“有别的检查挡在前面”的地方。** 登录开始前的“没有说明可对照就停下”（只有“SDK 退回 MCP 服务器自己的 origin”这一种情形漏过前面的检查）、存储不写密钥（动态注册时没有密钥，路径上碰不到）、中枢把签发者交给存储（前面有指名的检查挡着）、贴回地址要等得够久、命令行里一个多余的条件。前四处补了直接对着那一层的测试，第五处是多余的代码，删了。教训：几层检查叠在一起时，每一层都要有一条直接对着它的测试，不能靠别的层碰巧拦住。
+
+## 十六、多助手交付与验收（2026-12-26）
+
+本轮核对了四份本地源码。表内链接固定到查阅的版本，沿用现有 SQLite、事件流和 Python SDK，没有新增运行依赖。
+
+| 来源与位置 | 问题与取舍 |
+|---|---|
+| [Alma · OpenAsks](https://github.com/yetone/alma/blob/06174f5d8898726e9712efd47eb2c7855d0cd42f/server-go/internal/swarm/core.go)（MIT），[复盘 509](https://github.com/yetone/alma/blob/06174f5d8898726e9712efd47eb2c7855d0cd42f/postmortem/509-a-swarm-kept-asking-for-an-answer.md) | 在别处回答后，单看面板消息仍会提示待办。由服务端结合当前用户权限和任务状态判断谁还需要操作，旧数据保留回退逻辑。沿用事件通知，省去定时轮询。 |
+| [OpenClaw · 交付状态](https://github.com/openclaw/openclaw/blob/55029d41d50657cdad6e5bfd76413f39e6368b08/src/agents/subagents/registry/subagent-delivery-state.ts)（MIT） | 执行结束后还可能等待交付。分开显示执行、交回和验收，超时后保留回执。读取回执不会重启执行或自动验收。 |
+| [Paseo · 时间线投影](https://github.com/getpaseo/paseo/blob/9c4106561ad816fda917f43adce827c01faf47b1/packages/server/src/server/agent/timeline-projection.ts)（Apache-2.0） | 摘要可能合并多条事件。列表只需定位证据，核对时按执行记录和原始事件游标查阅，不用摘要替换审计记录。 |
+| [OpenAI Agents SDK · 交接](https://github.com/openai/openai-agents-python/blob/64fbde5d02b42ae5f9db668eb0184cdb3fc9d775/src/agents/handoffs/__init__.py)（MIT），[人工审批](https://github.com/openai/openai-agents-python/blob/64fbde5d02b42ae5f9db668eb0184cdb3fc9d775/docs/human_in_the_loop.md) | 交接可以限缩上下文，持续批准可能影响后续调用。委派按计划单独审批，下游只接收已验收的直接依赖，执行端声明不能扩大授权。 |

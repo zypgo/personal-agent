@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { deliveryTask } from "./delivery-fixtures.mjs";
 import {
-  AGENT_KINDS, askerOf, byUrgency, currentAttempt, executionThread, isLong, latestProgress, planFacts, progressOf, rejectImpact,
+  deliveryOf, evidenceOf, nextAction, canAnswer, canReview, taskLocale, taskText, AGENT_KINDS, askerOf, byUrgency, currentAttempt, executionThread, isLong, latestProgress, planFacts, progressOf, rejectImpact,
   resultText, spanLabel, statusLabel, stepLabel, stepTone, threadFor, threadOf, toneOf, visibilityLabel, whoOf,
 } from "../../src/personal_agent/channels/web/static/task-model.js";
 
@@ -171,4 +172,77 @@ test("the current attempt of a step is found whichever way the server named it",
   assert.equal(currentAttempt({ current_attempt: "x", attempts: [{ id: "w" }, attempt] }), attempt);
   assert.equal(currentAttempt({ current_attempt: "x", attempts: [] }), null);
   assert.equal(currentAttempt({}), null);
+});
+
+test("a personalized projection replaces stale thread labels and keeps archives, notes and snoozes", () => {
+  const task = deliveryTask("acceptance_timeout");
+  task.thread = { phase: "needs_you", need: "accept", label: "等你验收", note: "threads/sample.md", snoozed_until: 600 };
+  assert.deepEqual(threadOf(task), { phase: "closed", need: null, label: "验收超时", archived: false, note: "threads/sample.md", snoozed_until: 600 });
+  assert.equal(toneOf(task), "idle");
+  assert.equal(nextAction(task), "view_evidence");
+  const review = deliveryTask("awaiting_acceptance");
+  assert.deepEqual([threadOf(review).phase, threadOf(review).need, toneOf(review)], ["needs_you", "accept", "needs"]);
+  review.thread.archived = true;
+  assert.deepEqual([threadOf(review).phase, threadOf(review).need, toneOf(review)], ["archived", null, "idle"]);
+  assert.equal(nextAction(review), "view_evidence");
+  const unknown = { ...task, delivery: { stage: "__proto__", needs_you: true, next_action: "constructor" } };
+  assert.equal(deliveryOf(unknown), null);
+  assert.equal(canReview(unknown, review.steps[0], "accept"), false);
+  assert.equal(statusLabel("constructor"), "等待状态更新");
+});
+
+test("stale decision hints cannot promote a closed review or a question with no explicit grant",()=>{
+  const expired=deliveryTask("acceptance_timeout");
+  Object.assign(expired.delivery,{needs_you:true,next_action:"review_result"});
+  assert.equal(nextAction(expired),"view_evidence");
+  assert.equal(threadOf(expired).phase,"closed");
+  const risk=deliveryTask("execution_timeout");
+  assert.equal(nextAction(risk),"verify_execution");
+  assert.equal(threadOf(risk).need,"check");
+  const active=deliveryTask("waiting_input");
+  delete active.questions[0].can_answer;
+  assert.equal(canAnswer(active,active.questions[0]),false);
+  assert.equal(stepTone(active.steps[0],active),"live");
+  delete active.delivery;
+  assert.equal(canAnswer(active,active.questions[0]),true);
+});
+
+test("all four expiry stages, unclaimed work and recovery have separate localized labels", () => {
+  const stages = ["approval_timeout", "claim_timeout", "execution_timeout", "acceptance_timeout", "unclaimed", "execution_risk"];
+  for (const [tag, locale] of [["zh-Hans", "zh-CN"], ["zh-Hant-HK", "zh-TW"], ["en-GB", "en"], ["ja-JP", "ja"], ["de", "zh-CN"]]) {
+    assert.equal(taskLocale({ defaultView: { navigator: { language: tag } } }), locale);
+    const labels = stages.map(stage => {
+      const task = deliveryTask(stage);
+      assert.equal(stepLabel(task.steps[0], task, locale), threadOf(task, locale).label);
+      return threadOf(task, locale).label;
+    });
+    assert.equal(new Set(labels).size, stages.length);
+    assert.ok(labels.every(Boolean));
+    assert.match(taskText("progress", locale, 1, 4), /1 \/ 4/);
+  }
+  assert.equal(threadOf(deliveryTask("claim_timeout"), "en").label, "Claim timed out");
+  assert.equal(threadOf(deliveryTask("acceptance_timeout"), "zh-TW").label, "驗收逾時");
+  assert.equal(threadOf(deliveryTask("execution_timeout"), "ja").label, "実行期限切れ");
+});
+
+test("a review needs this exact attempt, a timely result and separate accept or reject permission", () => {
+  const task = deliveryTask("awaiting_acceptance"), step = task.steps[0], run = step.attempt;
+  assert.equal(evidenceOf(task, step), task.delivery.evidence[0]);
+  assert.equal(canReview(task, step, "accept"), true);
+  assert.equal(canReview(task, step, "reject"), true);
+  for (const patch of [{ id: "earlier" }, { task_id: "other" }, { step_id: "other" }, { agent_id: "other" }, { generation: 1 }, { agent_generation: 1 }, { result_eligible: false }, { state: "expired" }]) {
+    assert.equal(canReview(task, step, "accept", { ...run, ...patch }), false, JSON.stringify(patch));
+    assert.equal(canReview(task, step, "reject", { ...run, ...patch }), false, JSON.stringify(patch));
+  }
+  for (const action of ["accept", "reject"]) {
+    assert.equal(canReview(task, { ...step, [`can_${action}`]: false }, action), false);
+    assert.equal(canReview(task, { ...step, [`can_${action}`]: undefined }, action), false);
+  }
+  task.delivery.evidence[0].late = true;
+  assert.equal(canReview(task, step, "accept"), false);
+  task.delivery.evidence[0].late = null;
+  assert.equal(canReview(task, step, "accept"), true, "an old receipt with no timestamp relies on the explicit grant");
+  task.delivery.needs_you = false;
+  assert.equal(canReview(task, step, "reject"), false);
+  assert.equal(stepTone(step, task), "idle");
 });

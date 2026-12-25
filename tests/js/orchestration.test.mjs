@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { deliveryTask, taskSummary, routePreview } from "./delivery-fixtures.mjs";
 import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
 import { createOrchestrationUI, buildCollaborationTask, secretReferences, wakeDescription, createDescription, hostCommands, artifactPath, statusLabel, wakeStatus, connectionStatus, threadOf, arrangeThreads } from "../../src/personal_agent/channels/web/static/orchestration.js";
 
@@ -12,11 +13,14 @@ class Element extends FakeElement {
   append(...kids){super.append(...kids);for(const child of this.children)child.parentElement=this;}
   replaceChildren(...kids){for(const child of this.children)child.parentElement=null;this.children=[];this.append(...kids);}
   contains(value){return this===value || elements(this).includes(value);}
+  focus(){if(this.ownerDocument)this.ownerDocument.activeElement=this;}
+  scrollIntoView(options){this.scrollOptions=options;}
   closest(tag){for(let item=this;item;item=item.parentElement)if(item.tagName===tag.toUpperCase())return item;return null;}
   querySelector(selector){return this.querySelectorAll(selector)[0] || null;}
   querySelectorAll(selector){return selector.includes("data-dirty")?find(this,"form").filter(f=>f.dataset.dirty==="1" || f.dataset.busy==="1"):selector==="form"?find(this,"form"):[];}
   get elements(){const controls=elements(this).filter(el=>["INPUT","SELECT","TEXTAREA","BUTTON"].includes(el.tagName));controls.namedItem=name=>controls.find(el=>el.name===name) || null;return controls;}
 }
+const SUMMARY="/api/v4/tasks?view=summary";
 const agentsFixture=()=>[
   {id:"grok-a",name:"Grok 研究",kind:"grok",owner_id:"alice",state:"active",allowed_actor_ids:[],shared_environment:true,availability:"unknown",wake_mode:"manual"},
   {id:"muse-a",name:"Muse 整理",kind:"muse",owner_id:"bob",state:"active",shared_environment:true,availability:"unknown",wake_mode:"manual"},
@@ -25,9 +29,10 @@ const taskFixture=()=>({
   id:"task-a",title:"研究计划",actor_id:"alice",visibility:"private",state:"planned",revision:3,plan_hash:"confirmed-plan",created_at:100,
   steps:[{id:"s1",agent_id:"grok-a",prompt:"研究市场",acceptance:"注明来源",required:true,depends_on:[],state:"planned",attempt:null}],questions:[],
 });
-function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role="member",admin=false,respond,confirm=true,documentExtras={}}={}) {
+function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role="member",admin=false,respond,confirm=true,documentExtras={},randomUUID=()=>"stable-request"}={}) {
   const ids=new Map();const get=id=>{if(!ids.has(id))ids.set(id,new Element("div"));return ids.get(id);};
-  const document={createElement:tag=>new Element(tag),createElementNS:(_namespace,tag)=>new Element(tag),getElementById:get,activeElement:null,...documentExtras};
+  const create=tag=>Object.assign(new Element(tag),{ownerDocument:document});
+  const document={createElement:create,createElementNS:(_namespace,tag)=>create(tag),getElementById:get,activeElement:null,...documentExtras};
   const context={epoch:0,space:"space-a",me:{principal:{id:principal,display_name:"Alice",is_admin:admin},role,spaces:[{id:"space-a",kind:"project"}]}};
   const calls=[],notices=[],secrets=[],downloads=[],opened=[];
   const api=async(path,options={})=>{
@@ -36,11 +41,12 @@ function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role
     if(path==="/api/v4/agents")return options.method==="POST"?{agent:{id:"new-agent",owner_id:principal,...options.body},worker_token:"single-display-credential",connection:{instructions:"在连接设置中保存",mcp_url:"https://example.invalid/api/v4/mcp"}}:{agents};
     if(path.endsWith("/token"))return {agent:agents[0],worker_token:"rotated-single-display"};
     if(path==="/api/v3/members")return {members:[{principal_id:"alice",display_name:"Alice",role:"member"},{principal_id:"bob",display_name:"Bob",role:"member"}]};
-    if(path==="/api/v4/tasks")return options.method==="POST"?{task}:{tasks:[task]};
+    if(path===SUMMARY || path==="/api/v4/tasks")return options.method==="POST"
+      ? {task:{...task,space_id:context.space,actor_id:principal,request_id:options.body.client_request_id}} : {tasks:[task]};
     if(path===`/api/v4/tasks/${task.id}`)return {task};
     return {task};
   };
-  const ui=createOrchestrationUI({api,getContext:()=>context,document,confirm:()=>confirm,randomUUID:()=>"stable-request",notice:(...args)=>notices.push(args),showSecret:(...args)=>secrets.push(args),onOpenNote:path=>opened.push(path),downloadArtifact:(...args)=>downloads.push(args)});
+  const ui=createOrchestrationUI({api,getContext:()=>context,document,confirm:()=>confirm,randomUUID,notice:(...args)=>notices.push(args),showSecret:(...args)=>secrets.push(args),onOpenNote:path=>opened.push(path),downloadArtifact:(...args)=>downloads.push(args)});
   return {ui,get,document,context,calls,notices,secrets,downloads,opened,task,agents};
 }
 const button=(root,text)=>find(root,"button").find(el=>el.textContent===text);
@@ -530,7 +536,7 @@ test("the list shows the thread's own words, and the filter bar switches what is
     threaded("c","awaiting_acceptance",{phase:"needs_you",label:"等你验收",need:"accept"}),
     threaded("d","succeeded",{phase:"archived",label:"完成了",archived:true}),
   ];
-  const {ui,get}=setup({respond:(path,options)=>path==="/api/v4/tasks" && options.method!=="POST" ? {tasks} : undefined});
+  const {ui,get}=setup({respond:(path,options)=>path===SUMMARY && options.method!=="POST" ? {tasks} : undefined});
   await ui.loadTasks();
   const list=get("collaboration-list"),bar=get("thread-filter");
   assert.equal(bar.hidden,false);
@@ -547,7 +553,7 @@ test("the list shows the thread's own words, and the filter bar switches what is
 
 test("a filter with nothing left in it goes back to the full list",async()=>{
   const tasks=[threaded("a","running"),threaded("d","succeeded",{phase:"archived",archived:true})];
-  const {ui,get}=setup({respond:(path,options)=>path==="/api/v4/tasks" && options.method!=="POST" ? {tasks} : undefined});
+  const {ui,get}=setup({respond:(path,options)=>path===SUMMARY && options.method!=="POST" ? {tasks} : undefined});
   await ui.loadTasks();await click(button(get("thread-filter"),"已收起 1"));
   tasks[1].thread.archived=false;tasks[1].thread.phase="done";
   await ui.loadTasks(true);
@@ -557,7 +563,7 @@ test("a filter with nothing left in it goes back to the full list",async()=>{
 
 test("when every task is put away the list says where they went and no tasks hides the bar",async()=>{
   const tasks=[threaded("d","succeeded",{phase:"archived",archived:true})];
-  const {ui,get}=setup({respond:(path,options)=>path==="/api/v4/tasks" && options.method!=="POST" ? {tasks} : undefined});
+  const {ui,get}=setup({respond:(path,options)=>path===SUMMARY && options.method!=="POST" ? {tasks} : undefined});
   await ui.loadTasks();
   assert.match(get("collaboration-list").textContent,/已收起/);
   tasks.length=0;await ui.loadTasks(true);
@@ -617,7 +623,7 @@ test("a row of the list says where the task stands, who has it, how far it has g
   const now=Date.now()/1000;
   const running={...threaded("m","running"),updated_at:now-300,steps:[stepFixture("m1","accepted"),stepFixture("m2","running",{progress_text:"读到第三章"}),stepFixture("m3","planned",{depends_on:["m2"]})]};
   const waiting={...threaded("w","awaiting_acceptance",{phase:"needs_you",label:"等你验收",need:"accept"}),updated_at:now-7200,steps:[stepFixture("w1","result_reported")]};
-  const {ui,get}=setup({respond:(path,options)=>path==="/api/v4/tasks" && options.method!=="POST" ? {tasks:[running,waiting]} : undefined});
+  const {ui,get}=setup({respond:(path,options)=>path===SUMMARY && options.method!=="POST" ? {tasks:[running,waiting]} : undefined});
   await ui.loadTasks();
   const [first,second]=find(get("collaboration-list"),"button").filter(el=>el.className.includes("task-card"));
   assert.deepEqual([first.dataset.tone,second.dataset.tone],["needs","live"],"what waits for the person comes first");
@@ -645,4 +651,644 @@ test("an opened task wears its chip and one line of facts, and a no says what it
   assert.ok(button(no,"确认不通过"));
   const optional={...task,steps:[{...task.steps[0],required:false},task.steps[1]]},other=setup({task:optional});other.ui.renderTask(optional);
   assert.match(other.get("collaboration-detail").textContent,/依赖这一步的后续步骤不会开始/,"for a step that can be skipped, it says what hangs on it instead");
+});
+
+const taskDetail = s => s.get("collaboration-detail");
+const mutations = s => s.calls.filter(call => call.method !== "GET");
+const summary = (root, label) => find(root,"summary").find(el=>el.textContent===label);
+const escapeDetail = (root,target) => root.onkeydown({key:"Escape",target,preventDefault(){}});
+const fillStop = form => {
+  form.elements.namedItem("verified").checked=true;
+  form.elements.namedItem("note").value="  已核实该次执行确已结束  ";
+  form.listeners.get("input")();
+};
+
+test("the delivery queue promotes only actionable tasks, labels all timeouts and restores focus after Escape",async()=>{
+  const stale=deliveryTask("acceptance_timeout",{title:"已交回",thread:{phase:"needs_you",label:"待验收",need:"accept"}});
+  const review=deliveryTask("awaiting_acceptance",{title:"待检查"});
+  const tasks=[stale,deliveryTask("running"),deliveryTask("approval_timeout"),deliveryTask("claim_timeout"),deliveryTask("execution_timeout",{title:"需核实"}),review];
+  const s=setup({task:stale,respond:path=>path===SUMMARY ? {tasks} : undefined});
+  await s.ui.loadTasks();
+  const list=s.get("collaboration-list"), filter=s.get("thread-filter");
+  assert.deepEqual(titles(list).slice(0,2),["需核实","待检查"]);
+  assert.equal(find(filter,"button")[0].textContent,"等你处理 2");
+  for(const label of ["审批超时","领取超时","执行超时","验收超时"])assert.ok(list.textContent.includes(label));
+  assert.match(row(list,"已交回").textContent,/查看证据/);
+  assert.equal(s.calls.some(call=>call.path.includes("/events")),false);
+  await click(row(list,"已交回"));
+  const root=taskDetail(s), target=summary(root,"只读证据");
+  assert.equal(s.document.activeElement,target);
+  assert.equal(target.parentElement.open,true);
+  assert.match(root.textContent,/执行端报告成功.*附件 1/);
+  assert.match(root.textContent,/已按来源整理样本/);
+  assert.equal(button(root,"验收通过"),undefined);
+  assert.equal(button(root,"确认不通过"),undefined);
+  assert.equal(s.calls.some(call=>call.path.includes("/events")),false);
+  await click(button(root,"下载 核对表.csv"));
+  assert.deepEqual(s.downloads,[["/api/v4/artifacts/sample-report","核对表.csv"]]);
+  escapeDetail(root,target);assert.equal(target.parentElement.open,false);
+  escapeDetail(root,target);assert.equal(s.document.activeElement,row(list,"已交回"));
+  assert.equal(root.hidden,true);
+  assert.deepEqual(mutations(s),[]);
+  await click(button(filter,"等你处理 2"));assert.deepEqual(titles(list),["需核实","待检查"]);
+});
+
+test("current result permissions govern controls independently, including after expiry or a revoked grant",async()=>{
+  for(const stage of ["acceptance_timeout","revoked","execution_timeout","succeeded"]) {
+    const task=deliveryTask(stage),step=task.steps[0];
+    step.state="result_reported";step.can_accept=step.can_reject=task.can_accept=true;
+    step.attempt.result_eligible=true;step.attempt.state="result_reported";
+    task.questions=[{id:"stale",state:"open",text:"旧问题",step_id:step.id,attempt_id:step.attempt.id}];
+    const s=setup({task});s.ui.renderTask(task);
+    assert.doesNotMatch(taskDetail(s).textContent,/验收通过|确认不通过|批准并派发|发送补充回答/);
+    assert.deepEqual(mutations(s),[]);
+  }
+  const task=deliveryTask("awaiting_acceptance"),step=task.steps[0];
+  step.can_accept=false;step.attempt.result.outcome="failed";task.delivery.evidence[0].outcome="failed";
+  const s=setup({task});s.ui.renderTask(task);
+  assert.equal(button(taskDetail(s),"验收通过"),undefined);
+  const form=button(taskDetail(s),"确认不通过").closest("form");
+  form.elements.namedItem("reason").value=" ";await submit(form);assert.deepEqual(mutations(s),[]);
+  form.elements.namedItem("reason").value=" 未附核对表 ";await submit(form);
+  assert.deepEqual(mutations(s).map(call=>call.body),[{step_id:"s1",attempt_id:step.attempt.id,revision:3,plan_hash:"demo-plan",reason:"未附核对表"}]);
+});
+
+test("plans show order and prerequisite criteria before dispatch and approval is an explicit revision-bound action",async()=>{
+  const task=deliveryTask("awaiting_approval");
+  task.steps.push({...task.steps[0],id:"s2",agent_name:"Codex",depends_on:["s1"],prompt:"独立复核"});
+  const s=setup({task});await s.ui.loadTasks();await s.ui.openTask(task.id);
+  const root=taskDetail(s);
+  assert.match(root.textContent,/按顺序接力.*依赖第 1 步验收通过.*独立复核.*批准并派发/);
+  assert.deepEqual(mutations(s),[]);
+  await submit(button(root,"批准并派发").closest("form"));
+  assert.deepEqual(mutations(s).map(call=>call.body),[{revision:3,plan_hash:"demo-plan"}]);
+  task.can_approve=false;s.ui.renderTask(task);assert.equal(button(root,"批准并派发"),undefined);
+});
+
+test("step receipts are read-only for late worker reports; evidence text and filenames are inert",async()=>{
+  const task=deliveryTask("awaiting_acceptance"),step=task.steps[0];
+  task.delivery.evidence[0].late=true;
+  step.attempt.result.text="<script>unsafe()</script>";
+  step.attempt.result.artifacts=[{id:"..",name:"unavailable"},{id:"owned",name:"<img>.csv",download_url:"https://example.invalid/foreign"}];
+  const s=setup({task});s.ui.renderTask(task);const root=taskDetail(s);
+  assert.match(root.textContent,/只读证据迟到回报/);
+  assert.equal(button(root,"验收通过"),undefined);assert.equal(button(root,"确认不通过"),undefined);
+  assert.equal(find(root,"script").length+find(root,"img").length,0);
+  assert.equal(button(root,"下载 unavailable"),undefined);
+  await click(button(root,"下载 <img>.csv"));
+  assert.deepEqual(s.downloads,[["/api/v4/artifacts/owned","<img>.csv"]]);
+  s.ui.clear();assert.equal(taskDetail(s).textContent,"");
+});
+
+test("a stop receipt for an accepted run requires this owner, both generations, a check and a nonempty note",async()=>{
+  const task=deliveryTask("succeeded"),step=task.steps[0],attempt=step.attempt;
+  const s=setup({task});await s.ui.loadTasks();await s.ui.openTask(task.id);
+  const root=taskDetail(s),pane=summary(root,"补录停止证明").parentElement;
+  assert.equal(pane.open,false);
+  assert.match(pane.textContent,/第 2 次执行.*保留验收、成果和后续依赖.*不会远程停止、重派/);
+  assert.doesNotMatch(pane.textContent,/run-succeeded|demo-plan/);
+  const form=button(root,"登记停止证明").closest("form");
+  await submit(form);
+  form.elements.namedItem("verified").checked=true;form.elements.namedItem("note").value="  ";await submit(form);
+  assert.deepEqual(mutations(s),[]);
+  fillStop(form);await submit(form);
+  assert.deepEqual(mutations(s),[{method:"POST",path:"/api/v4/tasks/succeeded/stopped",body:{step_id:"s1",attempt_id:attempt.id,note:"已核实该次执行确已结束"}}]);
+  assert.equal(task.state,"succeeded");assert.equal(step.state,"accepted");assert.equal(find(s.get("thread-filter"),"button").some(b=>b.dataset.filter==="needs"),false);
+  for(const options of [{role:"viewer"},{principal:"bob",role:"owner"},{principal:"bob",role:"member"}]) {
+    const other=setup({task,...options});other.ui.renderTask(task);
+    assert.equal(summary(taskDetail(other),"补录停止证明"),undefined);
+  }
+  for(const patch of [{current_attempt:"old"},{generation:1},{agent_generation:5},{can_record_stop:false},{agent_owner_id:null}]) {
+    const copy={...task,steps:[{...step,...patch}]};
+    const other=setup({task:copy});other.ui.renderTask(copy);assert.equal(summary(taskDetail(other),"补录停止证明"),undefined,JSON.stringify(patch));
+  }
+  attempt.stopped_at=120;attempt.stopped_by="alice";attempt.stop_note="<img>已核实停止";s.ui.renderTask(task);
+  assert.ok(summary(root,"停止回执"));assert.match(root.textContent,/由 我 登记.*<img>已核实停止/);
+  assert.equal(find(root,"img").length,0);assert.equal(button(root,"登记停止证明"),undefined);
+  assert.equal(s.calls.some(call=>call.path.includes("stop-receipt")),false,"no worker endpoint");
+});
+
+test("a rotated connection neither erases the previous owner's proof nor changes its recorded wake mode",async()=>{
+  const agents=agentsFixture();
+  Object.assign(agents[1],{owner_id:"alice",generation:12,wake_mode:"manual"});
+  const task=deliveryTask("succeeded",{can_manage:false});
+  const s=setup({agents,task});await s.ui.loadTasks();await s.ui.openTask(task.id);
+  const form=button(taskDetail(s),"登记停止证明").closest("form");
+  fillStop(form);await submit(form);
+  assert.deepEqual(mutations(s).map(call=>call.body.attempt_id),["run-succeeded"]);
+  const queued=deliveryTask("unclaimed");
+  s.ui.renderTask(queued);assert.doesNotMatch(taskDetail(s).textContent,/手动领取/);
+  queued.steps[0].agent_wake_mode="native_schedule";
+  s.ui.renderTask(queued);assert.match(taskDetail(s).textContent,/原生定时领取/);
+  assert.doesNotMatch(taskDetail(s).textContent,/手动领取/);
+});
+
+test("the current stop form cannot post after moving spaces or opening another task",async()=>{
+  for(const transition of ["space","authz","task","attempt"]) {
+    const task=deliveryTask("succeeded"),s=setup({task});s.ui.renderTask(task);
+    const form=button(taskDetail(s),"登记停止证明").closest("form");fillStop(form);
+    if(transition==="space"){s.context.epoch++;s.context.space="space-b";s.ui.clear();}
+    if(transition==="task")s.ui.renderTask(deliveryTask("running"));
+    if(transition==="authz")s.context.me.principal.authz_version=3;
+    if(transition==="attempt")task.steps[0].current_attempt="other";
+    await submit(form);assert.deepEqual(mutations(s),[],transition);
+  }
+});
+
+test("execution checks and trigger checks never wake an assistant, reassign or automatically accept",async()=>{
+  const task=deliveryTask("execution_timeout");
+  const s=setup({task});await s.ui.loadTasks();await s.ui.openTask(task.id);
+  const root=taskDetail(s),form=button(root,"确认已停止").closest("form");
+  assert.equal(form.closest("details").open,true);assert.match(form.textContent,/不会远程停止或重派/);
+  await submit(form);assert.deepEqual(mutations(s),[]);
+  fillStop(form);await submit(form);
+  assert.deepEqual(mutations(s).map(call=>call.path),["/api/v4/tasks/execution_timeout/stopped"]);
+  const wake=deliveryTask("claim_timeout");
+  wake.delivery.needs_you=true;wake.delivery.next_action="verify_wake";
+  wake.wakes=[{id:"demo-wake",state:"uncertain",step_id:"s1",can_confirm_stopped:true}];
+  const other=setup({task:wake,confirm:false});other.ui.renderTask(wake);
+  const action=button(taskDetail(other),"确认触发已结束");assert.ok(action);await submit(action.closest("form"));
+  assert.deepEqual(mutations(other),[]);
+  wake.wakes[0].claimed_at=123;other.ui.renderTask(wake);assert.equal(button(taskDetail(other),"确认触发已结束"),undefined);
+});
+
+test("known authorized links only, lazy cursor pages, inert event data and no cross-space response",async()=>{
+  const task=deliveryTask("acceptance_timeout");
+  let resolveRead;
+  const later=new Promise(resolve=>{resolveRead=resolve;});
+  const events=Array.from({length:100},(_,index)=>({id:index+1,task_id:task.id,event_type:"task.created",data:{note:"not-rendered"}}));
+  events[0]={id:1,event_type:"worker.progress",step_id:"s1",data:{text:"<img>逐项核对",other:"not-rendered"}};
+  events[1]={id:2,event_type:"worker.progress",task_id:"other",data:{text:"wrong-space"}};
+  const s=setup({task,respond:path=>path.endsWith("after=0")?{events,cursor:100}:path.endsWith("after=100")?later:undefined});
+  await s.ui.loadTasks();assert.equal(await s.ui.openTask("other"),false);assert.ok(s.calls.every(c=>!c.path.endsWith("/other")));
+  await s.ui.openTask(task.id,{timeline:true});await new Promise(setImmediate);
+  const root=taskDetail(s);assert.equal(summary(root,"时间线").parentElement.open,true);
+  assert.match(root.textContent,/<img>逐项核对/);assert.doesNotMatch(root.textContent,/not-rendered|wrong-space/);
+  assert.equal(find(root,"img").length,0);
+  const next=click(button(root,"下一页"));
+  s.context.epoch++;s.ui.clear();resolveRead({events:[{event_type:"worker.progress",data:{text:"other-space-late-resolve"}}],cursor:101});
+  await next;assert.equal(root.textContent,"");assert.deepEqual(mutations(s),[]);
+  assert.deepEqual(s.calls.filter(c=>c.path.includes("events?")).map(c=>c.path.split("?")[1]),["after=0","after=100"]);
+});
+
+test("opening a timeline never replays writes after a failed read and retry is deliberate",async()=>{
+  const task=deliveryTask("claim_timeout");let attempts=0;
+  const s=setup({task,respond:path=>{if(path.includes("events?")){if(!attempts++)throw new TypeError("offline");return {events:[{event_type:"task.deadline_elapsed"}],cursor:1};}}});
+  await s.ui.loadTasks();await s.ui.openTask(task.id);await new Promise(setImmediate);
+  assert.equal(attempts,1);const root=taskDetail(s);assert.match(root.textContent,/时间线加载失败/);
+  await click(button(root,"重新读取"));assert.equal(attempts,2);assert.match(root.textContent,/已到任务期限/);assert.deepEqual(mutations(s),[]);
+});
+
+test("delivery controls and evidence use one locale at a time",async()=>{
+  for(const [language,stage,action,proof] of [["en-GB","Review timed out","View evidence","Read-only evidence"],["ja","検収期限切れ","記録を見る","閲覧専用の記録"],["zh-Hant","驗收逾時","檢視證據","唯讀證據"]]){
+    const task=deliveryTask(), s=setup({task,documentExtras:{defaultView:{navigator:{language}}}});
+    await s.ui.loadTasks();const list=s.get("collaboration-list");assert.ok(list.textContent.includes(stage));assert.ok(list.textContent.includes(action));
+    await click(row(list,task.title));assert.ok(summary(taskDetail(s),proof));assert.doesNotMatch(taskDetail(s).textContent,/只读证据/);
+  }
+});
+
+test("queue reads omit bodies, do not prefetch sibling details, and keep settled evidence until it changes",async()=>{
+  const full=deliveryTask("acceptance_timeout");
+  full.steps[0].attempt.result.text="long-body".repeat(2000);
+  const other=deliveryTask("running");
+  other.steps[0].progress_text="已完成对照";
+  const tasks=[full,other,deliveryTask("succeeded",{space_id:"space-b"})].map(taskSummary);
+  const s=setup({task:full,respond:path=>path===SUMMARY ? {tasks:structuredClone(tasks)} : undefined});
+  await s.ui.loadTasks();
+  const list=s.get("collaboration-list");
+  assert.match(list.textContent,/已完成对照/);
+  assert.doesNotMatch(list.textContent,/long-body|核对表\.csv/);
+  const reads=()=>s.calls.filter(c=>c.path.startsWith("/api/v4/tasks")).map(c=>c.path);
+  assert.deepEqual(reads(),[SUMMARY]);
+  assert.equal(await s.ui.openTask("succeeded"),false);
+  await s.ui.openTask(full.id);
+  assert.match(taskDetail(s).textContent,/long-body/);assert.ok(button(taskDetail(s),"下载 核对表.csv"));
+  await s.ui.loadTasks();
+  assert.deepEqual(reads(),[SUMMARY,"/api/v4/tasks/acceptance_timeout",SUMMARY]);
+  tasks[0].updated_at++;
+  await s.ui.loadTasks();
+  assert.equal(reads().at(-1),"/api/v4/tasks/acceptance_timeout");
+  assert.deepEqual(mutations(s),[]);
+});
+
+test("only an unsupported summary query enables legacy list fallback, and only within this context",async()=>{
+  for(const status of [400,404,422,401,403,429,500,0]) {
+    const s=setup({respond:path=>{if(path===SUMMARY)throw Object.assign(new Error("request failed"),{status});}});
+    if([400,404,422].includes(status)){
+      await s.ui.loadTasks();await s.ui.loadTasks();assert.equal(s.calls.filter(c=>c.path===SUMMARY).length,1);
+      assert.equal(s.calls.filter(c=>c.path==="/api/v4/tasks").length,2);
+      s.ui.clear();await s.ui.loadTasks();assert.equal(s.calls.filter(c=>c.path===SUMMARY).length,2);
+    } else {
+      await assert.rejects(s.ui.loadTasks(),/request failed/);
+      assert.ok(!s.calls.some(c=>c.path==="/api/v4/tasks"),String(status));
+    }
+    assert.deepEqual(mutations(s),[]);
+  }
+});
+
+test("a refreshed grant invalidates an old stop form even while its note is being entered",async()=>{
+  for(const field of ["can_record_stop","generation","agent_generation","owner","stopped"]) {
+    let task=deliveryTask("succeeded");
+    const s=setup({task,respond:path=>path===SUMMARY ? {tasks:[taskSummary(task)]} : path.endsWith("/succeeded") ? {task} : undefined});
+    await s.ui.loadTasks();await s.ui.openTask(task.id);
+    const old=button(taskDetail(s),"登记停止证明").closest("form");fillStop(old);
+    await s.ui.loadTasks();assert.equal(button(taskDetail(s),"登记停止证明").closest("form"),old);
+    task=structuredClone(task);
+    const step=task.steps[0];
+    if(field==="can_record_stop")step.can_record_stop=false;
+    if(field==="owner")step.agent_owner_id="bob";
+    if(field==="generation" || field==="agent_generation")step[field]++;
+    if(field==="stopped"){step.can_record_stop=false;step.attempt.stopped_at=120;step.attempt.stopped_by="alice";}
+    await s.ui.loadTasks();
+    assert.equal(button(taskDetail(s),"登记停止证明"),undefined,field);
+    await submit(old);assert.deepEqual(mutations(s),[],field);
+  }
+});
+
+test("an explicit can_answer denial closes a dirty answer but ordinary progress and IME preserve it",async()=>{
+  let task=deliveryTask("waiting_input");
+  const s=setup({task,respond:path=>path===SUMMARY ? {tasks:[taskSummary(task)]} : path.endsWith("/waiting_input") ? {task} : undefined});
+  await s.ui.loadTasks();await s.ui.openTask(task.id);
+  const root=taskDetail(s),form=button(root,"发送补充回答").closest("form");
+  const answer=form.elements.namedItem("answer");answer.value=" 第一组 ";form.listeners.get("input")();
+  let requested=0;form.requestSubmit=()=>{requested++;};
+  const key=event=>answer.listeners.get("keydown")({key:"Enter",preventDefault(){},...event});
+  key({});key({ctrlKey:true,isComposing:true});assert.equal(requested,0);
+  key({ctrlKey:true});key({metaKey:true});assert.equal(requested,2);
+  task=structuredClone(task);task.updated_at++;task.steps[0].progress_text="收到进展";
+  await s.ui.loadTasks();assert.equal(button(root,"发送补充回答").closest("form"),form);
+  task.questions[0].can_answer=false;await s.ui.loadTasks();
+  assert.equal(button(root,"发送补充回答"),undefined);
+  await submit(form);assert.deepEqual(mutations(s),[]);
+});
+
+test("a duplicate or conflicting review cannot be posted while in flight or after a lost reply",async()=>{
+  const task=deliveryTask("awaiting_acceptance");
+  let reject;
+  const lost=new Promise((_,fail)=>{reject=fail;});
+  const s=setup({task,respond:path=>path.endsWith("/accept") ? lost : undefined});
+  await s.ui.loadTasks();await s.ui.openTask(task.id);
+  const root=taskDetail(s),accept=button(root,"验收通过"),form=button(root,"确认不通过").closest("form");
+  const posting=click(accept);
+  form.elements.namedItem("reason").value="请补充";
+  await click(accept);await submit(form);assert.equal(mutations(s).length,1);
+  reject(new TypeError("offline"));await posting;await click(accept);await submit(form);
+  assert.equal(mutations(s).length,1);
+  await s.ui.refreshTasks(true);
+  assert.equal(mutations(s).length,1);
+  assert.notEqual(button(root,"验收通过"),accept);
+});
+
+test("owner-declared skills and costs are optional, independent of provider and preserve custom labels",async()=>{
+  const agents=agentsFixture(),s=setup({agents});await s.ui.loadAgents();
+  const form=()=>find(s.get("agent-create-content"),"form")[0];
+  const roles=()=>form().elements.filter(control=>control.name==="specialty");
+  const cost=()=>form().elements.namedItem("cost_tier");
+  assert.equal(Boolean(summary(form(),"专长与费用（可选）").parentElement.open),false);
+  assert.deepEqual(roles().map(control=>control.value),["research","synthesis","verify","review","coding"]);
+  assert.equal(roles().some(control=>control.checked),false);assert.equal(cost().value,"");
+  const kind=form().elements.namedItem("kind");kind.value="codex";kind.listeners.get("change")();
+  assert.equal(roles().some(control=>control.checked),false);assert.equal(cost().value,"");
+  form().elements.namedItem("name").value="验证助手";roles()[2].checked=true;cost().value="cost:included";
+  form().elements.namedItem("capabilities").value="ci.custom\nbuild:unit";
+  await submit(form());
+  assert.deepEqual(mutations(s)[0].body.capabilities,["verify","cost:included","ci.custom","build:unit"]);
+  for(const values of [["web_search","review","custom","cost:low"],["cost:future","cost:high","code_review","coding"]]) {
+    agents[0].capabilities=values;agents[0].observed_capabilities=["verify"];
+    const page=setup({agents});await page.ui.loadAgents();
+    await click(button(page.get("agents-list"),"编辑连接"));
+    const edit=find(page.get("agent-create-content"),"form")[0];
+    assert.match(edit.textContent,/旧计划会失效/);
+    assert.equal(edit.elements.find(control=>control.value==="verify").checked,false);
+    assert.equal(edit.elements.namedItem("cost_tier").value,values.includes("cost:low")?"cost:low":"keep");
+    await submit(edit);assert.deepEqual(mutations(page)[0].body.capabilities,values);
+  }
+});
+
+const PREVIEW="/api/v4/routing/preview";
+const composeForm=s=>find(s.get("collaboration-compose-content"),"form")[0];
+const change=(form,name,value)=>{
+  const control=form.elements.namedItem(name);
+  if(typeof value==="boolean")control.checked=value;else control.value=value;
+  control.listeners.get("change")?.();
+};
+const edit=(form,name,value)=>{
+  const control=form.elements.namedItem(name);
+  control.value=value;control.listeners.get("input")?.();form.listeners.get("input")();
+};
+async function prepareAssignment({respond,language,kind="research_synthesis_verify",...options}={}) {
+  const s=setup({documentExtras:{defaultView:{navigator:{language}}},...options,respond:(path,request)=>{
+    const override=respond?.(path,request);
+    if(override!==undefined)return override;
+    if(path===PREVIEW)return {routing:routePreview(request.body)};
+  }});
+  await s.ui.loadTasks();
+  const form=composeForm(s);
+  edit(form,"title"," 核查样本 ");edit(form,"prompt"," 仅使用合成样本 ");edit(form,"acceptance","列出依据");
+  change(form,"task_kind",kind);
+  return s;
+}
+const startPreview=form=>click(button(form,"预览分工") || button(form,"重新预览"));
+
+test("three user-selected workflows preview criteria only and create the exact reviewed plan without dispatch",async()=>{
+  for(const [kind,ids] of [["research_synthesis_verify",["research","synthesis","verify"]],["research_synthesis_review",["research","synthesis","review"]],["independent_review",["draft","review"]]]) {
+    const s=await prepareAssignment({kind});
+    const form=composeForm(s);
+    change(form,"max_cost","standard");change(form,"require_recent",true);change(form,"space_visibility",true);
+    assert.equal(button(form,"生成待确认计划").disabled,true);
+    await submit(form);assert.deepEqual(mutations(s),[]);
+    await startPreview(form);
+    const body={task_kind:kind,max_cost:"standard",require_recent:true,visibility:"space"};
+    assert.deepEqual(mutations(s),[{path:PREVIEW,method:"POST",body}]);
+    assert.match(form.textContent,/每日研究.*Grok.*已含在套餐内.*Routine 触发待确认.*综合助手.*原生定时领取.*第 1 步/);
+    if(ids.length===3)assert.match(form.textContent,/本地检查.*Codex.*手动领取.*第 2 步/);
+    assert.doesNotMatch(form.textContent,/example-research|aaaaaaaaaaa/);
+    assert.equal(button(form,"生成待确认计划").disabled,false);
+    for(const id of ids)edit(form,`route_${id}`,`核对 ${id}`);
+    await submit(form);
+    const sent=mutations(s)[1];
+    assert.deepEqual(mutations(s).map(item=>item.path),[PREVIEW,"/api/v4/tasks"]);
+    assert.deepEqual(sent.body.routing,{...body,preview_id:"a".repeat(64)});
+    assert.equal(sent.body.visibility,"space");
+    assert.deepEqual(sent.body.steps,ids.map((id,index)=>({
+      id,agent_id:`example-${id}`,depends_on:index ? [ids[index-1]] : [],required:true,
+      prompt:`仅使用合成样本\n\n本步骤要求：\n核对 ${id}`,acceptance:"列出依据",
+    })));
+    assert.ok(button(taskDetail(s),"批准并派发"));
+    await submit(form);assert.equal(mutations(s).length,2,"a detached form cannot send a duplicate");
+  }
+});
+
+test("a blocked or unavailable preview has a manual path, no raw error and no hidden recipient selection",async()=>{
+  for(const failure of ["network","unavailable","denied","budget","blocked","distinct"]) {
+    const s=await prepareAssignment({respond:(path,request)=>{
+      if(path!==PREVIEW)return;
+      if(failure==="network")throw new TypeError("internal-transport-detail");
+      if(["unavailable","denied"].includes(failure))throw Object.assign(new Error("internal-transport-detail"),{status:failure==="denied"?403:404});
+      const reasons={budget:["budget_exhausted"],blocked:["cost_over_limit","specialty_not_declared","internal-debug-code"],distinct:["distinct_agents_required"]}[failure];
+      return {routing:{...request.body,steps:[],preview_id:null,reasons,blocked_steps:failure==="blocked"?{verify:reasons}:{}}};
+    }});
+    const form=composeForm(s);
+    await startPreview(form);await submit(form);
+    const reason={network:"暂时无法预览",unavailable:"暂时无法预览",denied:"无权预览",budget:"预算已用完",blocked:"验证 · 超出费用上限 · 未声明对应专长",distinct:"不同的助手"}[failure];
+    assert.ok(form.textContent.includes(reason),failure);
+    assert.doesNotMatch(form.textContent,/internal-|example-verify/);
+    assert.equal(button(form,"生成待确认计划").disabled,true);
+    await click(button(form,"手动选择助手"));
+    assert.equal(form.elements.namedItem("task_kind").value,"manual");
+    assert.equal(form.elements.namedItem("prompt").value," 仅使用合成样本 ");
+    assert.equal(form.elements.some(field=>field.name==="selected_agent" && field.checked),false);
+    assert.deepEqual(mutations(s).map(item=>item.path),[PREVIEW]);
+  }
+});
+
+test("changing criteria or refreshing recipients invalidates preview but preserves edited instructions and the manual draft",async()=>{
+  const s=await prepareAssignment(),form=composeForm(s);
+  change(form,"task_kind","manual");
+  const first=form.elements.namedItem("selected_agent");first.checked=true;first.listeners.get("change")();
+  edit(form,"instruction_0","仅手选时使用");
+  change(form,"task_kind","research_synthesis_verify");
+  await startPreview(form);edit(form,"route_research","核实出处");
+  change(form,"max_cost","standard");assert.equal(button(form,"生成待确认计划").disabled,true);
+  await startPreview(form);assert.equal(form.elements.namedItem("route_research").value,"核实出处");
+  change(form,"require_recent",true);await startPreview(form);
+  change(form,"space_visibility",true);await startPreview(form);
+  s.agents[0].generation=8;
+  await s.ui.loadTasks();const fresh=composeForm(s);
+  assert.notEqual(fresh,form);assert.equal(button(fresh,"生成待确认计划").disabled,true);
+  assert.match(fresh.textContent,/请重新预览/);
+  assert.equal(fresh.elements.namedItem("max_cost").value,"standard");assert.equal(fresh.elements.namedItem("require_recent").checked,true);
+  assert.equal(fresh.elements.namedItem("space_visibility").checked,true);
+  await submit(form);await submit(fresh);
+  await startPreview(fresh);assert.equal(fresh.elements.namedItem("route_research").value,"核实出处");
+  await click(button(fresh,"手动选择助手"));assert.equal(fresh.elements.namedItem("instruction_0").value,"仅手选时使用");
+  assert.equal(mutations(s).filter(item=>item.path===PREVIEW).length,5);
+  assert.equal(mutations(s).some(item=>item.path==="/api/v4/tasks"),false);
+});
+
+test("out-of-order and cross-space previews cannot repopulate the form or submit a plan",async()=>{
+  for(const transition of ["space","authz","condition","viewer"]){
+    let resolve;
+    const waiting=new Promise(done=>{resolve=done;});
+    const s=await prepareAssignment({respond:path=>path===PREVIEW?waiting:undefined});
+    const form=composeForm(s),pending=startPreview(form);
+    const policy=mutations(s)[0].body;
+    if(transition==="space"){s.context.epoch++;s.context.space="space-b";s.ui.clear();}
+    if(transition==="authz")s.context.me.principal.authz_version=6;
+    if(transition==="condition")change(form,"max_cost","low");
+    if(transition==="viewer")s.context.me.role="viewer";
+    resolve({routing:routePreview(policy)});await pending;await submit(form);
+    assert.doesNotMatch(s.get("collaboration-compose-content").textContent,/每日研究|本地检查/);
+    assert.deepEqual(mutations(s).map(item=>item.path),[PREVIEW]);
+  }
+  const s=setup({role:"viewer"});await s.ui.loadTasks();assert.equal(composeForm(s),undefined);
+});
+
+test("a stale proposal is blocked until a new preview, while an uncertain retry preserves its original request",async()=>{
+  let creates=0;
+  const s=await prepareAssignment({respond:(path,request)=>{
+    if(path==="/api/v4/tasks" && request.method==="POST"){
+      if(++creates===1)throw Object.assign(new Error("private-id"),{status:409});
+      if(creates===2)throw new TypeError("lost");
+    }
+  }});
+  const form=composeForm(s);await startPreview(form);edit(form,"route_verify","只核验离线结果");
+  await submit(form);assert.equal(button(form,"生成待确认计划").disabled,true);
+  assert.match(form.textContent,/请重新预览/);assert.doesNotMatch(JSON.stringify(s.notices),/private-id/);
+  await submit(form);assert.equal(creates,1);
+  await startPreview(form);assert.equal(form.elements.namedItem("route_verify").value,"只核验离线结果");
+  await submit(form);assert.equal(creates,2);await submit(form);
+  const writes=mutations(s).filter(c=>c.path==="/api/v4/tasks");
+  assert.equal(writes.length,3);assert.deepEqual(writes[1],writes[2]);
+  assert.ok(!s.calls.some(c=>c.path.endsWith("/approve")));
+});
+
+test("a preview with altered conditions, duplicated recipients or broader dependencies cannot be submitted",async()=>{
+  for(const mutate of [
+    route=>route.steps[1].agent_id=route.steps[0].agent_id,
+    route=>route.steps[2].depends_on.push("research"),
+    route=>route.steps[2].role="review",
+    route=>route.steps[1].agent_generation=0,
+    route=>route.steps[0].contact="stale",
+    route=>route.steps[2].cost="high",
+    route=>route.requires_human_approval=false,
+    route=>route.preview_id=null,
+    route=>route.visibility="space",
+  ]){
+    const s=await prepareAssignment({respond:(path,request)=>{
+      if(path===PREVIEW){const routing=routePreview(request.body);mutate(routing);return {routing};}
+    }});
+    const form=composeForm(s);
+    change(form,"max_cost","standard");change(form,"require_recent",true);
+    await startPreview(form);await submit(form);
+    assert.equal(button(form,"生成待确认计划").disabled,true);
+    assert.deepEqual(mutations(s).map(item=>item.path),[PREVIEW]);
+  }
+});
+
+test("localized workflow labels include alternate recipients and show contact and cost uncertainty honestly",async()=>{
+  for(const [language,buttonText,unknown,alternate] of [["zh-CN","预览分工","费用未声明或有冲突","采用备选助手"],["en-GB","Preview assignments","Missing or conflicting cost","Alternate assistant"],["ja","分担を確認","費用の申告なし","代替の担当"],["zh-Hant","預覽分工","費用未聲明或衝突","採用備選助手"]]){
+    const s=await prepareAssignment({language,respond:(path,request)=>{
+      if(path!==PREVIEW)return;
+      const routing=routePreview(request.body);
+      Object.assign(routing.steps[0],{agent_name:"<img>候选",cost:"unknown",contact:"stale",warnings:["alternate_provider"],fallback_reasons:["no_recent_contact","hidden-reason"]});
+      return {routing};
+    }});
+    const form=composeForm(s);await click(button(form,buttonText));
+    assert.ok(form.textContent.includes(unknown));assert.ok(form.textContent.includes(alternate));
+    assert.equal(find(form,"img").length,0);assert.doesNotMatch(form.textContent,/hidden-reason/);
+  }
+});
+
+test("re-previewing or refreshing connections after a lost reply always reuses the original request",async()=>{
+  for(const transition of ["direct","preview","agents","edit-restored","access-lost","new-space","queue-offline"]){
+    let ids=0,lost=false;
+    const s=await prepareAssignment({randomUUID:()=>`proposal-${++ids}`,respond:(path,request)=>{
+      if(path==="/api/v4/tasks" && request.method==="POST" && !lost){lost=true;throw new TypeError("reply lost");}
+      if(path===SUMMARY && lost && transition==="queue-offline")throw new TypeError("cannot check");
+    }});
+    let form=composeForm(s);
+    await startPreview(form);await submit(form);
+    assert.ok(button(form,"核对并重试"));assert.match(form.textContent,/上次建单结果未知/);
+    if(transition==="agents"){s.agents[1].generation=9;await s.ui.loadTasks();form=composeForm(s);}
+    if(transition==="edit-restored"){edit(form,"title","改名");edit(form,"title"," 核查样本 ");}
+    if(transition==="access-lost"){s.context.me.principal.id="bob";s.context.epoch++;s.ui.clear();}
+    if(transition==="new-space"){s.context.space="space-b";s.context.epoch++;s.ui.clear();}
+    if(transition!=="direct")await startPreview(form);
+    await submit(form);
+    const writes=mutations(s).filter(c=>c.path==="/api/v4/tasks");
+    if(["access-lost","new-space","queue-offline"].includes(transition)){
+      assert.equal(writes.length,1);
+      if(transition!=="queue-offline"){
+        await s.ui.loadTasks();const current=composeForm(s);
+        assert.ok(button(current,"生成待确认计划"));assert.equal(current.elements.namedItem("prompt").value,"");
+        assert.equal(current.elements.namedItem("task_kind").value,"manual");
+      }
+    } else {
+      assert.equal(writes.length,2);
+      assert.deepEqual(writes[0],writes[1]);assert.equal(writes[0].body.client_request_id,"proposal-1");
+      const last=s.calls.lastIndexOf(writes[1]);
+      assert.equal(s.calls[last-1].path,SUMMARY,"a receipt is checked before another post");
+    }
+  }
+});
+
+test("a receipt discovered after a lost response opens the original without replacing later edits",async()=>{
+  const saved=deliveryTask("awaiting_approval",{id:"existing",request_id:"first",space_id:"space-a"});
+  let created=false;
+  const s=await prepareAssignment({task:saved,randomUUID:()=>"first",respond:(path,options)=>{
+    if(path==="/api/v4/tasks" && options.method==="POST"){created=true;throw Object.assign(new Error("unknown"),{status:503});}
+    if(path===SUMMARY)return {tasks:created?[taskSummary(saved)]:[]};
+  }});
+  const form=composeForm(s);
+  await startPreview(form);await submit(form);
+  edit(form,"title","保留我的草稿");await startPreview(form);await submit(form);
+  assert.equal(mutations(s).filter(c=>c.path==="/api/v4/tasks").length,1);
+  assert.equal(s.ui.selectedTaskId,"existing");assert.ok(button(taskDetail(s),"批准并派发"));
+  assert.equal(composeForm(s).elements.namedItem("title").value,"保留我的草稿");
+  assert.match(s.notices.at(-1)[0],/未重复建单/);
+  assert.ok(!s.calls.some(call=>call.path.endsWith("/approve")));
+});
+
+test("a changed proposal cannot silently become a second task, or adopt another actor's receipt",async()=>{
+  for(const confirm of [true,false]) {
+    let created=false,ids=0;
+    const other=deliveryTask("awaiting_approval",{request_id:"attempt-1",actor_id:"bob",space_id:"space-a"});
+    const foreign={...other,actor_id:"alice",space_id:"space-b"};
+    const s=await prepareAssignment({confirm,randomUUID:()=>`attempt-${++ids}`,respond:(path,options)=>{
+      if(path===SUMMARY && created)return {tasks:[other,foreign]};
+      if(path==="/api/v4/tasks" && options.method==="POST" && !created){created=true;throw new TypeError("offline");}
+    }});
+    const form=composeForm(s);
+    await startPreview(form);await submit(form);
+    edit(form,"route_synthesis","新提案");await submit(form);
+    assert.equal(mutations(s).filter(c=>c.path==="/api/v4/tasks").length,1);
+    assert.equal(s.ui.selectedTaskId,null);
+    assert.ok(button(form,confirm?"生成待确认计划":"核对并重试"));
+    await submit(form);
+    const sent=mutations(s).filter(c=>c.path==="/api/v4/tasks");
+    assert.equal(sent.length,confirm?2:1);
+    if(confirm)assert.equal(sent[1].body.client_request_id,"attempt-2");
+  }
+});
+
+test("changing the recipient after a lost response calls for a separate deliberate proposal",async()=>{
+  let ids=0,lost=false;
+  const s=await prepareAssignment({randomUUID:()=>`request-${++ids}`,respond:(path,options)=>{
+    if(path===PREVIEW && lost){
+      const routing=routePreview(options.body);
+      Object.assign(routing.steps[1],{agent_id:"alternate",agent_name:"备选助手"});
+      routing.preview_id="b".repeat(64);
+      return {routing};
+    }
+    if(path==="/api/v4/tasks" && options.method==="POST" && !lost){lost=true;throw new TypeError("offline");}
+  }});
+  const form=composeForm(s);await startPreview(form);await submit(form);
+  await startPreview(form);await submit(form);
+  const writes=()=>mutations(s).filter(call=>call.path==="/api/v4/tasks");
+  assert.equal(writes().length,1);assert.ok(button(form,"生成待确认计划"));assert.equal(ids,1);
+  await submit(form);
+  assert.deepEqual(writes().map(({body})=>[body.client_request_id,body.steps[1].agent_id]),
+    [["request-1","example-synthesis"],["request-2","alternate"]]);
+});
+
+test("unverified 2xx receipts keep the original draft and request until a deliberate read finds it",async()=>{
+  for(const bad of [null,{}, {task:null}, {id:""}, {id:".."}, {id:"other/plan"}, {id:10},
+    {request_id:"prior"}, {actor_id:"bob"}, {space_id:"other"}, {space_id:undefined}, {request_id:undefined}]) {
+    const original=deliveryTask("awaiting_approval",{id:"original",space_id:"space-a",request_id:"try-1"});
+    let ids=0,created=false;
+    const s=await prepareAssignment({task:original,randomUUID:()=>`try-${++ids}`,respond:(path,options)=>{
+      if(path==="/api/v4/tasks" && options.method==="POST"){
+        created=true;
+        return bad && Object.keys(bad).length && !("task" in bad) ? {task:{...original,...bad}} : bad;
+      }
+      if(path===SUMMARY)return {tasks:created ? [taskSummary(original)] : []};
+    }});
+    const form=composeForm(s);
+    await startPreview(form);edit(form,"route_verify","保留核查原稿");await submit(form);
+    assert.equal(composeForm(s),form);assert.equal(form.dataset.requestId,"try-1");
+    assert.equal(form.elements.namedItem("route_verify").value,"保留核查原稿");
+    assert.ok(button(form,"核对并重试"));assert.equal(s.ui.selectedTaskId,null);
+    assert.equal(s.calls.at(-1).path,"/api/v4/tasks","no automatic replay or silent draft clearing");
+    await click(button(form,"只查原计划"));
+    assert.equal(s.ui.selectedTaskId,"original");assert.ok(button(taskDetail(s),"批准并派发"));
+    assert.notEqual(composeForm(s),form);
+    assert.equal(ids,1);assert.deepEqual(mutations(s).map(c=>c.path),[PREVIEW,"/api/v4/tasks"]);
+  }
+});
+
+test("read-only recovery needs no new preview, preserves later edits and never resends or accepts a foreign receipt",async()=>{
+  const original=deliveryTask("awaiting_approval",{id:"original",request_id:"same",space_id:"space-a"});
+  let queue={tasks:[]};
+  const s=await prepareAssignment({task:original,randomUUID:()=>"same",respond:(path,options)=>{
+    if(path===SUMMARY)return queue;
+    if(path==="/api/v4/tasks" && options.method==="POST")throw new TypeError("lost");
+  }});
+  const form=composeForm(s);
+  await startPreview(form);await submit(form);
+  queue={};await submit(form);
+  assert.equal(mutations(s).length,2,"an invalid list is not proof the task is absent");
+  queue={tasks:[{...original,actor_id:"bob"},{...original,space_id:"other"},{...original,id:"."},{...original,space_id:null}]};
+  await click(button(form,"只查原计划"));
+  assert.equal(s.ui.selectedTaskId,null);assert.match(s.notices.at(-1)[0],/未重新提交/);
+  edit(form,"title","查回后保留");change(form,"max_cost","low");
+  assert.ok(button(form,"核对并重试").disabled);
+  queue={tasks:[taskSummary(original)]};
+  await click(button(form,"只查原计划"));
+  assert.equal(s.ui.selectedTaskId,"original");
+  assert.equal(composeForm(s).elements.namedItem("title").value,"查回后保留");
+  assert.ok(button(form,"生成待确认计划"));
+  await s.ui.openTask("original");
+  assert.deepEqual(mutations(s).map(call=>call.path),[PREVIEW,"/api/v4/tasks"]);
+});
+
+test("a live projected step reads progress from its own summary, with no eager timeline page",async()=>{
+  const full=deliveryTask("running"),summary=taskSummary(full);
+  summary.steps[0].progress_text="已完成本轮采集";
+  const s=setup({task:full,respond:path=>path===SUMMARY?{tasks:[summary]}:undefined});
+  await s.ui.loadTasks();await s.ui.openTask(full.id);
+  assert.match(taskDetail(s).textContent,/已完成本轮采集/);
+  assert.equal(s.calls.some(call=>call.path.includes("/events")),false);
+  summary.steps[0].attempt.id="another";await s.ui.loadTasks(true);
+  assert.doesNotMatch(taskDetail(s).textContent,/已完成本轮采集/);
 });

@@ -220,6 +220,7 @@ class Desk:
         name="Grok",
         key="r1",
         title="整理 Q3 财报",
+        deadline_at: float | None = None,
     ):
         self.app = app
         self.store = app.orchestration
@@ -231,6 +232,7 @@ class Desk:
             title=title,
             steps=[step(self.agent["id"])],
             visibility=visibility,
+            deadline_at=deadline_at,
         )
         self.task = plan
         self.attempt: dict[str, Any] = {}
@@ -514,7 +516,8 @@ def test_a_quiet_task_is_nudged_once_by_the_patrol(app, clock):
 
 
 def test_a_result_that_waits_is_mentioned_again_later_but_not_forever(app, clock):
-    desk = Desk(app)
+    # The second reminder is due after the default one-day task would have closed.
+    desk = Desk(app, deadline_at=clock.now() + 3 * DAY)
     desk.approve()
     desk.claim()
     desk.hand_in()
@@ -531,12 +534,15 @@ def test_a_result_that_waits_is_mentioned_again_later_but_not_forever(app, clock
     assert len(said(app)) == before + 2
 
 
-def desks(app, count: int) -> list[Desk]:
-    return [Desk(app, name=f"Grok{i}", key=f"r{i}", title=f"任务{i}") for i in range(count)]
+def desks(app, count: int, *, deadline_at: float | None = None) -> list[Desk]:
+    return [
+        Desk(app, name=f"Grok{i}", key=f"r{i}", title=f"任务{i}", deadline_at=deadline_at)
+        for i in range(count)
+    ]
 
 
-def hand_in_all(app, count: int) -> None:
-    for desk in desks(app, count):
+def hand_in_all(app, count: int, *, deadline_at: float | None = None) -> None:
+    for desk in desks(app, count, deadline_at=deadline_at):
         desk.approve()
         desk.claim()
         desk.hand_in()
@@ -584,7 +590,7 @@ def test_a_task_does_not_go_quiet_because_the_machine_slept(app, clock):
 
 
 def test_several_nudges_at_once_are_one_message_and_not_said_again(app, clock):
-    hand_in_all(app, 4)
+    hand_in_all(app, 4, deadline_at=clock.now() + 3 * DAY)
     before = len(said(app))
     assert app.threads.tick() == 0
     assert stay_up(app, clock, 50) == 1

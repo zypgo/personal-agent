@@ -43,7 +43,14 @@ from personal_agent.collaboration.models import OWNER_SPACE, AccessDenied
 from personal_agent.core.sessions import DEFAULT_SESSION
 from personal_agent.db import loads
 from personal_agent.orchestration import narration as words
-from personal_agent.orchestration.models import TASK_TERMINAL
+from personal_agent.orchestration.delivery import ACTION_NEEDS
+from personal_agent.orchestration.models import (
+    ACTIVE_ATTEMPTS,
+    TASK_TERMINAL,
+    OrchestrationAccessDenied,
+    canonical,
+)
+from personal_agent.orchestration.store import _id_batches
 from personal_agent.security.redact import redact
 from personal_agent.security.sanitize import strip_invisible
 from personal_agent.vault import generated as notes
@@ -71,6 +78,7 @@ PATROL_S = 30.0
 INDEX_S = 60.0
 BATCH = 300
 SHOWN = 200
+CONTEXT_CHARS = 1600
 
 # What each kind of event adds to a task's note. `None` means it is not worth a line.
 # 每一种事件，往任务笔记里加什么。`None` 表示不值得写一行。
@@ -106,6 +114,11 @@ def _plain(text: object, limit: int) -> str:
     return words.one_line(redact(strip_invisible(str(text or ""))), limit)
 
 
+def _context_text(text: object, limit: int) -> str:
+    """Agent names, titles and choices are untrusted inside the threads block too."""
+    return _plain(text, limit).replace("<", " ").replace(">", " ")
+
+
 class ThreadKeeper:
     def __init__(self, app: App) -> None:
         self.app = app
@@ -131,13 +144,45 @@ class ThreadKeeper:
     def _now(self) -> float:
         return self.app.clock.now()
 
-    def _tracked(self, task: sqlite3.Row) -> bool:
-        """The tasks this keeper speaks about: the owner's own. What other members of a shared
-        project handed out is theirs to follow.
+    def _authority(self, actor_id: str) -> str | None:
+        """A new membership must not inherit the previous membership's private threads."""
+        store = self.app.orchestration
+        if store is None:
+            return None
+        try:
+            return canonical(store._snapshot(actor_id))
+        except OrchestrationAccessDenied:
+            return None
 
-        这个看管者会谈论的任务：主人自己的。一个共享项目里其他成员派出去的，由他们自己跟进。
-        """
-        return bool(task["actor_id"] == self.app.space_owner_id)
+    def _current(self, rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+        """Check live grants without reconciling or fetching result bodies."""
+        store = self.app.orchestration
+        if store is None:
+            return []
+        current = store._authorized_task_ids(r for r in rows if r["state"] not in TASK_TERMINAL)
+        return [r for r in rows if r["state"] in TASK_TERMINAL or r["id"] in current]
+
+    def _owned_tasks(self, task_ids: Iterable[str]) -> dict[str, sqlite3.Row]:
+        """Only the owner's own current tasks may enter a notice, including a bundle."""
+        owner = self.app.space_owner_id
+        authority = self._authority(owner)
+        if authority is None:
+            return {}
+        rows = [
+            row
+            for ids, marks in _id_batches(task_ids)
+            for row in self.db.query(
+                f"""SELECT id,actor_id,authorization,approved_by,approver_authorization,
+                           visibility,title,state,desired_state,deadline_at,created_at,updated_at,
+                           (SELECT MIN(a.lease_expires_at) FROM orchestration_attempts a
+                            WHERE a.task_id=t.id AND a.state IN ('claimed','running','waiting_input'))
+                           AS next_lease
+                    FROM orchestration_tasks t
+                    WHERE actor_id=? AND authorization=? AND id IN ({marks})""",
+                (owner, authority, *ids),
+            )
+        ]
+        return {row["id"]: row for row in self._current(rows)}
 
     def _recorded(self, task: sqlite3.Row) -> bool:
         """Whether the task goes into the knowledge base. A project's notes are shared by its
@@ -242,9 +287,10 @@ class ThreadKeeper:
             grouped[row["task_id"]].append(row)
         queued = 0
         failed = False
+        owned = self._owned_tasks(grouped)
         for task_id, events in grouped.items():
-            task = self.db.one("SELECT * FROM orchestration_tasks WHERE id=?", (task_id,))
-            if task is None or not self._tracked(task):
+            task = owned.get(task_id)
+            if task is None:
                 continue
             try:
                 self.adopt(task_id)
@@ -303,10 +349,25 @@ class ThreadKeeper:
         title, web = task["title"], self._route(task)[0] == "web"
         once = f"thread:{event['id']}"
         failed = f"thread:{task['id']}:failed"
+        # The keeper may catch up after a question was answered, a result
+        # reviewed or a deadline crossed. Keep the event, drop the stale ask.
+        # 补读历史事件时，已经回答、验收或过期的事项只留时间线，不再催办。
+        if kind in {"question.asked", "attempt.result_reported"} and (
+            task["state"] in TASK_TERMINAL
+            or task["desired_state"] != "run"
+            or task["deadline_at"] <= self._now()
+            or (task["next_lease"] is not None and task["next_lease"] <= self._now())
+        ):
+            return None
         if kind == "question.asked":
             question = self.db.one(
-                "SELECT text, choices FROM orchestration_questions WHERE task_id=? AND id=?",
-                (task["id"], data.get("question_id")),
+                """SELECT q.text,q.choices FROM orchestration_questions q
+                   JOIN orchestration_steps s ON s.task_id=q.task_id AND s.id=q.step_id
+                   JOIN orchestration_attempts a ON a.id=s.current_attempt AND a.id=q.attempt_id
+                   WHERE q.task_id=? AND q.id=? AND q.attempt_id=? AND q.state='open'
+                     AND a.task_id=q.task_id AND a.step_id=q.step_id AND a.generation=s.generation
+                     AND a.state='waiting_input' AND a.desired_state='run' AND a.lease_expires_at>?""",
+                (task["id"], data.get("question_id"), event["attempt_id"], self._now()),
             )
             if question is None:
                 return None
@@ -321,7 +382,9 @@ class ThreadKeeper:
             return once, text
         if kind == "attempt.result_reported":
             attempt = self.db.one(
-                "SELECT result FROM orchestration_attempts WHERE id=?", (event["attempt_id"],)
+                """SELECT result FROM orchestration_attempts WHERE id=? AND task_id=?
+                   AND state='result_reported' AND result_eligible=1""",
+                (event["attempt_id"], task["id"]),
             )
             result = loads(attempt["result"], {}) if attempt else {}
             if result.get("outcome") == "failed":
@@ -342,13 +405,35 @@ class ThreadKeeper:
                 web=web,
             )
         if kind == "attempt.uncertain":
+            # A patrol may have already warned about this lapse before reconciliation
+            # wrote its event. Keep the event, but do not announce the same lapse again.
+            # 校准写入事件之前，巡检可能已提示过这次失联。保留事件，不再重复通知。
+            reminder = f"{SAID}thread:{task['id']}:remind:"
+            if not self.db.one(
+                """SELECT 1 FROM orchestration_attempts a
+                   JOIN orchestration_agents g ON g.id=a.agent_id
+                   WHERE a.id=? AND a.task_id=? AND a.state='uncertain' AND g.owner_id=?
+                     AND NOT EXISTS (SELECT 1 FROM kv WHERE key IN (
+                         ? || CAST(a.lease_expires_at AS INTEGER),
+                         ? || CAST(a.lease_expires_at AS INTEGER)))""",
+                (
+                    event["attempt_id"],
+                    task["id"],
+                    task["actor_id"],
+                    reminder + "1:",
+                    reminder + "2:",
+                ),
+            ):
+                return None
             return f"thread:{task['id']}:uncertain:{event['attempt_id']}", words.say(
-                "uncertain", title=title, agent=agent
+                "execution_timeout" if data.get("reason") == "deadline_elapsed" else "uncertain",
+                title=title,
+                agent=agent,
             )
         if kind == "task.revoked":
             return once, words.say("revoked", title=title)
         if kind == "task.deadline_elapsed" and data.get("state") == "expired":
-            return once, words.say("expired", title=title)
+            return once, words.say("expired", title=title, stage=data.get("stage", ""))
         if kind == "task.state" and data.get("state") == "failed":
             return failed, words.say("failed", title=title)
         return None
@@ -378,6 +463,8 @@ class ThreadKeeper:
             authority = self.app.actor_snapshot(task["actor_id"]) if self.app.identities else {}
         except AccessDenied:
             return "denied"
+        if authority != loads(task["authorization"]):
+            return "denied"
         sent = self.app.outbox.enqueue(
             session_key=session,
             channel=channel,
@@ -391,28 +478,92 @@ class ThreadKeeper:
 
     # ---- looking in on tasks -------------------------------------------------------------
     # ---- 查看任务 ----
-    def _facts(self, actor_id: str, *, limit: int = SHOWN) -> list[words.Facts]:
+    def _facts(
+        self, actor_id: str, *, limit: int = SHOWN, context: bool = False
+    ) -> list[words.Facts]:
+        """Read bounded, authorized metadata. Decide urgency before the SQL limit.
+
+        只读有权查看的任务摘要。先按待办排序，再限定条数，避免新动态淹没待处理项。
+        """
+        authority = self._authority(actor_id)
+        if authority is None or limit <= 0:
+            return []
+        now = self._now()
+        # The first lost lease fences the whole plan, even if its owner is someone else.
+        # Keep its time across reconciliation so the same reminder retains the same key.
+        # 任一步先失联，整份计划即暂停。校准前后沿用最早失联时间，避免提醒键漂移。
         rows = self.db.query(
-            """SELECT t.id, t.title, t.state, t.created_at, t.updated_at, t.approved_at,
-                       th.archived_at, th.snoozed_until,
-                       (SELECT COUNT(*) FROM orchestration_questions q
-                         WHERE q.task_id = t.id AND q.state = 'open') AS open_questions,
-                       (SELECT MAX(q.created_at) FROM orchestration_questions q
-                         WHERE q.task_id = t.id AND q.state = 'open') AS asked_at,
-                       (SELECT MAX(e.created_at) FROM orchestration_events e
-                         WHERE e.task_id = t.id) AS last_event,
-                       (SELECT MAX(a.last_seen_at) FROM orchestration_attempts a
-                         WHERE a.task_id = t.id) AS last_seen
-                FROM orchestration_tasks t LEFT JOIN threads th ON th.task_id = t.id
-                WHERE t.actor_id = ? AND (th.archived_at IS NULL)
-                ORDER BY t.updated_at DESC LIMIT ?""",
-            (actor_id, limit),
+            """WITH losses AS (
+                   SELECT task_id,MIN(lease_expires_at) AS lost_at FROM orchestration_attempts
+                   WHERE state IN ('claimed','running','waiting_input','uncertain')
+                     AND lease_expires_at<=:now
+                   GROUP BY task_id
+               )
+               SELECT t.id,t.actor_id,t.authorization,t.approved_by,t.approver_authorization,
+                      t.visibility,t.title,t.state,t.updated_at,t.approved_at,t.desired_state,
+                      th.snoozed_until,
+                      (SELECT MIN(CASE WHEN a.state='uncertain' OR a.desired_state='cancel'
+                                       THEN min(t.updated_at,a.lease_expires_at,coalesce(losses.lost_at,t.deadline_at))
+                                       ELSE coalesce(losses.lost_at,t.deadline_at) END)
+                       FROM orchestration_steps s JOIN orchestration_attempts a ON a.id=s.current_attempt
+                       JOIN orchestration_agents g ON g.id=s.agent_id
+                       WHERE s.task_id=t.id AND g.owner_id=:actor AND a.task_id=t.id
+                         AND a.step_id=s.id AND a.generation=s.generation AND a.agent_id=s.agent_id
+                         AND (a.state='uncertain' OR (a.state IN ('claimed','running','waiting_input')
+                              AND (losses.lost_at IS NOT NULL OR t.deadline_at<=:now
+                                   OR a.desired_state='cancel')))) AS check_at,
+                      (SELECT MAX(q.created_at) FROM orchestration_questions q
+                       JOIN orchestration_steps s ON s.task_id=q.task_id AND s.id=q.step_id
+                       JOIN orchestration_attempts a ON a.id=q.attempt_id AND a.task_id=q.task_id
+                       WHERE q.task_id=t.id AND q.state='open' AND a.state='waiting_input'
+                         AND a.step_id=s.id AND a.id=s.current_attempt AND a.generation=s.generation
+                         AND a.desired_state='run' AND a.lease_expires_at>:now) AS asked_at,
+                      (SELECT MAX(COALESCE(a.result_received_at,t.updated_at))
+                       FROM orchestration_attempts a
+                       WHERE a.task_id=t.id AND a.state='result_reported'
+                         AND a.result_eligible=1) AS reported_at,
+                      (SELECT MAX(e.created_at) FROM orchestration_events e
+                       WHERE e.task_id=t.id) AS last_event,
+                      (SELECT MAX(a.last_seen_at) FROM orchestration_attempts a
+                       WHERE a.task_id=t.id) AS last_seen
+               FROM orchestration_tasks t LEFT JOIN threads th ON th.task_id=t.id
+               LEFT JOIN losses ON losses.task_id=t.id
+               WHERE t.actor_id=:actor AND t.authorization=:authority AND th.archived_at IS NULL
+                 AND ((t.deadline_at>:now AND losses.lost_at IS NULL
+                       AND t.state NOT IN ('uncertain','cancelling'))
+                      OR check_at IS NOT NULL
+                      OR t.state IN ('succeeded','failed','cancelled','expired','revoked'))
+                 AND (:context=0 OR (t.state NOT IN ('expired','revoked')
+                      AND (t.state NOT IN ('succeeded','failed','cancelled') OR t.updated_at>=:recent)))
+               ORDER BY CASE WHEN check_at IS NOT NULL OR t.state='planned' OR asked_at IS NOT NULL
+                                  OR reported_at IS NOT NULL THEN 0
+                             WHEN t.state IN ('succeeded','failed','cancelled','expired','revoked') THEN 2
+                             ELSE 1 END, t.updated_at DESC,t.id LIMIT :limit""",
+            {
+                "actor": actor_id,
+                "authority": authority,
+                "now": now,
+                "context": int(context),
+                "recent": now - 6 * 3600,
+                "limit": limit,
+            },
         )
-        agents = self._agents_of([r["id"] for r in rows])
+        visible = self._current(rows)
+        agents = self._agents_of(visible, actor_id)
         found = []
-        for r in rows:
-            need = words.need_of(r["state"], int(r["open_questions"]))
-            since = max(r["updated_at"], r["asked_at"] or 0.0) if need else r["updated_at"]
+        for r in visible:
+            need = words.need_of(r["state"], int(r["asked_at"] is not None))
+            if not need and r["reported_at"] is not None and r["desired_state"] == "run":
+                need = "accept"
+            since = r["updated_at"]
+            if r["check_at"] is not None and r["state"] not in TASK_TERMINAL:
+                # A late receipt stops being reviewable. An unresolved run still occupies the
+                # agent, including before the next reconciliation. Only its owner may attest.
+                # 截止后不再催验收。仍占用执行端的任务，即使尚未校准，仍须所有者核实停止。
+                need = "check"
+                since = r["check_at"]
+            elif need in {"answer", "accept"}:
+                since = r["asked_at" if need == "answer" else "reported_at"] or since
             activity = max(
                 r["updated_at"],
                 r["last_event"] or 0.0,
@@ -429,30 +580,45 @@ class ThreadKeeper:
                     since=since,
                     activity=activity,
                     ended_at=r["updated_at"],
-                    archived=r["archived_at"] is not None,
+                    archived=False,
                     snoozed_until=r["snoozed_until"] or 0.0,
                 )
             )
         return found
 
-    def _agents_of(self, task_ids: list[str]) -> dict[str, str]:
-        """The agent each task is waiting on: the first step that is not over, else the first.
+    def _agents_of(self, tasks: list[sqlite3.Row], actor_id: str) -> dict[str, str]:
+        """Name the agent awaiting a decision, then the first unfinished step.
 
-        每个任务在等哪个 agent：第一个还没结束的步骤，否则是第一个。
+        优先显示等待本人决定的助手，其次是第一个未结束的步骤。
         """
-        if not task_ids:
+        if not tasks:
             return {}
+        task_ids = [t["id"] for t in tasks]
+        checks = {t["id"] for t in tasks if t["check_at"] is not None}
         marks = ",".join("?" for _ in task_ids)
         rows = self.db.query(
-            f"""SELECT s.task_id, s.state, a.name FROM orchestration_steps s
-                JOIN orchestration_agents a ON a.id = s.agent_id
-                WHERE s.task_id IN ({marks}) ORDER BY s.task_id, s.position""",
-            task_ids,
+            f"""SELECT s.task_id, s.state, g.name, g.owner_id FROM orchestration_steps s
+                JOIN orchestration_agents g ON g.id=s.agent_id
+                LEFT JOIN orchestration_attempts a ON a.id=s.current_attempt
+                WHERE s.task_id IN ({marks}) ORDER BY s.task_id,
+                  CASE WHEN g.owner_id=? AND (s.state='uncertain' OR
+                       (s.state IN ('claimed','running','waiting_input') AND
+                        (a.lease_expires_at<=? OR a.desired_state='cancel'))) THEN 0
+                       WHEN s.state='waiting_input' AND EXISTS (
+                           SELECT 1 FROM orchestration_questions q WHERE q.task_id=s.task_id
+                             AND q.attempt_id=s.current_attempt AND q.state='open') THEN 1
+                       WHEN s.state='result_reported' THEN 2 ELSE 3 END,s.position""",
+            (*task_ids, actor_id, self._now()),
         )
         chosen: dict[str, str] = {}
         first: dict[str, str] = {}
         done = {"accepted", "rejected", "failed", "cancelled", "expired", "revoked", "skipped"}
         for r in rows:
+            if r["task_id"] in checks and (
+                r["owner_id"] != actor_id
+                or (r["state"] != "uncertain" and r["state"] not in ACTIVE_ATTEMPTS)
+            ):
+                continue
             first.setdefault(r["task_id"], r["name"])
             if r["state"] not in done:
                 chosen.setdefault(r["task_id"], r["name"])
@@ -460,20 +626,39 @@ class ThreadKeeper:
 
     def patrol(self) -> int:
         owner = self.app.space_owner_id
-        nudges, put_away = words.plan_patrol(
-            self._facts(owner), self.cfg, self._now(), baseline=self._resumed
-        )
-        nudges = [n for n in nudges if self.db.kv_get(SAID + n.key) is None]
-        queued = self._nudge(nudges) if self.cfg.notify else 0
+        facts = self._facts(owner)
+        nudges, put_away = words.plan_patrol(facts, self.cfg, self._now(), baseline=self._resumed)
+        known = {
+            row["key"]
+            for keys, marks in _id_batches(SAID + n.key for n in nudges)
+            for row in self.db.query(f"SELECT key FROM kv WHERE key IN ({marks})", keys)
+        }
+        nudges = [n for n in nudges if SAID + n.key not in known]
+        checks = {f.task_id for f in facts if f.need == "check"}
+        queued = self._nudge(nudges, checks) if self.cfg.notify else 0
         for task_id in put_away:
             self.archive(task_id)
         return queued
 
-    def _nudge(self, nudges: list[words.Nudge]) -> int:
+    def _nudge(self, nudges: list[words.Nudge], checks: set[str]) -> int:
+        if not nudges:
+            return 0
+        owned = self._owned_tasks(n.task_id for n in nudges)
         due: list[tuple[words.Nudge, sqlite3.Row]] = []
         for nudge in nudges:
-            task = self.db.one("SELECT * FROM orchestration_tasks WHERE id=?", (nudge.task_id,))
-            if task is not None:
+            task = owned.get(nudge.task_id)
+            if (
+                task is not None
+                and task["state"] not in TASK_TERMINAL
+                and (
+                    nudge.task_id in checks
+                    or (
+                        task["desired_state"] == "run"
+                        and task["deadline_at"] > self._now()
+                        and (task["next_lease"] is None or task["next_lease"] > self._now())
+                    )
+                )
+            ):
                 due.append((nudge, task))
         if len(due) < words.BUNDLE_AT:
             queued = 0
@@ -593,15 +778,31 @@ class ThreadKeeper:
 
         给任务视图加上 `thread`（阶段、标签、需要做什么、是否已收起），供页面使用。
         """
-        rows = {r["task_id"]: r for r in self.db.query("SELECT * FROM threads")}
+        rows = {
+            r["task_id"]: r
+            for ids, marks in _id_batches(task["id"] for task in tasks)
+            for r in self.db.query(
+                f"""SELECT task_id,archived_at,snoozed_until,note_path
+                    FROM threads WHERE task_id IN ({marks})""",
+                ids,
+            )
+        }
         for task in tasks:
-            open_questions = sum(1 for q in task.get("questions", []) if q.get("state") == "open")
-            need = words.need_of(task["state"], open_questions)
+            delivery = task.get("delivery", {})
+            if "next_action" in delivery:
+                need = ACTION_NEEDS.get(delivery["next_action"])
+            else:
+                open_questions = sum(
+                    1 for q in task.get("questions", []) if q.get("state") == "open"
+                )
+                need = words.need_of(task["state"], open_questions)
             row = rows.get(task["id"])
             archived = row is not None and row["archived_at"] is not None
             task["thread"] = {
-                "phase": words.phase_of(task["state"], need, archived=archived),
-                "label": words.label_of(task["state"], need),
+                "phase": "needs_you"
+                if need and not archived
+                else words.phase_of(task["state"], need, archived=archived),
+                "label": words.label_of(task["state"], need, stage=delivery.get("stage", "")),
                 "need": need,
                 "archived": archived,
                 "snoozed_until": row["snoozed_until"] if row is not None else None,
@@ -615,22 +816,23 @@ class ThreadKeeper:
         给助手的上下文用的几行：有什么是打开的，以及别的 agent 在等什么。
         """
         now = self._now()
+        facts = self._facts(actor_id, limit=min(limit, 40), context=True)
+        questions = self._open_questions(f.task_id for f in facts if f.need == "answer")
         lines: list[str] = []
-        for f in self._facts(actor_id, limit=40):
-            if f.state in TASK_TERMINAL and now - f.ended_at > 6 * 3600:
-                continue
+        remaining = CONTEXT_CHARS
+        for f in facts:
             ago = words.span(now - (f.since if f.need else f.activity))
             line = (
-                f"- {f.task_id}「{words.one_line(f.title, 40)}」"
+                f"- {f.task_id}「{_context_text(f.title, 40)}」"
                 f" {words.label_of(f.state, f.need)}"
-                + (f"，{f.agent}" if f.agent else "")
+                + (f"，{_context_text(f.agent, 32)}" if f.agent else "")
                 + f"，{ago}前"
+                + questions.get(f.task_id, "")
             )
-            if f.need == "answer":
-                line += self._open_question(f.task_id)
-            lines.append(line)
-            if len(lines) >= limit:
+            if len(line) > remaining:
                 break
+            lines.append(line)
+            remaining -= len(line) + 1
         return lines
 
     def context_lines(self, actor_id: str) -> list[str]:
@@ -659,19 +861,30 @@ class ThreadKeeper:
             "</threads>",
         ]
 
-    def _open_question(self, task_id: str) -> str:
-        row = self.db.one(
-            """SELECT id, text, choices FROM orchestration_questions
-               WHERE task_id=? AND state='open' ORDER BY created_at DESC LIMIT 1""",
-            (task_id,),
-        )
-        if row is None:
-            return ""
-        options = [_plain(c, 30) for c in loads(row["choices"], [])[:6]]
-        said = _plain(row["text"], 140).replace("<", " ").replace(">", " ")
-        return f"，在问（question_id={row['id']}）：{said}" + (
-            f"，可选 {' / '.join(options)}" if options else ""
-        )
+    def _open_questions(self, task_ids: Iterable[str]) -> dict[str, str]:
+        """At most one live question per selected thread, with its exact reference."""
+        questions = {}
+        for ids, marks in _id_batches(task_ids):
+            for row in self.db.query(
+                f"""SELECT q.task_id,q.id,q.text,q.choices FROM orchestration_questions q
+                    WHERE q.rowid IN (
+                        SELECT (SELECT x.rowid FROM orchestration_questions x
+                                JOIN orchestration_steps s ON s.task_id=x.task_id AND s.id=x.step_id
+                                JOIN orchestration_attempts a ON a.id=x.attempt_id AND a.task_id=x.task_id
+                                WHERE x.task_id=t.id AND x.state='open' AND a.state='waiting_input'
+                                  AND a.step_id=s.id AND a.id=s.current_attempt AND a.generation=s.generation
+                                  AND a.desired_state='run' AND a.lease_expires_at>?
+                                ORDER BY x.created_at DESC,x.id LIMIT 1)
+                        FROM orchestration_tasks t WHERE t.id IN ({marks})
+                    )""",
+                (self._now(), *ids),
+            ):
+                options = [_context_text(c, 24) for c in loads(row["choices"], [])[:6]]
+                said = _context_text(row["text"], 100)
+                questions[row["task_id"]] = f"，在问（question_id={row['id']}）：{said}" + (
+                    f"，可选 {' / '.join(options)}" if options else ""
+                )
+        return questions
 
     # ---- the knowledge base --------------------------------------------------------------
     # ---- 知识库 ----
@@ -790,6 +1003,8 @@ class ThreadKeeper:
         if kind == "result.rejected":
             return f"你没有通过{inline}的结果。"
         if kind == "task.deadline_elapsed":
+            if data.get("stage") in words.DELIVERY_WORDS:
+                return words.DELIVERY_WORDS[data["stage"]] + "。"
             return "超过时限了。" if data.get("state") == "expired" else None
         if kind == "task.state":
             return _STATE_LINES.get(str(data.get("state")))

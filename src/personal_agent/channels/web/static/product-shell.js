@@ -97,10 +97,11 @@ export function createTaskGlyph(doc, tone) {
  *
  * 每个步骤一小块，颜色就是这一步现在的样子，并带一个给读屏软件用的标签。
  */
-export function createStepBar(doc, progress, verb) {
+export function createStepBar(doc, progress, verb, locale = "zh-CN") {
   const bar = doc.createElement("span");
   bar.className = "task-steps"; bar.setAttribute("role", "img");
-  bar.setAttribute("aria-label", `${verb} ${progress.finished} / ${progress.total} 步`);
+  const unit = locale === "en" ? "steps" : locale === "ja" ? "件" : "步";
+  bar.setAttribute("aria-label", `${verb} ${progress.finished} / ${progress.total} ${unit}`);
   for (const tone of progress.tones.slice(0, 16)) {
     const part = doc.createElement("i");
     part.dataset.tone = tone; bar.append(part);

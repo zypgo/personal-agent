@@ -185,7 +185,12 @@ python3 /workspace/muse_vault_worker.py \
 
 交付记录写入后崩溃、响应丢了、或租约失效时，保留账本供核对，不自动重放。服务端的 `accepted`，和本地收到 `result_receipt`，是两件不同的事；定时历史里的 success，也不能证明没有待恢复的请求。
 
-旧的 outbox 恢复不了时，资源 owner 必须先核实**对应的 Muse 原生执行确实结束了**。`uncertain` 或取消待确认的，可以在控制台登记停止；已经 `accepted` 的执行，目前没有对应的界面按钮，要用已登录的资源 owner 调用 `POST /api/v4/tasks/{task_id}/stopped`，正文包含 `step_id`、`attempt_id`、`note`，补上停止证明。worker token 无权操作。对 accepted 的确认，只追加停止说明、操作者、时间和 `attempt.stop_confirmed` 事件；验收、结果、任务状态和后续依赖都保留，不会把任务改成失败，也不会重新入队。
+旧的 outbox 恢复不了时，资源所有者必须先核实**对应的 Muse 原生执行确实结束了**。登记停止证明不会终止远程进程。
+
+- **能查看任务的资源所有者**在有写权限的空间打开「任务 → 助手协作 → 对应任务 → 对应步骤 → 补录停止证明」。核对执行次数，勾选「我已核实这次原生执行已停止」，填写「核实说明」，再点「登记停止证明」。只有该步骤的当前执行已验收且尚未登记时才可补录。已有记录可在「停止回执」中查看。状态不明或取消待确认的执行仍用原来的停止确认入口。
+- **无权查看任务的资源所有者**无法从任务页补录。需有该空间的写权限，并从原执行回执核对标识，再以已登录的所有者身份调用 `POST /api/v4/tasks/{task_id}/stopped`，正文包含 `step_id`、`attempt_id`、`note`。只返回脱敏回执，不开放任务正文。worker token 无权登记。
+
+补录只追加说明、操作者、时间和 `attempt.stop_confirmed` 事件。验收、结果、任务状态和后续依赖都保留，不会重新入队，也不会自动清掉本地 pending。
 
 之后，用原来的状态目录运行示例的 `reconcile`。它要求服务端 `stop-receipt` 里的原 attempt、generation 匹配，状态是 `stopped` 或 `accepted`，`stopped_by` 是非空字符串，`stopped_at` 是有限的正数、而且不是布尔值；光有一个 `accepted`，不足以释放。恢复只会把本地的接单指针标成已释放，原来的 pending 和历史都保留，不伪造结果回执，不重发旧任务，也不替 owner 停止远端的执行。完整步骤见 [Muse 恢复说明](../examples/muse/README.md#已验收结果与本地待确认请求的恢复)；服务端和适配器，都必须是包含这项恢复支持的版本。
 

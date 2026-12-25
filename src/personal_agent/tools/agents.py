@@ -13,39 +13,21 @@ import hashlib
 import json
 import math
 from typing import Any, Literal
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from agents import RunContextWrapper, function_tool
 from typing_extensions import TypedDict
 
 from personal_agent.collaboration.models import AccessDenied
+from personal_agent.core.budget import BudgetExceeded
 from personal_agent.harness.runctx import RunContext
 from personal_agent.orchestration.models import OrchestrationConflict, OrchestrationError, digest
 from personal_agent.orchestration.store import OrchestrationStore
+from personal_agent.tools.agent_routing import CostLimit, RoutingPolicy, TaskKind, route
+from personal_agent.tools.agent_status import StatusView, read_status
 from personal_agent.tools.base import FULL, SCHEDULED, Category, ToolDef, ToolRegistry, ToolResult
 
 PROFILES = frozenset({FULL, SCHEDULED})
-WAKE_CODES = frozenset(
-    {
-        "unsupported_provider",
-        "manual_start",
-        "native_schedule",
-        "unsupported_wake_mode",
-        "hook_not_verified",
-        "invalid_acceptance_contract",
-        "invalid_identity",
-        "invalid_secret_reference",
-        "missing_secret",
-        "invalid_secret",
-        "https_required",
-        "invalid_endpoint",
-        "network_policy_or_redirect",
-        "delivery_unconfirmed",
-        "accepted_not_completed",
-        "unexpected_status",
-        "dispatch_receipt_timeout",
-    }
-)
 
 
 class AgentStep(TypedDict):
@@ -71,19 +53,33 @@ def _failure(exc: OrchestrationError | AccessDenied) -> ToolResult:
     return ToolResult(f"Error: {exc}", error=True)
 
 
-def _receipt(rc: RunContext, task: dict[str, Any]) -> str:
+def _routing_agents(rc: RunContext, store: OrchestrationStore) -> list[dict[str, Any]]:
+    rc.require_authorized()
+    try:
+        rc.app.budget.check_run(rc.run_id, rc.cost_cap_usd)
+    except BudgetExceeded as exc:
+        raise OrchestrationError("The run or daily budget is exhausted.") from exc
+    return store.routing_agents(rc.principal_id)
+
+
+def _receipt(rc: RunContext, task: dict[str, Any], routing: dict[str, Any] | None = None) -> str:
+    planned = task["state"] == "planned"
     return json.dumps(
         {
             "task_id": task["id"],
             "state": task["state"],
             "visibility": task["visibility"],
             "review_path": "/?" + urlencode({"space": rc.app.space_id}) + "#assistant-inbox",
-            "approval_required": task["state"] == "planned",
+            "approval_required": planned,
+            **({"routing": routing} if routing is not None else {}),
             "notice": (
                 "Saved. It waits for the owner's OK on the card in the chat; nothing has started. "
-                "Tell them in a sentence or two who got what and that the card is waiting. Don't "
-                "poll: they hear by themselves when an agent asks something, hands in a result or "
-                "fails."
+                "Tell them in a sentence or two who would do what, any fallback or manual start, "
+                "and that the card is waiting. Don't poll: they hear when an agent asks something, "
+                "hands in a result or fails."
+                if planned
+                else "Existing task. The routing snapshot is from the original proposal. "
+                "Report its current state. Don't poll or submit a duplicate."
             ),
         },
         ensure_ascii=False,
@@ -93,36 +89,38 @@ def _receipt(rc: RunContext, task: dict[str, Any]) -> str:
 @function_tool(
     name_override="list_agents",
     description_override=(
-        "The agents the owner has connected and you may hand work to: id, name, what each can "
-        "do, and whether it looks online (a guess, not a promise). Use the exact id in "
-        "delegate_agents. An agent whose wake_mode is manual only starts when the owner opens it "
-        "themselves; say so when you hand it work."
+        "Preview a delegation without waking anyone. Use routing.steps for ids and dependencies. "
+        "For research → synthesis → verification or review, choose the corresponding task_kind. "
+        "independent_review uses separate draft and review agents. Specialties and per-step "
+        "cost tiers (cost:included/low/standard/high) come from owner declarations only. "
+        "max_cost excludes unknown costs unless any. require_recent needs contact within 120s, "
+        "never a promise of pickup. Manual agents need the owner to start them. "
+        "Keep the same constraints when calling delegate_agents. Explain blocked options."
     ),
 )
-async def list_agents_tool(ctx: RunContextWrapper[RunContext]) -> str:
+async def list_agents_tool(
+    ctx: RunContextWrapper[RunContext],
+    task_kind: TaskKind = "general",
+    max_cost: CostLimit = "any",
+    require_recent: bool = False,
+    required_capabilities: list[str] | None = None,
+    visibility: Literal["private", "space"] = "private",
+) -> str:
     rc = ctx.context
     try:
-        agents = _store(rc).list_agents(rc.principal_id)
+        store = _store(rc)
+        policy = RoutingPolicy.from_args(task_kind, max_cost, require_recent, required_capabilities)
+        agents, routing = route(
+            _routing_agents(rc, store),
+            actor=rc.principal_id,
+            visibility=visibility,
+            now=rc.app.clock.now(),
+            policy=policy,
+        )
     except (OrchestrationError, AccessDenied) as exc:
         return _failure(exc)
-    fields = (
-        "id",
-        "name",
-        "kind",
-        "owner_id",
-        "shared_environment",
-        "capabilities",
-        "observed_capabilities",
-        "availability",
-        "wake_mode",
-        "state",
-        "last_seen_at",
-    )
     return ToolResult(
-        json.dumps(
-            {"agents": [{key: agent[key] for key in fields if key in agent} for agent in agents]},
-            ensure_ascii=False,
-        ),
+        json.dumps({"routing": routing, "agents": agents}, ensure_ascii=False),
         untrusted=True,
     )
 
@@ -130,8 +128,10 @@ async def list_agents_tool(ctx: RunContextWrapper[RunContext]) -> str:
 @function_tool(
     name_override="delegate_agents",
     description_override=(
-        "Hand a job to one or more of the owner's connected agents (ids from list_agents). The "
-        "plan reaches the owner as a card in the chat and starts once they OK it.\n"
+        "Propose a plan for human approval. Keep the owner's constraints from list_agents. "
+        "Use exact agent ids or auto for a single step or a named workflow. Use research → "
+        "synthesis → verify (or review) or draft → review with those exact step ids and each "
+        "step depending only on the previous one. Use general for custom plans with explicit ids.\n"
         "Each step is one agent doing one job. prompt: the job in a few sentences, the way you'd "
         "say it to a capable colleague who didn't see this conversation: the goal and the "
         "background it can't know, in the owner's language. Say what you want, not how to go "
@@ -151,6 +151,10 @@ async def delegate_agents_tool(
     steps: list[AgentStep],
     timeout_s: float = 86400,
     visibility: Literal["private", "space"] = "private",
+    task_kind: TaskKind = "general",
+    max_cost: CostLimit = "any",
+    require_recent: bool = False,
+    required_capabilities: list[str] | None = None,
 ) -> str:
     rc = ctx.context
     try:
@@ -169,7 +173,8 @@ async def delegate_agents_tool(
                 "Keep the title under 200 characters, each prompt under 16000 and each expected "
                 "result (acceptance) under 4000."
             )
-        planned_steps = [
+        policy = RoutingPolicy.from_args(task_kind, max_cost, require_recent, required_capabilities)
+        planned_steps: list[dict[str, Any]] = [
             {**step, "acceptance": (step.get("acceptance") or "").strip(), "required": True}
             for step in steps
         ]
@@ -184,6 +189,8 @@ async def delegate_agents_tool(
                 "steps": planned_steps,
                 "timeout_s": timeout_s,
                 "visibility": visibility,
+                # Preserve hashes for retries of proposals saved before routing existed.
+                **({"routing": policy.fields()} if policy != RoutingPolicy() else {}),
             }
         )
         marker = (
@@ -204,7 +211,20 @@ async def delegate_agents_tool(
                         "This task_key already identifies a different plan. Use the original inputs or a new task_key."
                     )
                 task = store.get_task(saved["task_id"], rc.principal_id)
+                routing = saved.get("routing")
             else:
+                # Re-evaluate after any policy interruption, in the same transaction as
+                # saving the concrete recipients. A preview is never an admission ticket.
+                _, routing = route(
+                    _routing_agents(rc, store),
+                    actor=rc.principal_id,
+                    visibility=visibility,
+                    now=rc.app.clock.now(),
+                    policy=policy,
+                    steps=planned_steps,
+                )
+                for step, decision in zip(planned_steps, routing["steps"], strict=True):
+                    step["agent_id"] = decision["agent_id"]
                 task = store.create_task(
                     rc.principal_id,
                     request_id=request_id,
@@ -215,7 +235,9 @@ async def delegate_agents_tool(
                 )
                 rc.app.db.kv_set(
                     marker,
-                    json.dumps({"payload_hash": payload_hash, "task_id": task["id"]}),
+                    json.dumps(
+                        {"payload_hash": payload_hash, "task_id": task["id"], "routing": routing}
+                    ),
                     now=rc.app.clock.now(),
                 )
     except (OrchestrationError, AccessDenied) as exc:
@@ -230,135 +252,46 @@ async def delegate_agents_tool(
             session_key=rc.session_key,
         )
     rc.app.live.publish({"type": "agents_changed"})
-    return _receipt(rc, task)
-
-
-def _safe_task(rc: RunContext, task: dict[str, Any], *, summary: bool) -> dict[str, Any]:
-    """Select result fields; later store additions cannot accidentally expose a worker token.
-
-    挑选结果的字段；以后存储新增的字段，不会意外暴露工作者的 token。
-    """
-    output: dict[str, Any] = {
-        key: task[key]
-        for key in (
-            "id",
-            "title",
-            "state",
-            "visibility",
-            "actor_id",
-            "deadline_at",
-            "created_at",
-            "updated_at",
-        )
-        if key in task
-    }
-    output["steps"] = []
-    output["wakes"] = [
-        {
-            "agent_id": wake.get("agent_id"),
-            "step_id": wake.get("step_id"),
-            "state": wake.get("state"),
-            "claimed": wake.get("claimed_at") is not None,
-            "diagnostic_code": wake.get("detail") if wake.get("detail") in WAKE_CODES else None,
-        }
-        for wake in task.get("wakes", [])
-    ]
-    if task.get("state") == "waiting_input":
-        output["waiting_on"] = (
-            "user_answer"
-            if any(question.get("state") == "open" for question in task.get("questions", []))
-            else "executor_resume"
-        )
-    for step in task.get("steps", []):
-        view = {
-            key: step[key]
-            for key in (
-                "id",
-                "agent_id",
-                "agent_name",
-                "agent_kind",
-                "agent_owner_id",
-                "shared_environment",
-                "state",
-                "depends_on",
-                "required",
-            )
-            if key in step
-        }
-        if not summary:
-            view.update(
-                {
-                    key: step[key]
-                    for key in ("prompt", "acceptance", "rejection_reason")
-                    if key in step
-                }
-            )
-            attempt = step.get("attempt") or {}
-            if attempt:
-                view["attempt"] = {
-                    key: attempt[key]
-                    for key in ("id", "state", "last_seen_at", "finished_at")
-                    if key in attempt
-                }
-            result = attempt.get("result")
-            if result:
-                clean = {key: result[key] for key in ("text", "outcome") if key in result}
-                files = []
-                for artifact in result.get("artifacts", []):
-                    file = {
-                        key: artifact[key]
-                        for key in ("id", "name", "mime", "size", "sha256")
-                        if key in artifact
-                    }
-                    if artifact.get("id"):
-                        file["download_path"] = (
-                            f"/api/v4/artifacts/{quote(str(artifact['id']), safe='')}?"
-                            + urlencode({"space": rc.app.space_id})
-                        )
-                    files.append(file)
-                clean["artifacts"] = files
-                view["result"] = clean
-        output["steps"].append(view)
-    if not summary:
-        output["questions"] = [
-            {
-                key: question[key]
-                for key in ("id", "step_id", "state", "text", "choices", "answer")
-                if key in question
-            }
-            for question in task.get("questions", [])
-        ]
-    return output
+    return _receipt(rc, task, routing)
 
 
 @function_tool(
     name_override="agent_task_status",
     description_override=(
-        "Where a task you handed out stands and what came back, step by step. Without task_id, "
-        "the twenty most recent. A step marked result_reported has handed something in; that is "
-        "not the same as the owner accepting it."
+        "Check once, never poll. Prefer view=summary for stage, next action, dependencies, wake "
+        "mode and evidence references without long text. Without task_id, the latest twenty. "
+        "For long summaries pass next_offset as offset (tasks, or steps within one task). "
+        "For compact references request a task by id. With task_id, default gives full "
+        "details, optionally for one step_id. For a single "
+        "step's reported result use view=evidence (text, chars 1-6000) or artifacts (file links). "
+        "Pass task_id, step_id and the attempt_id from delivery.evidence. Continue with next_offset "
+        "in redacted characters or file count. A report still needs human acceptance."
     ),
 )
 async def agent_task_status_tool(
     ctx: RunContextWrapper[RunContext],
     task_id: str | None = None,
+    view: StatusView = "default",
+    step_id: str | None = None,
+    attempt_id: str | None = None,
+    offset: int = 0,
+    chars: int = 4000,
 ) -> str:
     rc = ctx.context
     try:
-        store = _store(rc)
-        result = (
-            {"task": _safe_task(rc, store.get_task(task_id, rc.principal_id), summary=False)}
-            if task_id
-            else {
-                "tasks": [
-                    _safe_task(rc, task, summary=True)
-                    for task in store.list_tasks(rc.principal_id)[:20]
-                ]
-            }
+        result = read_status(
+            _store(rc),
+            rc,
+            task_id=task_id,
+            view=view,
+            step_id=step_id,
+            attempt_id=attempt_id,
+            offset=offset,
+            chars=chars,
         )
     except (OrchestrationError, AccessDenied) as exc:
         return _failure(exc)
-    return ToolResult(json.dumps(result, ensure_ascii=False), untrusted=True)
+    return ToolResult(result, untrusted=True)
 
 
 @function_tool(
@@ -443,7 +376,16 @@ def _delegate_category(_rc: RunContext, arguments: dict[str, Any]) -> Category:
 
 
 def _review_delegate(arguments: dict[str, Any]) -> str:
-    keys = ("title", "visibility", "steps", "timeout_s")
+    keys = (
+        "title",
+        "visibility",
+        "task_kind",
+        "max_cost",
+        "require_recent",
+        "required_capabilities",
+        "steps",
+        "timeout_s",
+    )
     return json.dumps({key: arguments.get(key) for key in keys}, ensure_ascii=False)
 
 

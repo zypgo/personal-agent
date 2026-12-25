@@ -728,8 +728,9 @@ def action_cards(
                 )
             )
     if app.orchestration is not None:
-        put_away = app.threads.archived_ids() if app.threads is not None else set()
-        agent_tasks = app.orchestration.list_tasks(actor_id)[:20]
+        # Resolve visibility, archives and *this viewer's* decisions before limiting the feed.
+        # 先按本人的可见范围、归档和可处理事项排序，再取二十项。
+        agent_tasks = app.orchestration.inbox_tasks(actor_id, limit=20)
         # The task board in the chat sorts tasks the way the Tasks page does, so its rows carry the
         # same "where it stands" (phase, label, need). Copies, so the other cards stay as they were.
         # 聊天里的任务面板和「任务」页用同一套说法分类，所以任务卡带上同样的 thread；
@@ -748,15 +749,10 @@ def action_cards(
             if step.get("attempt") and step["attempt"]["state"] in {"claimed", "running"}
         )
         for task in agent_tasks:
-            if task["id"] in put_away:
-                # 早已完成并收起来了：任务页里还有它
-                continue  # finished a while ago and put away: the Tasks page still has it
-            if task["state"] == "planned":
-                actions = (
-                    [("approve", "批准并派发"), ("cancel", "取消计划")]
-                    if task.get("can_approve")
-                    else []
-                )
+            view = standing.get(task["id"], task)
+            if view.get("thread", {}).get("archived"):
+                continue
+            if task["state"] == "planned" and task["can_approve"]:
                 cards.append(
                     _card(
                         "agent-plan:" + task["id"],
@@ -765,21 +761,20 @@ def action_cards(
                         "这份协作计划等你确认。",
                         task["state"],
                         {"task": task},
-                        actions,
+                        [("approve", "批准并派发"), ("cancel", "取消计划")],
                     )
                 )
+                continue
             for step in task["steps"]:
                 attempt = step.get("attempt")
                 if attempt and step["state"] == "result_reported":
                     actions = []
-                    if task.get("can_manage"):
-                        if (
-                            task.get("can_accept")
-                            and attempt.get("result_eligible")
-                            and (attempt.get("result") or {}).get("outcome") == "succeeded"
-                        ):
-                            actions.append(("accept", "验收通过"))
+                    if step["can_accept"]:
+                        actions.append(("accept", "验收通过"))
+                    if step["can_reject"]:
                         actions.append(("reject", "不通过"))
+                    if not actions:
+                        continue
                     cards.append(
                         _card(
                             "agent-result:" + attempt["id"],
@@ -792,7 +787,7 @@ def action_cards(
                         )
                     )
             for question in task.get("questions", []):
-                if question["state"] == "open":
+                if question["state"] == "open" and question["can_answer"]:
                     cards.append(
                         _card(
                             "agent-question:" + task["id"] + ":" + question["id"],
@@ -801,24 +796,20 @@ def action_cards(
                             question["text"],
                             "waiting_input",
                             {"task": task, "question": question},
-                            [("answer", "发送回答")] if task.get("can_manage") else [],
+                            [("answer", "发送回答")],
                         )
                     )
-            if task["state"] != "planned":
-                cards.append(
-                    _card(
-                        "agent-task:" + task["id"],
-                        "task_status",
-                        task["title"],
-                        "协作任务的进度和结果。",
-                        task["state"],
-                        {
-                            "task": _with_progress(standing.get(task["id"], task), said),
-                            "execution_kind": "agent",
-                        },
-                        [],
-                    )
+            cards.append(
+                _card(
+                    "agent-task:" + task["id"],
+                    "task_status",
+                    task["title"],
+                    "协作任务的进度和结果。",
+                    task["state"],
+                    {"task": _with_progress(view, said), "execution_kind": "agent"},
+                    [],
                 )
+            )
     assert app.identities is not None
     return {
         "space_id": app.space_id,
@@ -907,7 +898,7 @@ def inspect_workspace(
                             "updated_at",
                         )
                     }
-                    for task in store.list_tasks(actor_id)[:limit]
+                    for task in store.list_tasks(actor_id, limit=limit, summary=True)
                 ]
             )
         elif topic == "agent_occupancy":

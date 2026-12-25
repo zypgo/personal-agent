@@ -372,7 +372,7 @@ M = [
     (
         "th patrol: what a bundle already said is said again",
         TH,
-        "        nudges = [n for n in nudges if self.db.kv_get(SAID + n.key) is None]\n",
+        "        nudges = [n for n in nudges if SAID + n.key not in known]\n",
         "        nudges = list(nudges)\n",
         TK,
     ),

@@ -24,14 +24,18 @@ from starlette.routing import Route
 from personal_agent.channels.web import agent_contracts as dto
 from personal_agent.channels.web.collaboration import V3Api, answer, body
 from personal_agent.collaboration.models import AccessDenied, IdentityError
+from personal_agent.core.budget import BudgetExceeded
 from personal_agent.orchestration.artifacts import store_files
 from personal_agent.orchestration.models import (
     OrchestrationAccessDenied,
     OrchestrationConflict,
     OrchestrationError,
     OrchestrationNotFound,
+    digest,
 )
 from personal_agent.security.redact import known_secret_values, redact, register_secret_envs
+from personal_agent.security.sanitize import strip_invisible
+from personal_agent.tools.agent_routing import RoutingPolicy, route
 
 if TYPE_CHECKING:
     from personal_agent.app import App
@@ -57,6 +61,54 @@ def store_for(app: App) -> OrchestrationStore:
     if app.orchestration is None:
         raise HTTPException(503, "Agent orchestration is unavailable.")
     return app.orchestration
+
+
+def _routing_preview(app: App, actor: str, data: dto.RoutingPreviewInput) -> dict[str, Any]:
+    """Read the current selection without saving prompts, reservations or a preview session."""
+    policy = RoutingPolicy(data.task_kind, data.max_cost, data.require_recent)
+    conditions = data.model_dump(include={"task_kind", "max_cost", "require_recent", "visibility"})
+    now = app.clock.now()
+    result: dict[str, Any] = {
+        **conditions,
+        "as_of": now,
+        "preview_id": None,
+        "requires_human_approval": True,
+        "steps": [],
+        "blocked_steps": {},
+    }
+    store = store_for(app)
+    try:
+        app.budget.check_day()
+    except BudgetExceeded:
+        return {**result, "reasons": ["budget_exhausted"]}
+    agents = store.routing_agents(actor)
+    _, selection = route(agents, actor=actor, visibility=data.visibility, now=now, policy=policy)
+    result["reasons"] = selection["reasons"]
+    if not selection["steps"]:
+        result["blocked_steps"] = selection.get("blocked_steps", {})
+        return result
+    # Include only the chosen recipients. No worker reports, private task identities or grants.
+    # 只展示入选的连接，不带出执行端上报、私有任务标识或授权名单。
+    by_id = {agent["id"]: agent for agent in agents}
+    secrets = known_secret_values()
+    for step in selection["steps"]:
+        agent = by_id[step["agent_id"]]
+        result["steps"].append(
+            {
+                **step,
+                "agent_name": redact(strip_invisible(agent["name"]), secrets),
+                "agent_generation": agent["generation"],
+                "shared_environment": agent["shared_environment"],
+                "fallback_reasons": step.get("fallback_reasons", []),
+            }
+        )
+    # A comparison value, never a grant. Recompute from current authorized connections at
+    # creation. New heartbeats need not invalidate an unchanged contact classification.
+    # 只用于比较，不能授予权限。建单时按当前授权重算，心跳刷新而联系状态不变时仍可确认。
+    result["preview_id"] = digest(
+        [app.space_id, actor, app.actor_snapshot(actor), conditions, result["steps"]]
+    )
+    return result
 
 
 class AgentApi:
@@ -226,15 +278,49 @@ class AgentApi:
         self.changed(app)
         return answer({"ok": True})
 
+    async def routing_preview(self, request: Request) -> Response:
+        app, session = self.selected(request, write=True)
+        data = await body(request, dto.RoutingPreviewInput)
+        return answer({"routing": _routing_preview(app, session.principal_id, data)})
+
     async def tasks(self, request: Request) -> Response:
         app, session = self.selected(request, write=request.method == "POST")
         store = store_for(app)
         if request.method == "GET":
-            return answer({"tasks": self.shown(app, store.list_tasks(session.principal_id))})
+            tasks = store.list_tasks(
+                session.principal_id, summary=request.query_params.get("view") == "summary"
+            )
+            return answer({"tasks": self.shown(app, tasks)})
         data = await body(request, dto.TaskInput)
         steps = [step.model_dump() for step in data.steps]
         for step in steps:
             step["acceptance"] = step["acceptance"].strip()
+        routing = data.routing
+        created = routing is None
+
+        def validate_routing() -> None:
+            # Called by the store inside the creation transaction, only after checking for a
+            # previous receipt. Retrying a lost response must never pick a new recipient.
+            # 存储在建单事务内先查旧回执，再为新请求复验。重试丢失的响应不能重新选人。
+            nonlocal created
+            assert routing is not None
+            request.state.v3_revalidate()
+            current = _routing_preview(app, session.principal_id, routing)
+            if (
+                routing.visibility != data.visibility
+                or routing.preview_id != current["preview_id"]
+                or len(steps) != len(current["steps"])
+                or any(
+                    not step["required"]
+                    or step["id"] != selected["id"]
+                    or step["agent_id"] != selected["agent_id"]
+                    or step["depends_on"] != selected["depends_on"]
+                    for step, selected in zip(steps, current["steps"], strict=True)
+                )
+            ):
+                raise OrchestrationConflict("Routing changed. Preview the assignment again.")
+            created = True
+
         result = store.create_task(
             session.principal_id,
             request_id=data.client_request_id,
@@ -242,8 +328,11 @@ class AgentApi:
             steps=steps,
             deadline_at=app.clock.now() + data.timeout_s,
             visibility=data.visibility,
+            routing_hash=digest([routing.model_dump(), data.timeout_s]) if routing else None,
+            validate_routing=validate_routing if routing else None,
         )
-        self.changed(app)
+        if created:
+            self.changed(app)
         return answer({"task": result}, 201)
 
     @staticmethod
@@ -587,6 +676,7 @@ class AgentApi:
             Route("/api/v4/agents/{agent_id}/occupancy", self.owner_occupancy),
             Route("/api/v4/agents/{agent_id}/token", self.token, methods=["POST"]),
             Route("/api/v4/agents/{agent_id}/revoke", self.revoke, methods=["POST"]),
+            Route("/api/v4/routing/preview", self.routing_preview, methods=["POST"]),
             Route("/api/v4/tasks", self.tasks, methods=["GET", "POST"]),
             Route("/api/v4/tasks/{task_id}", self.task),
             Route("/api/v4/tasks/{task_id}/approve", self.approve, methods=["POST"]),

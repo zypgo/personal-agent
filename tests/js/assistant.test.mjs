@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { deliveryTask, reviewCard, statusCard } from "./delivery-fixtures.mjs";
 import { FakeElement, FakeText, elements, find, toHtml } from "./fake_dom.mjs";
 import { createAssistantCards, createAssistantWelcome, greeting, nativeCardRequest, workspaceRequest } from "../../src/personal_agent/channels/web/static/assistant.js";
 
@@ -58,8 +59,9 @@ const proposal = (action = "create_space", draft = { name: "读书项目" }, tar
 const agents = [{ id: "agent-a", name: "研究助手", kind: "grok", state: "active", owner_id: "alice", allowed_actor_ids: [], shared_environment: true, wake_mode: "manual", secret_env: {} }, { id: "agent-b", name: "整理助手", kind: "muse", state: "active", owner_id: "alice", shared_environment: true, wake_mode: "manual" }];
 const connectionFixture = () => ({ agent_id: "agent-a", mcp_url: "https://example.invalid/mcp?space=current", openapi_url: "https://example.invalid/worker/openapi.json?space=current", openapi_download_path: "/api/v4/agents/agent-a/openapi.json", bridge_url: "https://example.invalid/api/v4/bridge.py", instructions: "<script>not executable</script> Claim first; report a result." });
 
-function setup({ cards = [], respond, admin = false, role = "owner", now, taskHref } = {}) {
+function setup({ cards = [], respond, admin = false, role = "owner", now, taskHref, language } = {}) {
   const document = documentFixture(), state = { cards: clone(cards) }, calls = [], notices = [], prompts = [], downloads = [], setupDownloads = [], contextChanges = [], changes = [], shown = [];
+  if (language) document.defaultView = { navigator: { language } };
   const api = async (path, options = {}) => {
     const call = { path, method: options.method || "GET", json: options.json }; calls.push(call);
     const override = respond?.(path, options, state); if (override !== undefined) return await override;
@@ -857,4 +859,143 @@ test("a decided card says what was done, then steps aside, and the chat empties"
   timers.flush();
   assert.equal(s.ui.element.dataset.empty, "true"); assert.equal(cardOf(s, "agent_plan"), undefined);
   await s.ui.refresh(); assert.equal(cardOf(s, "agent_plan"), undefined, "and it stays decided");
+});
+
+test("expired deliveries suppress stale review cards and link directly to read-only evidence in the task panel", async () => {
+  const expired = deliveryTask("acceptance_timeout"), stale = deliveryTask("awaiting_acceptance", { id: expired.id });
+  expired.thread = { phase: "needs_you", need: "accept", label: "等你验收" };
+  const s = setup({ cards: [statusCard(expired), reviewCard(stale)], taskHref: "/workspace?tab=tasks&space=demo" });
+  await s.ui.refresh();
+  assert.equal(section(s, "needs").hidden, true);
+  assert.equal(cardOf(s,"agent_result"), undefined);
+  assert.equal(taskRows(s).length, 1);
+  assert.match(section(s,"done").textContent, /验收超时/);
+  const go = button(section(s,"done"),"查看证据");
+  await click(go);
+  assert.equal(s.document.activeElement.className, "tl-receipt");
+  assert.match(detail(s).textContent, /只读证据.*执行端报告成功.*已按来源整理样本/);
+  assert.doesNotMatch(detail(s).textContent, /验收通过|不通过…/);
+  assert.equal(find(detail(s),"a").find(link=>link.textContent==="查看时间线").href,"/workspace?tab=tasks&space=demo#task=acceptance_timeout&timeline=1");
+  s.ui.tasks.element.listeners.get("keydown")({key:"Escape",preventDefault(){}});
+  assert.equal(s.document.activeElement, go);
+  assert.ok(s.calls.every(call=>call.method==="GET"));
+});
+
+test("projected result and question operations cannot outlive a grant, attempt or viewer's role", async () => {
+  const active = deliveryTask("awaiting_acceptance"), valid = reviewCard(active);
+  assert.deepEqual(nativeCardRequest(valid,"accept").json, {step_id:"s1", attempt_id:"run-awaiting_acceptance", revision:3, plan_hash:"demo-plan"});
+  for(const patch of [{ can_accept:false }, { can_reject:false }, { generation:8 }]) {
+    const task=deliveryTask("awaiting_acceptance");
+    Object.assign(task.steps[0],patch);
+    assert.throws(()=>nativeCardRequest(reviewCard(task),patch.can_reject===false?"reject":"accept",{reason:"原因"}),/变化/);
+  }
+  const task = deliveryTask("waiting_input");
+  const ask = { id:"q-decision", kind:"agent_question", status:"waiting_input", data:{ task, question:task.questions[0] }, actions:[{id:"answer"}] };
+  assert.deepEqual(nativeCardRequest(ask,"answer",{answer:"第一组"}).json,{answer:"第一组"});
+  task.delivery.needs_you=false;
+  assert.throws(()=>nativeCardRequest(ask,"answer",{answer:"第二组"}),/变化/);
+  const viewer = setup({taskHref:"/workspace?tab=tasks",respond:path=>path==="/api/assistant/cards" ? {role:"viewer",cards:[valid,statusCard(active)]}:undefined});
+  await viewer.ui.refresh();
+  assert.equal(cardOf(viewer,"agent_result"),undefined);
+  assert.equal(section(viewer,"needs").hidden,true);
+  assert.ok(button(section(viewer,"active"),"查看证据"));
+  assert.ok(viewer.calls.every(call=>call.method==="GET"));
+});
+
+test("a newly expired decision is removed even while its former result button is retained by the caller",async()=>{
+  const active=deliveryTask("awaiting_acceptance");
+  const s=setup({cards:[reviewCard(active),statusCard(active)]});
+  await s.ui.refresh();
+  const old=button(s.ui.element,"验收通过");
+  assert.ok(old);
+  const ended=deliveryTask("acceptance_timeout",{id:active.id});
+  s.state.cards=[reviewCard(active),statusCard(ended)];await s.ui.refresh();
+  await click(old);
+  assert.equal(cardOf(s,"agent_result"),undefined);
+  assert.equal(section(s,"needs").hidden,true);
+  assert.ok(s.calls.every(call=>call.method==="GET"));
+});
+
+test("a check without a chat decision targets exactly the scoped task, while archives stay out of chat",async()=>{
+  const task=deliveryTask("execution_timeout",{id:"check two"});
+  const archived=deliveryTask("succeeded",{thread:{phase:"archived",archived:true}});
+  const s=setup({cards:[statusCard(archived),statusCard(task)],taskHref:"/workspace?space=demo&tab=tasks"});
+  await s.ui.refresh();
+  assert.equal(taskRows(s).length,1);assert.match(section(s,"needs").textContent,/执行超时.*核查执行/);
+  const link=find(section(s,"needs"),"a")[0];
+  assert.equal(link.href,"/workspace?space=demo&tab=tasks#task=check%20two");
+  assert.equal(find(s.ui.tasks.element,"form").length,0);
+  assert.ok(s.calls.every(call=>call.method==="GET"));
+});
+
+test("chat respects answer permissions on the authoritative task even when its card is stale",async()=>{
+  const active=deliveryTask("waiting_input"),denied=clone(active);
+  const card={id:"question",kind:"agent_question",status:"waiting_input",data:{task:active,question:active.questions[0]},actions:[{id:"answer"}]};
+  denied.questions[0].can_answer=false;
+  const s=setup({cards:[card,statusCard(denied)]});await s.ui.refresh();
+  assert.equal(cardOf(s,"agent_question"),undefined);
+  assert.throws(()=>nativeCardRequest({...card,data:{...card.data,task:denied}},"answer",{answer:"第一组"}),/变化/);
+  assert.ok(s.calls.every(call=>call.method==="GET"));
+});
+
+test("a matching receipt uses the current report and localized review controls, never a stale card payload",async()=>{
+  for(const [language,accept,reject,copy,more] of [["en","Accept result","Reject…","Copy","Show full text"],
+    ["ja","検収する","却下…","コピー","全文を表示"],["zh-TW","驗收通過","不通過…","複製","展開全文"]]) {
+    const stale=deliveryTask("awaiting_acceptance"),active=clone(stale);
+    stale.steps[0].attempt.result.text="不应出现的旧回报";
+    active.steps[0].attempt.result.text="最新回报\n".repeat(30);
+    const s=setup({language,cards:[reviewCard(stale),statusCard(active)]});await s.ui.refresh();
+    const card=cardOf(s,"agent_result");
+    assert.match(card.textContent,/最新回报/);assert.doesNotMatch(card.textContent,/不应出现的旧回报/);
+    for(const text of [accept,reject,copy,more])assert.ok(button(card,text),text);
+    await click(button(card,reject));assert.equal(s.document.activeElement.name,"reason");
+    const changed=clone(active);
+    changed.steps[0].attempt.result_eligible=false;
+    s.state.cards=[reviewCard(stale),statusCard(changed)];await s.ui.refresh();
+    await click(button(card,accept));
+    assert.equal(cardOf(s,"agent_result"),undefined);
+    assert.ok(s.calls.every(call=>call.method==="GET"));
+  }
+});
+
+test("authoritative questions replace old text and IME composition cannot submit an answer",async()=>{
+  const stale=deliveryTask("waiting_input"),active=clone(stale);
+  active.questions[0].text="最新问题";
+  const card={id:"question",kind:"agent_question",status:"waiting_input",data:{task:stale,question:stale.questions[0]},actions:[{id:"answer"}]};
+  const s=setup({language:"en",cards:[card,statusCard(active)]});await s.ui.refresh();
+  const current=cardOf(s,"agent_question"),answer=field(current,"answer");
+  assert.match(current.textContent,/最新问题/);assert.ok(button(current,"Send answer"));
+  answer.value="草稿";answer.listeners.get("input")();
+  answer.listeners.get("keydown")({key:"Enter",isComposing:true,ctrlKey:true,preventDefault(){assert.fail("IME owns this key");}});
+  assert.equal(answer.value,"草稿");assert.ok(s.calls.every(call=>call.method==="GET"));
+  delete active.questions[0].can_answer;
+  s.state.cards=[card,statusCard(active)];await s.ui.refresh();
+  assert.equal(cardOf(s,"agent_question"),undefined);
+});
+
+test("the chat connection form accepts only owner choices, with previous custom and cost values preserved",async()=>{
+  for(const action of ["create_agent","edit_agent"]) {
+    const editing=action==="edit_agent";
+    const saved={...agents[0],capabilities:["tag:own","research","cost:standard"],observed_capabilities:["coding"]};
+    const card=proposal(action,{name:"示例助手",capabilities:["cost:low","coding"]},editing?saved.id:"");
+    const s=setup({cards:[card],respond:(path,options)=>path==="/api/v4/agents/agent-a" && !options.method ? {agent:saved} : undefined});
+    await s.ui.refresh();await click(button(s.ui.element,"填写"));
+    const form=find(s.ui.element,"form")[0],choices=form.elements.filter(item=>item.name==="specialty");
+    const advanced=find(form,"details").find(el=>el.className.includes("agent-declarations"));
+    assert.equal(Boolean(advanced.open),false);
+    assert.deepEqual(choices.filter(c=>c.checked).map(c=>c.value),editing?["research"]:[]);
+    assert.equal(field(form,"cost_tier").value,editing?"cost:standard":"");
+    assert.equal(field(form,"capabilities").value,editing?"tag:own":"");
+    if(editing)assert.match(form.textContent,/旧计划会失效/);
+    else {
+      choices.find(c=>c.value==="synthesis").checked=true;
+      field(form,"cost_tier").value="cost:high";
+      field(form,"capabilities").value="cost:low";await submit(form);
+      assert.equal(advanced.open,true);assert.ok(!s.calls.some(c=>c.path.endsWith("/begin")));
+      field(form,"capabilities").value="custom";
+    }
+    await submit(form);
+    const actual=s.calls.find(call=>call.path.endsWith("/begin")).json.payload;
+    assert.deepEqual(actual.capabilities,editing?saved.capabilities:["synthesis","cost:high","custom"]);
+  }
 });

@@ -59,6 +59,123 @@
   }
 }
 
+/* Keep the queue beside its filters and a single next action per row.
+   筛选和新建共用一行，每项任务只有一个下一步。 */
+#panel-tasks > .section-title {
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+#panel-tasks .section-title h1 {
+  margin: 0;
+}
+
+#panel-tasks .section-title > div:first-child {
+  flex-basis: auto;
+}
+
+#panel-tasks .task-switch {
+  margin-bottom: 0.75rem;
+}
+
+#panel-tasks .task-switch button,
+#panel-agents :is(button, summary),
+#collaboration-tasks :is(button, summary) {
+  min-height: var(--control-h);
+}
+
+#collaboration-tasks:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+#thread-filter {
+  flex: 1 1 auto;
+  margin: 0;
+  gap: 0.15rem;
+}
+
+#thread-filter button {
+  padding-inline: 0.7rem;
+}
+
+#collaboration-compose {
+  flex: none;
+  margin: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+#collaboration-compose > summary {
+  gap: 0.4rem;
+  padding: 0.25rem 0.6rem;
+  color: var(--accent);
+  font-size: var(--fs-subhead);
+}
+
+#collaboration-compose[open] {
+  flex-basis: 100%;
+  background: var(--surface);
+}
+
+#collaboration-compose-content {
+  padding: 0.75rem 1.1rem 1.1rem;
+}
+
+#collaboration-tasks > .task-layout {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+#collaboration-list {
+  gap: 0.45rem;
+  container-type: inline-size;
+}
+
+#collaboration-list .task-card {
+  gap: 0.7rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--r-m);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+#collaboration-list .task-state,
+.task-board .task-state {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.or-intent {
+  flex: none;
+  align-self: center;
+  max-width: 40%;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-medium);
+}
+
+.task-card[data-tone="needs"] .or-intent {
+  color: var(--accent);
+}
+
+@container (max-width: 20rem) {
+  #collaboration-list .task-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0.25rem 0.55rem;
+    padding: 0.75rem;
+  }
+
+  .or-intent {
+    grid-column: 2;
+    max-width: none;
+  }
+}
+
 /* ---- agents -------------------------------------------------------------------------------------------- */
 .or-agent-grid {
   display: grid;
@@ -251,9 +368,106 @@
 }
 
 .or-agent-choices .or-check > .hint {
-  flex-basis: 100%;
+  flex-basis: calc(100% - 1.85rem);
+  min-width: 0;
   margin-top: -0.55rem;
   margin-left: 1.85rem;
+}
+
+/* The editable brief stays above all assignments. Cards follow the same order on narrow screens.
+   共用目标放在分工上方，手机按同一顺序显示各步。 */
+#collaboration-compose,
+#collaboration-task-form,
+#collaboration-task-form > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+#collaboration-task-form {
+  gap: 0.85rem;
+}
+
+#collaboration-task-form :is(input:not([type="checkbox"]), select, textarea) {
+  min-height: var(--control-h);
+  max-width: 100%;
+  font-size: max(16px, var(--fs-body));
+}
+
+#collaboration-task-form .or-check {
+  min-height: var(--control-h);
+}
+
+#collaboration-task-form .or-step-draft textarea {
+  background: var(--surface);
+}
+
+.or-routing:not([hidden]),
+.or-manual:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.8rem;
+}
+
+.or-route-filters,
+.or-route-steps {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: 0.65rem 0.9rem;
+  align-items: end;
+}
+
+.or-route-steps {
+  align-items: stretch;
+}
+
+.or-route-steps:empty,
+.or-selected-steps:empty {
+  display: none;
+}
+
+.or-route-steps .or-step-draft {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.or-route-steps .or-step-draft > label {
+  margin-top: auto;
+}
+
+.or-route-steps .or-step-draft h3,
+.or-preview-status,
+.or-route-facts,
+.or-route-warning,
+#collaboration-task-form > .hint {
+  margin: 0;
+  line-height: 1.55;
+  font-size: var(--fs-footnote);
+  color: var(--ink-2);
+}
+
+.or-route-steps .or-step-draft h3,
+.or-preview-status {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+  font-size: var(--fs-subhead);
+}
+
+.or-route-warning {
+  color: var(--accent);
+}
+
+.or-preview-status {
+  scroll-margin-block: calc(var(--safe-top) + 4.5rem) 1rem;
+}
+
+.or-preview-status:focus-visible {
+  outline-offset: 0.25rem;
+  outline: 2px solid var(--accent);
 }
 
 .or-selected-steps {
@@ -268,7 +482,7 @@
   background: var(--surface-2);
 }
 
-.or-step-draft h3 {
+.or-manual .or-step-draft h3 {
   margin: 0 0 0.75rem;
 }
 
@@ -325,21 +539,34 @@
 
 .or-step {
   position: relative;
-  margin-left: 0.5rem;
-  padding: 1.5rem 0 0.25rem 1.15rem;
+  margin-left: 0.35rem;
+  padding: 0.85rem 0 0.25rem 1.05rem;
   border-left: 2px solid var(--hairline-strong);
 }
 
 .or-step::before {
   content: "";
   position: absolute;
-  top: 1.85rem;
+  top: 1.2rem;
   left: -0.4rem;
   width: 0.75rem;
   height: 0.75rem;
   border: 2px solid var(--surface);
   border-radius: 50%;
+  background: var(--hairline-strong);
+}
+
+.or-step[data-tone="needs"]::before {
+  background: var(--accent);
+}
+
+.or-step[data-tone="good"]::before,
+.or-step[data-tone="live"]::before {
   background: var(--leaf);
+}
+
+.or-step[data-tone="bad"]::before {
+  background: var(--danger);
 }
 
 .or-prewrap {
@@ -469,6 +696,111 @@
   scrollbar-width: thin;
 }
 
+#collaboration-detail {
+  overflow-wrap: anywhere;
+}
+
+#collaboration-detail :is(h2, summary, .task-question) {
+  scroll-margin-block: calc(var(--safe-top) + 4.5rem) 2rem;
+}
+
+#collaboration-detail :is(.or-step, .task-question, .or-disclosure) {
+  margin-top: 0;
+  min-width: 0;
+}
+
+#collaboration-detail .or-step .or-card-heading {
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+}
+
+#collaboration-detail .or-card-heading > h3 {
+  flex-basis: auto;
+  font-size: var(--fs-body);
+}
+
+#collaboration-detail .badge {
+  margin: 0;
+  max-width: 100%;
+  white-space: normal;
+}
+
+#collaboration-detail .hint,
+.or-count,
+.or-receipt,
+.or-dependency,
+.or-event-date {
+  margin: 0.3rem 0;
+  font-size: var(--fs-footnote);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+#collaboration-detail .or-disclosure {
+  padding-top: 0;
+}
+
+#collaboration-detail .or-disclosure > summary {
+  padding-block: 0.75rem;
+  line-height: 1.25rem;
+  margin-bottom: 0;
+}
+
+#collaboration-detail .or-evidence {
+  padding: 0 0.8rem;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+}
+
+#collaboration-detail .or-evidence[open] {
+  padding-bottom: 0.75rem;
+}
+
+#collaboration-detail .or-evidence .or-result {
+  margin-block: 0.5rem;
+  line-height: 1.6;
+  max-height: min(28rem, 45dvh);
+  word-break: break-word;
+}
+
+#collaboration-detail .or-review {
+  gap: 0.65rem;
+  margin-top: 0.6rem;
+}
+
+.or-review > details[open] {
+  flex-basis: 100%;
+}
+
+.or-review:has(> details[open]) > button {
+  display: none;
+}
+
+#collaboration-detail .or-review textarea {
+  background: var(--surface);
+}
+
+.or-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.or-events > li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 0.85rem;
+  padding-block: 0.35rem;
+  font-size: var(--fs-subhead);
+}
+
+.or-events > li > p {
+  margin: 0;
+  flex-basis: 100%;
+}
+
 #collaboration-detail > .badge {
   margin-bottom: 0.75rem;
 }
@@ -529,6 +861,16 @@
   .or-agent-card .actions button,
   .detail-close {
     min-height: 2.75rem;
+  }
+
+  /* The list yields to the selected task on a phone. Back and Escape restore its row.
+     手机上列表和详情一次显示一个，返回或按 Esc 时焦点回到任务行。 */
+  #collaboration-tasks:has(#collaboration-detail:not([hidden])) :is(#thread-filter, #collaboration-list, #collaboration-compose) {
+    display: none;
+  }
+
+  #collaboration-tasks .task-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   #collaboration-detail {

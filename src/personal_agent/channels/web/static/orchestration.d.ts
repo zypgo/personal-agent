@@ -6,7 +6,7 @@
 export type AgentKind = "grok" | "muse" | "personal_agent" | "codex" | "cursor";
 export type WakeMode = "manual" | "grok_routine" | "native_schedule" | "verified_hook";
 export interface Agent {
-  id: string; name: string; kind: AgentKind; owner_id: string; allowed_actor_ids: string[];
+  id: string; name: string; kind: AgentKind; owner_id: string; generation?: number; allowed_actor_ids: string[];
   shared_environment: boolean; capabilities: string[]; availability: "unknown" | "online" | "offline";
   secret_env: Record<string,string>; wake_mode: WakeMode; state?: "active" | "revoked"; last_seen_at?: number | null; revoked_at?: number | null;
 }
@@ -17,14 +17,31 @@ export interface Connection {
 export interface AgentCreated { agent: Agent; worker_token: string; connection: Connection; }
 export interface Artifact { id?: string; artifact_id?: string; name?: string; filename?: string; size?: number; sha256?: string; download_url?: string; }
 export interface Result { text: string; artifacts: Artifact[]; outcome?: string; }
-export interface Attempt { id: string; state: string; result?: Result | null; progress_text?: string; result_eligible?: boolean; }
+export interface Attempt {
+  id: string; state: string; result?: Result | null; progress_text?: string; result_eligible?: boolean;
+  attempt_id?: string; step_id?: string; task_id?: string; agent_id?: string; generation?: number; agent_generation?: number;
+  result_received_at?: number | null; stopped_at?: number | null; stopped_by?: string | null; stop_note?: string | null;
+}
+export type DeliveryStage = "awaiting_approval" | "unclaimed" | "running" | "waiting_input" | "awaiting_acceptance"
+  | "execution_risk" | "approval_timeout" | "claim_timeout" | "execution_timeout" | "acceptance_timeout"
+  | "succeeded" | "failed" | "cancelled" | "revoked" | "rejected";
+export interface Evidence {
+  step_id: string; attempt_id: string; received_at: number | null;
+  outcome: string; artifact_count: number; late: boolean | null;
+}
+export interface Delivery {
+  stage: DeliveryStage; needs_you: boolean; step_id: string | null; evidence: Evidence[];
+  next_action: "approve" | "answer" | "review_result" | "verify_execution" | "verify_wake"
+    | "view_evidence" | "view_timeline" | "wait" | "none";
+}
 export interface Step {
   id: string; agent_id: string; prompt: string; depends_on: string[]; acceptance: string; required: boolean; state: string;
   current_attempt?: string | Attempt | null; attempt?: Attempt | null; attempts?: Attempt[]; result?: Result | null;
-  can_confirm_stopped?: boolean;
-  agent_name?: string; agent_kind?: AgentKind; agent_owner_id?: string; shared_environment?: boolean;
+  generation?: number; agent_generation?: number; delivery_stage?: DeliveryStage | "blocked" | "skipped" | "accepted";
+  can_confirm_stopped?: boolean; can_record_stop?: boolean; can_accept?: boolean; can_reject?: boolean;
+  agent_name?: string; agent_kind?: AgentKind; agent_owner_id?: string; agent_wake_mode?: WakeMode | null; shared_environment?: boolean;
 }
-export interface Question { id: string; step_id: string; attempt_id: string; text: string; choices: string[]; state: "open" | "answered" | "closed"; answer?: string; }
+export interface Question { id: string; step_id: string; attempt_id: string; text: string; choices: string[]; can_answer?: boolean; state: "open" | "answered" | "closed"; answer?: string; }
 export interface Wake { id: string; wake_id?: string; agent_id: string; step_id: string; state: string; claimed_at?: number | null; can_confirm_stopped?: boolean; }
 /**
  * Where a task stands as a thread. `need` is what the owner has to do for it to move on, if anything.
@@ -37,12 +54,33 @@ export interface Thread {
   archived: boolean; snoozed_until: number | null; note: string | null;
 }
 export interface Task {
-  id: string; title: string; actor_id: string; visibility: "private" | "space"; revision: number; plan_hash: string;
+  id: string; title: string; actor_id: string; request_id?: string; space_id?: string; visibility: "private" | "space"; revision: number; plan_hash: string;
   state: string; steps: Step[]; questions: Question[]; created_at: number; updated_at: number;
   can_manage?: boolean; can_approve?: boolean; can_accept?: boolean;
-  wakes?: Wake[]; thread?: Thread;
+  wakes?: Wake[]; thread?: Thread; delivery?: Delivery; deadline_at?: number; desired_state?: string;
+}
+export type TaskSummary = Omit<Task,"steps" | "questions"> & {
+  steps: (Omit<Step,"prompt" | "acceptance" | "result" | "attempt"> & {
+    progress_text?: string; attempt?: Omit<Attempt,"result" | "stop_note"> | null;
+  })[];
+  questions: Omit<Question,"text" | "answer" | "choices">[];
+};
+export type Workflow = "research_synthesis_verify" | "research_synthesis_review" | "independent_review";
+export type CostTier = "included" | "low" | "standard" | "high";
+export interface PreviewPolicy {
+  task_kind: Workflow; max_cost: CostTier | "any"; require_recent: boolean; visibility: "private" | "space";
+}
+export interface Assignment {
+  id: string; role: string; agent_id: string; agent_generation: number; agent_name: string; agent_kind: AgentKind;
+  cost: CostTier | "unknown"; contact: "recent" | "unknown" | "stale" | "offline"; wake_mode: WakeMode;
+  depends_on: string[]; shared_environment: boolean; fit: string; warnings: string[]; fallback_reasons: string[];
+}
+export interface RoutingPreview extends PreviewPolicy {
+  steps: Assignment[]; preview_id: string | null; as_of: number; requires_human_approval: true;
+  reasons: string[]; blocked_steps: Record<string,string[]>;
 }
 export interface TaskCreate {
+  routing?: PreviewPolicy & { preview_id: string };
   client_request_id: string; title: string; visibility: "private" | "space"; timeout_s: number;
   steps: Pick<Step,"id" | "agent_id" | "prompt" | "depends_on" | "acceptance" | "required">[];
 }

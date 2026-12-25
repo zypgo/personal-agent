@@ -72,7 +72,8 @@ assert.ok(source.startsWith(requestImport));
 // 知识页面在第一次打开时才加载；这里直接把同一个模块交给它。
 // Every other import is handed to the VM as a global, from the real module.
 // 其余的导入，都由真实的模块作为全局变量交给这个虚拟机。
-const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace(/^import [^\n]*\n/gm, "").replace('import("./vault.js")', "Promise.resolve(vaultModule)");
+const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace(/^import [^\n]*\n/gm, "").replace('import("./vault.js")', "Promise.resolve(vaultModule)")
+  .replace('import("./orchestration.js")', "Promise.resolve(orchestrationModule)");
 assert.ok(definitions.includes("Promise.resolve(vaultModule)"));
 const taskFixture = () => ({
   id: "task-a", actor_id: "alice", title: "Report", state: "awaiting_approval", revision: 2,
@@ -112,7 +113,7 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
     },
     ...globals,
   };
-  runInNewContext(definitions + "\nglobalThis.ui={state,renderTask,loadTasks,loadMembers,editingTask,showLogin,routeFromLocation,workspaceUrl,selectTab,selectTaskView,followLocation,showPanel,loadMe,vaultUI,bindButton,notice,renderInvite,loadInvite,readable,reachable,inviteLink,showSecret,finishSecret,closeSecret,forwardPairingLink,pairingRedirect};", context);
+  runInNewContext(definitions + "\nglobalThis.ui={state,refresh,renderTask,loadTasks,loadMembers,editingTask,showLogin,routeFromLocation,workspaceUrl,selectTab,selectTaskView,followLocation,showPanel,loadMe,vaultUI,bindButton,notice,renderInvite,loadInvite,readable,reachable,inviteLink,showSecret,finishSecret,closeSecret,forwardPairingLink,pairingRedirect};", context);
   context.ui.state.me = {principal: {id: principal, is_admin: false}, role, spaces: []};
   context.ui.state.space = "space-a"; context.ui.state.taskId = task.id; context.ui.state.taskView="computer";
   context.ui.renderTask(task);
@@ -848,4 +849,28 @@ test("the owner can take back the invitations nobody has used yet", async () => 
   wire(none.context, 'bindButton("revoke-invites"', 'bindForm("task-form"');
   none.get("revoke-invites").listeners.get("click")(); await settled();
   assert.equal(none.get("notice").textContent, "没有还没用的邀请。");
+});
+
+test("a collaboration fragment is consumed once and only after its own authorized queue is loaded", async () => {
+  const calls = [];
+  const orchestrationModule = { createOrchestrationUI: () => ({
+    refreshTasks: async () => { calls.push("queue"); },
+    openTask: async (id, {timeline}) => { calls.push([id, timeline]); },
+  }) };
+  for (const [query, hash, expected] of [
+    ["space=space-a&tab=tasks", "task=sample%20one&timeline=1", [["sample one", true]]],
+    ["space=space-a", "task=sample-two", [["sample-two", false]]],
+    ["space=space-b", "task=sample-one", []],
+    ["space=space-a&view=computer", "task=ignored", []],
+    ["space=space-a", "invite=invite-fixture&task=ignored", []],
+  ]) {
+    calls.length=0;
+    const s=setup(taskFixture(), {globals:{orchestrationModule}, href:`https://example.invalid/workspace?${query}#${hash}`});
+    assert.equal(s.location.hash,"");
+    assert.ok(!s.historyCalls.some(([,path])=>path.includes("#")));
+    s.ui.state.taskView="collaboration";
+    await s.ui.refresh();await s.ui.refresh();
+    assert.deepEqual(calls,["queue",...expected,"queue"]);
+    assert.deepEqual(s.calls,[]);
+  }
 });

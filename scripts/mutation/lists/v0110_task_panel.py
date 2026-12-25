@@ -34,22 +34,22 @@ M = [
     (
         "progress: the newest line is the one that is kept",
         STORE,
-        "WHERE attempt_id=? AND event_type='worker.progress' ORDER BY id DESC LIMIT 1",
-        "WHERE attempt_id=? AND event_type='worker.progress' ORDER BY id ASC LIMIT 1",
+        "SELECT MAX(id) FROM orchestration_events",
+        "SELECT MIN(id) FROM orchestration_events",
         T_PANEL,
     ),
     (
         "progress: the line is flattened onto one line",
         STORE,
-        'said[attempt_id] = " ".join(text.split())[:200]',
-        "said[attempt_id] = text[:200]",
+        'said[row["attempt_id"]] = " ".join(text.split())[:200]',
+        'said[row["attempt_id"]] = text[:200]',
         T_PANEL,
     ),
     (
         "progress: the line is cut short",
         STORE,
-        'said[attempt_id] = " ".join(text.split())[:200]',
-        'said[attempt_id] = " ".join(text.split())[:2000]',
+        'said[row["attempt_id"]] = " ".join(text.split())[:200]',
+        'said[row["attempt_id"]] = " ".join(text.split())[:2000]',
         T_PANEL,
     ),
     (
@@ -62,8 +62,8 @@ M = [
     (
         "progress: the status card of the task carries it",
         ASSISTANT,
-        '"task": _with_progress(standing.get(task["id"], task), said),',
-        '"task": standing.get(task["id"], task),',
+        '"task": _with_progress(view, said),',
+        '"task": view,',
         T_PANEL,
     ),
     # ---- the names of the buttons --------------------------------------------------------------------

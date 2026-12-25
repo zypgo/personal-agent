@@ -217,7 +217,7 @@ M = [
     (
         "board: a status card carries the same 'where it stands' as the Tasks page",
         ASSISTANT,
-        '"task": _with_progress(standing.get(task["id"], task), said),',
+        '"task": _with_progress(view, said),',
         '"task": _with_progress(task, said),',
         T_BOARD,
     ),

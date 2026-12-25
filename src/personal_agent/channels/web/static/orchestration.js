@@ -3,7 +3,8 @@
 /** @typedef {import('./orchestration').Agent} Agent */
 /** @typedef {import('./orchestration').Task} Task */
 
-import {AGENT_KINDS,TASK_TERMINAL,REVIEW_STATES,PLAN_STATES,statusLabel,threadOf,currentAttempt,toneOf,progressOf,whoOf,latestProgress,rejectImpact} from "./task-model.js";
+import {AGENT_KINDS,TASK_TERMINAL,REVIEW_STATES,PLAN_STATES,statusLabel,threadOf,currentAttempt,toneOf,progressOf,whoOf,latestProgress,rejectImpact,
+  taskLocale,taskText,deliveryOf,taskForRole,nextAction,planFacts,stepLabel,stepTone,decisionOpen,canAnswer,canReview,matchesAttempt,evidenceOf,reportLabel} from "./task-model.js";
 import {createTaskGlyph,createStepBar} from "./product-shell.js";
 import {agoLabel,expiresIn} from "./format.js";
 // The words for states, tasks and agents live in task-model.js, which the chat reads as well; they are
@@ -57,7 +58,16 @@ export function hostCommands(kind, connection) {
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const STOPPED_NOTE = "已确认停止";
 
-const THREAD_FILTERS = Object.freeze([["all","全部"],["needs","等你处理"],["archived","已收起"]]);
+const THREAD_FILTERS = ["all","needs","archived"];
+const EVENT_LABELS = Object.freeze({
+  "task.created":"created", "task.approved":"approved", "task.cancel_requested":"cancelledRequest",
+  "task.deadline_elapsed":"elapsed", "task.revoked":"revoked", "attempt.claimed":"claimed",
+  "attempt.result_reported":"reported", "attempt.cancelled":"cancelled", "attempt.uncertain":"execution_risk",
+  "attempt.stop_confirmed":"stopRecorded", "result.accepted":"accepted", "result.rejected":"rejected",
+  "question.asked":"asked", "question.answered":"answered", "wake.reserved":"wake",
+  "wake.uncertain":"wakeRisk", "wake.stop_confirmed":"wakeStopped",
+  "worker.progress":"progressText", "worker.started":"running", "worker.checkpoint":"progressText",
+});
 const PHASE_RANK = Object.freeze({needs_you:0,running:1,done:2,closed:2,archived:3});
 /**
  * What the list shows for a filter, and how many tasks each filter would show.
@@ -92,6 +102,8 @@ export function wakeStatus(wake) {
   return {label:"正在交接触发",message:"正在交接 Routine 触发，尚未确认领取。",attention:false};
 }
 
+const WAKE_LABELS={manual:"routeManual",native_schedule:"routeNative",grok_routine:"routeRoutine"};
+
 export function wakeDescription(agent) {
   if (agent.kind === "muse") return ["native_schedule","muse_task"].includes(agent.wake_mode)
     ? "原生定时领取 · 先在 Muse 里配好定时任务。"
@@ -112,20 +124,50 @@ export function createDescription(agent) {
   return HOST_KINDS.has(agent.kind) ? `${wakeDescription(agent)}保存后，页面会给出连接用的命令。` : wakeDescription(agent);
 }
 
+const ASSIGNMENTS=Object.freeze({
+  research_synthesis_verify:["research","synthesis","verify"],
+  research_synthesis_review:["research","synthesis","review"],
+  independent_review:["draft","review"],
+});
+const COST_TIERS=["included","low","standard","high"];
+const ROUTE_REASONS=new Set(["budget_exhausted","no_authorized_agent","distinct_agents_required","private_shared_environment",
+  "execution_occupied","unclaimed_wake","offline","no_recent_contact","unsupported_wake_mode","unknown_cost","cost_over_limit",
+  "missing_required_capability","specialty_not_declared","preferred_no_recent_contact","prefer_own_connection","lower_cost","rank_or_distinct_recipient","no_authorized_preferred_provider"]);
+
+// Validate the exact recipient order and upstream access before offering the proposal.
+// 生成计划前校对接收者顺序和每步能看到的前序成果。
+function matchesPreview(preview,policy) {
+  if(!Object.hasOwn(ASSIGNMENTS,policy.task_kind) || preview?.requires_human_approval!==true
+    || !Object.entries(policy).every(([key,value])=>preview[key]===value)
+    || !/^[a-f0-9]{64}$/.test(preview.preview_id) || !Array.isArray(preview.steps) || preview.reasons?.length)return false;
+  const expected=ASSIGNMENTS[policy.task_kind],seen=new Set();
+  return preview.steps.length===expected.length && preview.steps.every((step,index)=>{
+    if(!step || step.id!==expected[index] || step.role!==step.id || typeof step.agent_id!=="string" || !step.agent_id || seen.has(step.agent_id)
+      || !Number.isSafeInteger(step.agent_generation) || step.agent_generation<1 || typeof step.agent_name!=="string" || !step.agent_name.trim()
+      || !Array.isArray(step.depends_on) || step.depends_on.length!==(index ? 1 : 0)
+      || (index && step.depends_on[0]!==expected[index-1]))return false;
+    if(step.contact==="offline" || (policy.require_recent && step.contact!=="recent"))return false;
+    if(!["manual","native_schedule","grok_routine"].includes(step.wake_mode))return false;
+    if(policy.max_cost!=="any" && (!COST_TIERS.includes(step.cost) || COST_TIERS.indexOf(step.cost)>COST_TIERS.indexOf(policy.max_cost)))return false;
+    seen.add(step.agent_id);
+    return true;
+  });
+}
+
 /** Build the task from the form fields.  由表单字段构建任务。 */
-export function buildCollaborationTask({title,prompt,acceptance,mode,steps,visibility="private",timeout_s=3600}, requestId) {
-  if (!title?.trim() || !prompt?.trim()) throw new Error("请填写任务名称和目标。");
-  if (!steps?.length || steps.length > 16) throw new Error("请选择 1 至 16 个 Agent。");
-  if(mode==="research_then_synthesis" && steps.length<2)throw new Error("并行后汇总至少需要两个 Agent，最后一个负责汇总。");
+export function buildCollaborationTask({title,prompt,acceptance,mode,steps,visibility="private",timeout_s=3600,locale}, requestId) {
+  if (!title?.trim() || !prompt?.trim()) throw new Error(taskText("needBrief",locale));
+  if (!steps?.length || steps.length > 16) throw new Error(taskText("needAssistant",locale));
+  if(mode==="research_then_synthesis" && steps.length<2)throw new Error(taskText("needSynthesis",locale));
   const ids = steps.map((_,index)=>`s${index + 1}`);
   return {
     client_request_id:requestId,title:title.trim(),visibility,timeout_s:Number(timeout_s),
     steps:steps.map((step,index)=>{
       const synthesis=mode==="research_then_synthesis" && index===steps.length-1;
-      const instructions=[synthesis ? "汇总全部已验收的前序成果。" : "",step.instruction?.trim() || ""].filter(Boolean).join("\n");
-      const text=instructions ? `${prompt.trim()}\n\n本步骤要求：\n${instructions}` : prompt.trim();
+      const instructions=[synthesis ? (locale && locale!=="zh-CN" ? taskText("handoffAll",locale) : "汇总全部已验收的前序成果。") : "",step.instruction?.trim() || ""].filter(Boolean).join("\n");
+      const text=instructions ? `${prompt.trim()}\n\n${taskText("instruction",locale)}${locale==="en" ? "" : "："}\n${instructions}` : prompt.trim();
       const criteria=step.acceptance?.trim() || acceptance?.trim() || "";
-      if(text.length>16000 || criteria.length>4000)throw new Error("每步外发内容请控制在 16000 字符内，预期结果在 4000 字符内。");
+      if(text.length>16000 || criteria.length>4000)throw new Error(taskText("instructionLimit",locale));
       return {id:ids[index],agent_id:step.agent_id,prompt:text,acceptance:criteria,depends_on:synthesis ? ids.slice(0,index) : mode === "sequential" && index > 0 ? [ids[index - 1]] : [],required:true};
     }),
   };
@@ -142,15 +184,73 @@ export function secretReferences(urlName, keyName) {
   return result;
 }
 
+// Both forms edit only what the owner declared. Provider kinds and worker observations are not grants.
+// 两处表单只编辑所有者的声明，不根据提供方或执行端的自报预勾选。
+export function agentDeclarations(doc,existing=[],register=control=>control) {
+  const roles=["research","synthesis","verify","review","coding"],tiers=COST_TIERS;
+  const values=Array.isArray(existing) ? existing.filter(value=>typeof value==="string") : [];
+  const costs=values.filter(value=>value.startsWith("cost:"));
+  const known=costs.length===1 && tiers.includes(costs[0].slice(5));
+  const locale=taskLocale(doc), t=key=>taskText(key,locale);
+  const make=(tag,text="",className="")=>{
+    const el=doc.createElement(tag);if(text)el.textContent=text;if(className)el.className=className;return el;
+  };
+  const element=make("details","","assistant-disclosure agent-declarations");
+  element.lang=locale;
+  const group=make("fieldset");group.append(make("legend",t("specialty"),"sr-only"));
+  const choices=roles.map(role=>{
+    const line=make("label","","assistant-check"),control=register(make("input"));
+    Object.assign(control,{type:"checkbox",name:"specialty",value:role,checked:values.includes(role)});
+    line.append(control,make("span",t(`specialty_${role}`)));group.append(line);return control;
+  });
+  const costLabel=make("label",t("cost"),"assistant-field"),cost=register(make("select"));
+  cost.name="cost_tier";
+  const options=[["","undeclared"],...tiers.map(tier=>[`cost:${tier}`,tier])];
+  if(costs.length && !known)options.push(["keep","keepCost"]);
+  for(const [value,key] of options){
+    const option=make("option",t(key));option.value=value;cost.append(option);
+  }
+  cost.value=known ? costs[0] : costs.length ? "keep" : "";
+  costLabel.append(cost);
+  const extraLabel=make("label",t("otherSkills"),"assistant-field"),extra=register(make("textarea"));
+  Object.assign(extra,{name:"capabilities",rows:2,maxLength:32*129,spellcheck:false,
+    value:values.filter(value=>!roles.includes(value) && !value.startsWith("cost:")).join("\n")});
+  extraLabel.append(extra);
+  element.append(make("summary",t("declared")),group,costLabel,extraLabel);
+  function read() {
+    const custom=extra.value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
+    const fee=cost.value==="keep" ? costs : cost.value ? [cost.value] : [];
+    const selected=choices.filter(control=>control.checked).map(control=>control.value);
+    const all=new Set([...selected,...fee,...custom]);
+    if(all.size>32 || custom.some(value=>value.startsWith("cost:") || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value))) {
+      element.open=true;extra.focus?.();throw new Error(t("invalidSkills"));
+    }
+    // Preserve order and unfamiliar names on edits, even for a formerly ambiguous cost.
+    // 编辑时保留原顺序和未识别的能力名，包括原先含糊的费用声明。
+    return [...values.filter(value=>all.has(value)),...[...all].filter(value=>!values.includes(value))];
+  }
+  return {element,read};
+}
+
+function resourceId(id) {
+  return typeof id === "string" && id !== "." && id !== ".." && /^[A-Za-z0-9_.:-]{1,128}$/.test(id);
+}
+
 /** Download path for an artifact id.  一个产物 id 的下载路径。 */
 export function artifactPath(artifact) {
-  const id = artifact.id || artifact.artifact_id;
-  if (typeof id !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(id)) return null;
+  const id = artifact?.id || artifact?.artifact_id;
+  if (!resourceId(id)) return null;
   return `/api/v4/artifacts/${encodeURIComponent(id)}`;
 }
 
 export function createOrchestrationUI({api,getContext,notice,showSecret,downloadArtifact,onOpenAgents,onOpenNote,document:doc=globalThis.document,confirm:confirmAction=globalThis.confirm,randomUUID=()=>globalThis.crypto.randomUUID()}) {
   const get = id=>doc.getElementById(id);
+  const locale=taskLocale(doc), t=(key,...args)=>taskText(key,locale,...args);
+  const detail=()=>get("collaboration-detail");
+  let timeline=null, focusTarget=null, titleNode=null, writing=null, renderedContext="", previousDetail="";
+  let summaries=true, refreshRequired=false, unresolvedPlan=null;
+  const stepDrafts=new Map();
+  const opened=new Map();
   const motionBehavior = ()=>(doc.defaultView || globalThis).matchMedia?.("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth";
   const state = {filter:"all",agents:[],members:[],lastTasks:[],task:null,taskId:null,steps:[],generation:0,agentsRead:0,tasksRead:0,detailRead:0,agentFormBuilt:false,taskFormBuilt:false,taskAgentsSignature:"",connections:new Map(),openConnections:new Set(),progress:new Map(),occupancies:new Map(),openOccupancies:new Set()};
   const context = ()=>getContext() || {};
@@ -159,7 +259,9 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
   const isAdmin = ()=>Boolean(context().me?.principal?.is_admin);
   const owns = agent=>agent.owner_id === context().me?.principal?.id;
   const canManageTask = task=>canWrite() && (typeof task.can_manage === "boolean" ? task.can_manage : task.actor_id === context().me?.principal?.id);
-  const canApproveTask = task=>canWrite() && (typeof task.can_approve === "boolean" ? task.can_approve : canManageTask(task));
+  const canApproveTask = task=>canWrite() && decisionOpen(task) && Boolean(task.plan_hash) && Number.isInteger(task.revision)
+    && (task.delivery == null ? (typeof task.can_approve === "boolean" ? task.can_approve : canManageTask(task))
+      : task.can_approve === true && nextAction(task)==="approve");
   const canAcceptTask = task=>canWrite() && (typeof task.can_accept === "boolean" ? task.can_accept : canManageTask(task));
   const node = (tag,text="",className="")=>{const el=doc.createElement(tag);if(text)el.textContent=String(text);if(className)el.className=className;return el;};
   const field = (form,name)=>form.elements.namedItem(name);
@@ -170,15 +272,18 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
   const textarea = (name,placeholder,rows=3,maxLength=8000)=>{const el=node("textarea");Object.assign(el,{name,placeholder,rows,maxLength});return el;};
   const select = (name,options)=>{const el=node("select");el.name=name;for(const [value,text] of options){const option=node("option",text);option.value=value;el.append(option);}el.value=options[0]?.[0] || "";return el;};
   const check = (name,text,checked=false)=>{const control=input(name,{type:"checkbox"});control.checked=checked;const el=label(text,control);el.className="or-check";return {el,control};};
-  const badge = (value,text=statusLabel(value))=>{const el=node("span",text,"badge");if(["accepted","succeeded"].includes(value))el.classList.add("good");if(PLAN_STATES.has(value) || REVIEW_STATES.has(value) || value==="waiting_approval")el.classList.add("wait");if(["failed","uncertain","rejected","revoked"].includes(value))el.classList.add("bad");return el;};
-  const when = value=>{if(!value)return "";const date=new Date(typeof value === "string" && !/^\d+(\.\d+)?$/.test(value)?value:Number(value)*(Number(value)>1e12?1:1000));return Number.isNaN(date.getTime())?"":date.toLocaleString("zh-CN",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});};
+  const badge = (value,text=statusLabel(value))=>{const el=node("span",text,"badge");if(["accepted","succeeded"].includes(value))el.classList.add("good");if(PLAN_STATES.has(value) || REVIEW_STATES.has(value) || value==="waiting_approval")el.classList.add("wait");if(["failed","uncertain","rejected","revoked","execution_risk","execution_timeout"].includes(value))el.classList.add("bad");return el;};
+  const when = value=>{if(!value)return "";const date=new Date(typeof value === "string" && !/^\d+(\.\d+)?$/.test(value)?value:Number(value)*(Number(value)>1e12?1:1000));return Number.isNaN(date.getTime())?"":date.toLocaleString(locale,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});};
   const agentName = id=>state.agents.find(agent=>agent.id===id)?.name || "已连接的 Agent";
   const agentById = id=>state.agents.find(agent=>agent.id===id);
   const agentForStep = step=>step.agent_name ? {...agentById(step.agent_id),name:step.agent_name,kind:step.agent_kind,owner_id:step.agent_owner_id,shared_environment:step.shared_environment} : agentById(step.agent_id);
   const stepAgentName = step=>agentForStep(step)?.name || "已连接的 Agent";
   const nativeShared = agent=>Boolean(agent && (agent.shared_environment || agent.kind==="grok"));
-  const taskLabel = task=>task.thread?.phase ? (task.thread.archived ? "已收起" : task.thread.label) : task.state==="waiting_input" && !(task.questions || []).some(question=>question.state==="open") ? "等待 Agent 继续" : statusLabel(task.state);
-  const choicesSignature = ()=>JSON.stringify(state.agents.map(agent=>[agent.id,agent.name,agent.kind,agent.state,agent.revoked_at,agent.shared_environment,agent.wake_mode]));
+  const taskLabel = task=>deliveryOf(task) ? threadOf(task,locale).label
+    : task.thread?.phase ? (task.thread.archived ? t("archived") : task.thread.label)
+    : task.state==="waiting_input" && !(task.questions || []).some(question=>question.state==="open") ? "等待 Agent 继续" : statusLabel(task.state);
+  const actorName = id=>id===context().me?.principal?.id ? t("me") : state.members.find(member=>(member.principal_id || member.id)===id)?.display_name || t("member");
+  const choicesSignature = ()=>JSON.stringify(state.agents.map(agent=>[agent.id,agent.name,agent.kind,agent.state,agent.revoked_at,agent.shared_environment,agent.wake_mode,agent.generation,agent.capabilities,agent.availability]));
   const snoozed = task=>Number(task.thread?.snoozed_until || 0)>Date.now()/1000;
   const memberName = id=>id===context().me?.principal?.id ? "我" : state.members.find(member=>(member.principal_id || member.id)===id)?.display_name || "其他项目成员";
   const editing = root=>Boolean(root?.querySelector('form[data-dirty="1"],form[data-busy="1"]') || (root?.contains(doc.activeElement) && doc.activeElement?.closest("form")));
@@ -191,16 +296,39 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     else if(error?.status === 0 || error instanceof TypeError)notice(write ? "没收到服务器的回复，操作可能已经生效，请刷新看看。" : "连不上服务器，请稍后刷新。",true);
     else notice(error?.status ? "没有成功，请检查填写的内容后重试。" : error?.message || "没有成功，请稍后重试。",true);
   }
-  function action(button,handler) {
+  // A detached form cannot post after a switch, and two controls cannot decide the same task at once.
+  // 切换后旧表单不能再提交，同一任务的多个控件也不能同时作决定。
+  async function decide(task, path, body, message) {
+    if (state.task!==task || state.taskId!==task.id || key()!==renderedContext || !canWrite() || writing) throw interrupted();
+    if(refreshRequired){notice(t("refreshBefore"),true);return;}
+    const pending={};
+    writing=pending;
+    try {
+      await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/${path}`,{method:"POST",body});
+      timeline=null;
+      notice(message);
+      await loadTasks(state.task===task);
+    } catch(error) {
+      // A lost reply cannot safely be repeated until the current decision has been read again.
+      // 回包丢失时，先重新读取当前可用的操作，不能重复发送。
+      if(state.task===task && key()===renderedContext && (error?.status===0 || error instanceof TypeError || error?.status>=500)) {
+        refreshRequired=true;previousDetail="";
+      }
+      throw error;
+    } finally {
+      if(writing===pending)writing=null;
+    }
+  }
+  function action(button,handler,write=true) {
     button.type="button";
     button.addEventListener("click",async()=>{
       if(button.disabled)return;
       const before=key();button.disabled=true;
-      try{await handler();}catch(error){if(before===key()){reportError(error,true);if(error?.status===409 && state.taskId)await loadTask(true).catch(()=>{});}}
+      try{await handler();}catch(error){if(before===key()){reportError(error,write);if(error?.status===409 && state.taskId)await loadTask(true).catch(()=>{});}}
       finally{button.disabled=false;}
     });return button;
   }
-  function bind(form,handler) {
+  function bind(form,handler,after) {
     form.addEventListener("input",()=>{if(!form.dataset.busy){form.dataset.dirty="1";delete form.dataset.requestId;}});
     form.addEventListener("submit",async event=>{
       event.preventDefault();if(form.dataset.busy)return;
@@ -209,7 +337,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       controls.forEach(el=>el.disabled=true);
       try{await handler(form);delete form.dataset.dirty;}
       catch(error){if(before===key()){reportError(error,true);if(error?.status===409 && state.taskId)await loadTask(true).catch(()=>{});}}
-      finally{delete form.dataset.busy;controls.forEach((el,i)=>el.disabled=disabled[i]);}
+      finally{delete form.dataset.busy;controls.forEach((el,i)=>el.disabled=disabled[i]);after?.();}
     });
   }
   function disclosure(title,text) {const details=node("details","","or-disclosure");details.append(node("summary",title),node("p",text,"hint"));return details;}
@@ -261,9 +389,10 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
 
   function clear() {
     state.generation++;state.agentsRead++;state.tasksRead++;state.detailRead++;
+    timeline=null;focusTarget=null;titleNode=null;writing=null;renderedContext="";previousDetail="";summaries=true;refreshRequired=false;unresolvedPlan=null;opened.clear();stepDrafts.clear();
     state.filter="all";state.agents=[];state.members=[];state.lastTasks=[];state.task=null;state.taskId=null;state.steps=[];state.agentFormBuilt=false;state.taskFormBuilt=false;state.taskAgentsSignature="";state.connections.clear();state.openConnections.clear();state.progress.clear();state.occupancies.clear();state.openOccupancies.clear();
     for(const id of ["agents-list","agent-create-content","collaboration-compose-content","collaboration-list","collaboration-detail","thread-filter"])get(id)?.replaceChildren();
-    if(get("collaboration-detail"))get("collaboration-detail").hidden=true;
+    if(detail()){detail().hidden=true;detail().onkeydown=null;}
     if(get("agent-create"))get("agent-create").open=false;
     if(get("agent-create-summary"))get("agent-create-summary").textContent="连接 Agent";
     if(get("collaboration-compose"))get("collaboration-compose").open=false;
@@ -430,7 +559,8 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       const choice=check("allowed_actor_ids",member.display_name || "项目成员",editAgent?.allowed_actor_ids?.includes(id));choice.control.value=id;sharing.append(choice.el);members++;
     }
     if(!members)sharing.append(node("p","当前空间没有其他可授权成员。","hint"));
-    form.append(sharing);
+    const declarations=agentDeclarations(doc,editAgent?.capabilities);
+    form.append(sharing,declarations.element);
     let envDetails=null;
     if(isAdmin()) {
       envDetails=node("details","","or-disclosure");envDetails.append(node("summary","已配置 Grok Routine？填写服务器环境变量名"));
@@ -463,36 +593,88 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       const secret_env=isAdmin() && kind.value==="grok" ? secretReferences(field(form,"webhook_url_env").value,field(form,"webhook_key_env").value) : {};
       if(mode.value==="grok_routine" && (!secret_env.webhook_url || !secret_env.webhook_key))throw new Error("请填写 Routine 网址和认证密钥对应的环境变量名，或改用手动领取。");
       const allowed_actor_ids=[...form.elements].filter(el=>el.name==="allowed_actor_ids" && el.checked).map(el=>el.value);
-      const body={name:name.value.trim(),kind:kind.value,allowed_actor_ids,shared_environment:shared.control.checked,capabilities:editAgent?.capabilities || [],secret_env,wake_mode:mode.value};
+      const body={name:name.value.trim(),kind:kind.value,allowed_actor_ids,shared_environment:shared.control.checked,capabilities:declarations.read(),secret_env,wake_mode:mode.value};
       const data=await request(editAgent ? `/api/v4/agents/${encodeURIComponent(editAgent.id)}` : "/api/v4/agents",{method:editAgent ? "PATCH" : "POST",body});
       if(!editAgent)secretDialog(data,data.agent || body);get("agent-create").open=false;state.agentFormBuilt=false;await loadAgents();notice(editAgent ? "连接已更新，旧计划已失效。" : "连接已保存。在助手那边配好以后就能领取任务。");
     });root.append(form);
   }
 
+  async function readQueue() {
+    if(summaries) {
+      try{return await request("/api/v4/tasks?view=summary");}
+      catch(error) {
+        // A legacy server may reject the optional parameter. Never retry access or network failures.
+        // 旧版服务器可能拒绝可选参数。鉴权或网络异常不降级重试。
+        if(![400,404,422].includes(error?.status))throw error;
+        summaries=false;
+      }
+    }
+    return request("/api/v4/tasks");
+  }
+  // Keep drafts across ordinary progress, but drop an obsolete decision with its old attempt.
+  // 普通进展不会抹掉草稿，旧执行或权限失效时撤下对应操作。
+  function lostDecision(task,listed) {
+    if(!task?.delivery)return false;
+    if(!deliveryOf(listed) || task.revision!==listed.revision || task.plan_hash!==listed.plan_hash
+      || (decisionOpen(task) && !decisionOpen(listed)) || (task.can_manage && !listed.can_manage)
+      || (task.can_approve && !listed.can_approve))return true;
+    for(const step of task.steps || []) {
+      const flags=["can_accept","can_reject","can_record_stop","can_confirm_stopped"].filter(key=>step[key]);
+      if(!flags.length)continue;
+      const current=listed.steps?.find(item=>item.id===step.id);
+      if(!current || flags.some(key=>!current[key]) || step.generation!==current.generation
+        || step.agent_generation!==current.agent_generation || step.agent_owner_id!==current.agent_owner_id
+        || currentAttempt(step)?.id!==(currentAttempt(current)?.id || current.current_attempt))return true;
+    }
+    return task.questions?.some(q=>canAnswer(task,q) && !listed.questions?.some(item=>item.id===q.id && item.state==="open"
+      && item.can_answer===true && item.attempt_id===q.attempt_id))
+      || task.wakes?.some(w=>w.can_confirm_stopped && !listed.wakes?.some(item=>item.id===w.id && item.can_confirm_stopped));
+  }
   async function loadTasks(force=false) {
     const serial=++state.tasksRead;
-    const [tasks,agents,members]=await Promise.all([request("/api/v4/tasks"),request("/api/v4/agents"),request("/api/v3/members")]);
+    const [tasks,agents,members]=await Promise.all([readQueue(),request("/api/v4/agents"),request("/api/v3/members")]);
     if(serial!==state.tasksRead)return;
     state.agents=agents.agents || [];state.members=members.members || [];
-    renderTaskList(tasks.tasks || []);
+    const previous=state.lastTasks.find(task=>task.id===state.taskId);
+    const currentList=(tasks.tasks || []).filter(task=>!task.space_id || task.space_id===context().space)
+      .map(task=>taskForRole(task,context().me?.role));
+    renderTaskList(currentList);
     get("collaboration-compose").hidden=!canWrite();
     if(!state.taskFormBuilt)renderTaskForm();
-    else if(state.taskAgentsSignature!==choicesSignature()) {
+    else if(state.taskAgentsSignature!==choicesSignature() && !get("collaboration-compose-content").querySelector("form")?.dataset.busy) {
       const form=get("collaboration-compose-content").querySelector("form");
-      const draft=form ? {title:field(form,"title").value,prompt:field(form,"prompt").value,acceptance:field(form,"acceptance").value,mode:field(form,"mode").value,timeout_s:field(form,"timeout_s").value,visibility:field(form,"space_visibility")?.checked,dirty:form.dataset.dirty,requestId:form.dataset.requestId} : null;
+      const draft=form ? {kind:field(form,"task_kind").value,maxCost:field(form,"max_cost").value,recent:field(form,"require_recent").checked,title:field(form,"title").value,prompt:field(form,"prompt").value,acceptance:field(form,"acceptance").value,mode:field(form,"mode").value,timeout_s:field(form,"timeout_s").value,visibility:field(form,"space_visibility")?.checked,dirty:form.dataset.dirty,requestId:form.dataset.requestId} : null;
       const count=state.steps.length;
       state.steps=state.steps.filter(step=>state.agents.some(agent=>agent.id===step.agent_id && !agent.revoked_at && agent.state!=="revoked"));
       if(draft && state.steps.length!==count)delete draft.requestId;
       renderTaskForm(draft);
     }
-    if(state.taskId && (force || !editing(get("collaboration-detail"))))await loadTask(force);
+    if(!state.taskId)return;
+    const current=state.lastTasks.find(task=>task.id===state.taskId);
+    if(!current){closeTask(false);return;}
+    const stale=lostDecision(state.task,current);
+    if(stale) {
+      renderedContext="";
+      if(!writing && editing(detail()))notice(t("decisionChanged"),true);
+    }
+    if(!force && !stale && !refreshRequired) {
+      if(editing(detail()))return;
+      // A summary is enough for an unchanged, settled task. Never substitute it for a detail.
+      // 已结束任务的摘要没变时保留详情，摘要本身不替代详情。
+      if(previousDetail && deliveryOf(current) && TASK_TERMINAL.has(current.state)
+          && JSON.stringify(previous)===JSON.stringify(current) && renderedContext===key())return;
+    }
+    await loadTask(force || stale || refreshRequired);
   }
   function renderFilter(counts,total) {
     const bar=get("thread-filter");
     const focused=bar.contains(doc.activeElement) ? doc.activeElement?.dataset?.filter : null;
     bar.hidden=!total;
     const buttons=[];
-    for(const [id,text] of THREAD_FILTERS) {
+    bar.setAttribute("aria-label",t("filter"));bar.lang=locale;
+    const order=counts.needs && state.lastTasks.some(deliveryOf) ? ["needs","all","archived"] : THREAD_FILTERS;
+    for(const id of order) {
+      const text=t(id);
       if(id!=="all" && !counts[id] && state.filter!==id)continue;
       const button=node("button",id==="all" ? text : `${text} ${counts[id]}`,state.filter===id ? "selected" : "");
       button.type="button";button.dataset.filter=id;button.setAttribute("aria-pressed",String(state.filter===id));
@@ -511,27 +693,28 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const focusedTask=root.contains(doc.activeElement) ? doc.activeElement?.closest("button")?.dataset.taskId : null;
     root.replaceChildren();
     for(const task of view.shown) {
-      const thread=threadOf(task),tone=toneOf(task,thread),progress=progressOf(task),who=whoOf(task),stamp=task.updated_at || task.created_at;
+      const thread=threadOf(task,locale),tone=toneOf(task,thread),progress=progressOf(task),who=whoOf(task,"agent",locale),stamp=task.updated_at || task.created_at;
       const button=node("button","","task-card");button.dataset.taskId=task.id;button.dataset.tone=tone;button.classList.toggle("selected",state.taskId===task.id);
       // A row says what the chat's task panel says, in the same words: where the task stands, who has it, how long ago.
       // 一行说的，和聊天里的任务面板说的一样，用的也是同样的话：任务处在哪、谁在做、多久以前。
       const copy=node("span","","task-copy"),sub=node("span","","task-sub");
       sub.append(node("span",taskLabel(task),"task-state"));
       if(who.label)sub.append(node("span",who.label,"task-who"));
-      if(task.visibility==="space")sub.append(node("span","项目可见"));
+      if(task.visibility==="space")sub.append(node("span",locale==="zh-CN" ? "项目可见" : t("space")));
       if(snoozed(task))sub.append(node("span","提醒推迟中"));
       const wake=(task.wakes || []).find(item=>item.claimed_at==null && ["failed","uncertain"].includes(item.state));if(wake)sub.append(node("span",wakeStatus(wake).label));
-      const ago=agoLabel(Number(stamp),Date.now()/1000) || when(stamp);if(ago)sub.append(node("span",ago,"task-when"));
+      const ago=(locale==="zh-CN" && agoLabel(Number(stamp),Date.now()/1000)) || when(stamp);if(ago)sub.append(node("span",ago,"task-when"));
       copy.append(node("strong",task.title || "协作任务","task-title"),sub);
-      if(progress.total>1)copy.append(createStepBar(doc,progress,"已验收"));
+      if(progress.total>1)copy.append(createStepBar(doc,progress,t("accepted"),locale));
       const said=thread.phase==="running" ? latestProgress(task) : "";if(said)copy.append(node("span",said,"task-progress"));
       button.append(createTaskGlyph(doc,tone),copy);
-      action(button,async()=>{
-        if(state.taskId===task.id && editing(get("collaboration-detail")))return;
-        if(state.taskId!==task.id && editing(get("collaboration-detail")) && !confirmAction("切换任务会丢弃尚未提交的回答，继续吗？"))return;
-        state.taskId=task.id;await loadTask(true);renderTaskList(tasks);
-        get("collaboration-detail").scrollIntoView?.({behavior:motionBehavior(),block:"nearest"});
-      });root.append(button);
+      button.lang=locale;
+      button.setAttribute("aria-controls","collaboration-detail");
+      button.setAttribute("aria-expanded",String(state.taskId===task.id));
+      const intent=nextAction(task);
+      if(intent)button.append(node("span",t(intent),"or-intent"));
+      action(button,()=>openTask(task.id),false);
+      root.append(button);
       if(focusedTask===task.id) button.focus?.({preventScroll:true});
     }
     if(tasks.length && !view.shown.length)root.append(node("p","任务都收起来了，在「已收起」里能找回。","empty"));
@@ -547,28 +730,142 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       root.append(empty);
     }
   }
+  // Only a deliberate preview sends the four selection criteria. Briefs stay in the form.
+  // 只在用户主动预览时提交四个选人条件，目标和指令留在表单中。
+  function routingEditor(form,manual,visibility,submit,draft) {
+    const scope=key(),live=()=>scope===key() && canWrite() && get("collaboration-compose-content").contains(form);
+    const flow=select("task_kind",["manual",...Object.keys(ASSIGNMENTS)].map(id=>[id,t(id)]));
+    const limit=select("max_cost",["any",...COST_TIERS].map(id=>[id,t(id)]));
+    const recent=check("require_recent",t("requireRecent"),draft?.recent);
+    if(draft){flow.value=draft.kind;limit.value=draft.maxCost;}
+    const panel=node("div","","or-routing"),filters=node("div","","or-route-filters"),buttons=node("div","","actions");
+    const status=node("p","","or-preview-status"),steps=node("div","","or-route-steps");
+    status.setAttribute("role","status");status.tabIndex=-1;
+    const preview=node("button",t("preview"),"primary"),choose=node("button",t("manual"),"ghost");
+    preview.type=choose.type="button";
+    buttons.append(preview,choose);filters.append(label(t("maxCost"),limit),recent.el);
+    panel.append(filters,buttons,status,steps);form.append(label(t("flow"),flow),manual,panel);
+    const policy=()=>({task_kind:flow.value,max_cost:limit.value,require_recent:recent.control.checked,visibility:visibility()});
+    const automatic=()=>flow.value!=="manual";
+    let serial=0,selection=null,edits=[];
+    function sync() {
+      submit.disabled=automatic() && !selection;
+      preview.className=selection ? "ghost" : "primary";
+      preview.textContent=t(selection || status.textContent ? "retryPreview" : "preview");
+      choose.hidden=!status.textContent && !selection;
+    }
+    function invalidate(message="") {
+      for(const {field,id} of edits)stepDrafts.set(id,field.value);
+      edits=[];selection=null;serial++;
+      steps.replaceChildren();status.textContent=message;status.hidden=!message;
+      preview.disabled=false;panel.setAttribute("aria-busy","false");
+      panel.hidden=!automatic();manual.hidden=automatic();sync();
+    }
+    function changed() {
+      if(!live())return;
+      const outdated=selection || preview.disabled;
+      delete form.dataset.requestId;form.dataset.dirty="1";
+      invalidate(automatic() && outdated ? t("previewChanged") : "");
+    }
+    for(const control of [flow,limit,recent.control])control.addEventListener("change",changed);
+    choose.addEventListener("click",()=>{flow.value="manual";changed();field(form,"mode").focus?.();});
+    const reasons=items=>Array.isArray(items) ? [...new Set(items.filter(id=>ROUTE_REASONS.has(id)))].map(id=>t(id)) : [];
+    function blocked(routing) {
+      const lines=[];
+      for(const role of ASSIGNMENTS[flow.value]) {
+        const why=reasons(routing.blocked_steps?.[role]);
+        if(why.length)lines.push([t(`specialty_${role}`),...why].join(" · "));
+      }
+      status.hidden=false;
+      status.textContent=[t("incomplete"),...(lines.length ? [] : reasons(routing.reasons))].join(" · ");
+      for(const line of lines)steps.append(node("p",line,"hint"));
+    }
+    function showStep(step,index) {
+      const id=step.id,row=node("section","","or-step-draft");
+      const heading=node("h3",`${index+1}. ${t(`specialty_${id}`)} · ${step.agent_name}`);
+      const mode=Object.hasOwn(WAKE_LABELS,step.wake_mode) ? t(WAKE_LABELS[step.wake_mode]) : t("unsupported_wake_mode");
+      const cost=COST_TIERS.includes(step.cost) ? t("costValue",t(step.cost)) : t("unknown_cost");
+      const kind=Object.hasOwn(AGENT_KINDS,step.agent_kind) ? AGENT_KINDS[step.agent_kind] : "";
+      const details=[kind!==step.agent_name && kind,cost,step.contact==="recent" ? t("recentContact") : t("no_recent_contact"),mode,
+        step.shared_environment && t("routeShared")];
+      row.append(heading,node("p",details.filter(Boolean).join(" · "),"or-route-facts"));
+      if(step.warnings?.includes("alternate_provider"))row.append(node("p",[t("alternate_provider"),...reasons(step.fallback_reasons)].join(" · "),"or-route-warning"));
+      if(index)row.append(node("p",t("handoff",t("step",index)),"or-dependency"));
+      const instruction=textarea(`route_${id}`,"",2,3500);
+      instruction.value=stepDrafts.get(id) ?? t(`${id}Hint`);
+      instruction.setAttribute("aria-label",`${t(`specialty_${id}`)} · ${t("instruction")}`);
+      instruction.addEventListener("input",()=>{if(live())stepDrafts.set(id,instruction.value);delete form.dataset.requestId;});
+      edits.push({field:instruction,id});
+      row.append(label(t("instruction"),instruction));steps.append(row);
+    }
+    preview.addEventListener("click",async()=>{
+      if(!live() || !automatic() || preview.disabled || form.dataset.busy)return;
+      delete form.dataset.requestId;
+      invalidate(t("preparing"));preview.disabled=true;panel.setAttribute("aria-busy","true");
+      const turn=serial,body=policy();
+      try {
+        const {routing}=await request("/api/v4/routing/preview",{method:"POST",body});
+        if(turn!==serial || !live())return;
+        if(!Object.entries(body).every(([k,v])=>policy()[k]===v)){invalidate(t("previewChanged"));return;}
+        if(Array.isArray(routing?.steps) && !routing.steps.length)blocked(routing);
+        else if(matchesPreview(routing,body)) {
+          routing.steps.forEach(showStep);
+          selection=routing;status.textContent=t("previewReady",edits.length);
+        } else status.textContent=t("previewUnavailable");
+      } catch(error) {
+        if(turn!==serial || !live() || error?.name==="AbortError")return;
+        status.textContent=t([401,403].includes(error?.status) ? "previewDenied" : "previewUnavailable");
+      } finally {
+        if(turn===serial && live()){
+          preview.disabled=false;panel.setAttribute("aria-busy","false");sync();
+          status.focus?.({preventScroll:true});status.scrollIntoView?.({block:selection ? "start" : "nearest",behavior:motionBehavior()});
+        }
+      }
+    });
+    function propose(fields,requestId) {
+      if(!live())throw interrupted();
+      if(!automatic())return buildCollaborationTask(fields,requestId);
+      const conditions=policy();
+      if(!selection)throw new Error(status.textContent || t("preview"));
+      if(!matchesPreview(selection,conditions)){invalidate(t("previewChanged"));throw new Error(t("previewChanged"));}
+      const steps=selection.steps.map((step,index)=>({agent_id:step.agent_id,instruction:edits[index].field.value}));
+      const body=buildCollaborationTask({...fields,mode:"parallel",steps},requestId);
+      body.steps.forEach((step,index)=>{
+        const selected=selection.steps[index];
+        step.id=selected.id;step.depends_on=[...selected.depends_on];
+      });
+      body.routing={...conditions,preview_id:selection.preview_id};
+      return body;
+    }
+    invalidate(automatic() ? t("previewChanged") : "");
+    return {propose,changed,sync,stale(){invalidate(t("previewChanged"));status.focus?.();}};
+  }
+
   function renderTaskForm(draft=null) {
     state.taskFormBuilt=true;const root=get("collaboration-compose-content");root.replaceChildren();if(!canWrite())return;
     state.taskAgentsSignature=choicesSignature();
-    const form=node("form");form.id="collaboration-task-form";
-    const title=input("title",{required:true,maxLength:200,placeholder:"例如：研究竞品并给出产品建议"});
-    const prompt=textarea("prompt","写明目标和背景资料，会发给每个选中的 Agent。",5,12000);prompt.required=true;
-    const acceptance=textarea("acceptance","想要什么样的结果，一句话就行；不填也可以。",3,4000);
-    form.append(label("任务名称",title),label("目标与外发内容（最多 12000 字符）",prompt),label("预期结果（选填，最多 4000 字符）",acceptance));
-    const mode=select("mode",[["parallel","并行研究 · 各自独立完成"],["sequential","按顺序接力 · 前一步验收后继续"],["research_then_synthesis","并行后汇总 · 最后一个 Agent 汇总成果"]]);
-    form.append(label("协作方式",mode));
-    const choices=node("div","","or-agent-choices"),steps=node("div","","or-selected-steps");
-    const choicesSection=node("fieldset","","or-fieldset");choicesSection.append(node("legend","选择参与的 Agent（最多 16 个）"),choices);
-    const available=state.agents.filter(agent=>!agent.revoked_at && agent.state !== "revoked");
+    const summary=get("collaboration-compose").querySelector("summary > span");
+    if(summary)summary.textContent=t("compose");
+    const form=node("form");form.id="collaboration-task-form";form.lang=locale;
+    const title=input("title",{required:true,maxLength:200});
+    const prompt=textarea("prompt","",3,12000);prompt.required=true;
+    const acceptance=textarea("acceptance","",2,4000);
+    const visibility=check("space_visibility",t("share"));
+    const timeout=select("timeout_s",[["3600",t("hours",1)],["21600",t("hours",6)],["86400",t("hours",24)],["604800",t("days",7)]]);
+    const mode=select("mode",[["parallel",t("parallel")],["sequential",t("sequence")],["research_then_synthesis",t("synthesis")]]);
+    const manual=node("div","","or-manual"),choices=node("div","","or-agent-choices"),steps=node("div","","or-selected-steps");
+    const choicesSection=node("fieldset","","or-fieldset");choicesSection.append(node("legend",t("participants")),choices);
+    const available=state.agents.filter(agent=>!agent.revoked_at && agent.state!=="revoked");
     if(!available.length) {
-      choices.append(node("p","当前没有可用的 Agent 连接。","hint"));
-      choices.append(action(node("button","去连接 Agent","ghost"),async()=>onOpenAgents?.()));
+      choices.append(node("p",t("no_authorized_agent"),"hint"));
+      choices.append(action(node("button",t("connect"),"ghost"),async()=>onOpenAgents?.()));
     }
     for(const agent of available) {
       const selected=check("selected_agent",agent.name,state.steps.some(step=>step.agent_id===agent.id));selected.control.value=agent.id;
-      const meta=node("span",`${AGENT_KINDS[agent.kind] || "Agent"} · 所有者：${memberName(agent.owner_id)}`,"hint");selected.el.append(meta);
+      const meta=node("span",[AGENT_KINDS[agent.kind] || "Agent",t("owner",actorName(agent.owner_id))].join(" · "),"hint");selected.el.append(meta);
       selected.control.addEventListener("change",()=>{
-        if(selected.control.checked && state.steps.length>=16){selected.control.checked=false;notice("每项任务最多选择 16 个 Agent。",true);return;}
+        if(!root.contains(form))return;
+        if(selected.control.checked && state.steps.length>=16){selected.control.checked=false;notice(t("tooMany"),true);return;}
         if(selected.control.checked)state.steps.push({agent_id:agent.id,instruction:""});else state.steps=state.steps.filter(step=>step.agent_id!==agent.id);
         delete form.dataset.requestId;form.dataset.dirty="1";renderSelectedSteps();
       });choices.append(selected.el);
@@ -578,196 +875,520 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       state.steps.forEach((step,index)=>{
         const row=node("section","","or-step-draft"),header=node("div","","or-card-heading");
         const synthesis=mode.value==="research_then_synthesis" && index===state.steps.length-1;
-        header.append(node("h3",`${index+1}. ${agentName(step.agent_id)}${synthesis ? " · 负责汇总" : ""}`));
-        if(mode.value!=="parallel" && index>0)header.append(action(node("button","上移","ghost or-small"),async()=>{[state.steps[index-1],state.steps[index]]=[state.steps[index],state.steps[index-1]];delete form.dataset.requestId;renderSelectedSteps();}));
+        header.append(node("h3",`${index+1}. ${agentName(step.agent_id)}${synthesis ? " · "+t("specialty_synthesis") : ""}`));
+        if(mode.value!=="parallel" && index>0)header.append(action(node("button",t("moveUp"),"ghost or-small"),async()=>{[state.steps[index-1],state.steps[index]]=[state.steps[index],state.steps[index-1]];delete form.dataset.requestId;renderSelectedSteps();}));
         row.append(header);
-        const instruction=textarea(`instruction_${index}`,"可选：这个 Agent 特别负责什么",2,3500);instruction.value=step.instruction;
-        instruction.addEventListener("input",()=>{step.instruction=instruction.value;delete form.dataset.requestId;});row.append(label("本步骤要求",instruction));
-        if(mode.value==="sequential" && index>0)row.append(node("p",`在 ${agentName(state.steps[index-1].agent_id)} 的成果通过验收后领取；会接收前序成果。`,"hint"));
-        if(synthesis)row.append(node("p","负责汇总前面所有 Agent 的成果；全部前序验收通过后领取，并接收这些成果。","hint"));
+        const instruction=textarea(`instruction_${index}`,"",2,3500);instruction.value=step.instruction;
+        instruction.addEventListener("input",()=>{step.instruction=instruction.value;delete form.dataset.requestId;});row.append(label(t("instruction"),instruction));
+        if(mode.value==="sequential" && index>0)row.append(node("p",t("handoff",agentName(state.steps[index-1].agent_id)),"hint"));
+        if(synthesis)row.append(node("p",t("handoffAll"),"hint"));
         steps.append(row);
       });
     }
     mode.addEventListener("change",()=>{delete form.dataset.requestId;renderSelectedSteps();});
-    form.append(choicesSection,steps,node("p","提交后会生成计划，批准后才开始派发。","hint"));
-    const visibility=check("space_visibility","项目成员可查看此任务（默认仅自己可见）");
-    if(context().me?.spaces?.find(space=>space.id===context().space)?.kind==="project")form.append(visibility.el);
-    const timeout=select("timeout_s",[["3600","1 小时"],["21600","6 小时"],["86400","24 小时"],["604800","7 天"]]);form.append(label("等待与执行期限",timeout));
-    if(draft){title.value=draft.title;prompt.value=draft.prompt;acceptance.value=draft.acceptance;mode.value=draft.mode;timeout.value=draft.timeout_s;visibility.control.checked=Boolean(draft.visibility);if(draft.dirty)form.dataset.dirty=draft.dirty;if(draft.requestId)form.dataset.requestId=draft.requestId;}renderSelectedSteps();
-    const submit=node("button","生成待确认计划","primary");submit.type="submit";form.append(submit);
+    if(draft) {
+      title.value=draft.title;prompt.value=draft.prompt;acceptance.value=draft.acceptance;mode.value=draft.mode;
+      timeout.value=draft.timeout_s;visibility.control.checked=Boolean(draft.visibility);
+      if(draft.dirty)form.dataset.dirty=draft.dirty;
+      if(draft.requestId)form.dataset.requestId=draft.requestId;
+    }
+    renderSelectedSteps();
+    const submit=node("button",t("createPlan"),"primary");submit.type="submit";
+    manual.append(label(t("mode"),mode),choicesSection,steps);
+    form.append(label(t("title"),title),label(t("brief"),prompt),label(t("criteria"),acceptance));
+    const settings=node("div","","or-route-filters");settings.append(label(t("limit"),timeout));
+    if(context().me?.spaces?.find(space=>space.id===context().space)?.kind==="project")settings.append(visibility.el);
+    form.append(settings);
+    const scope=()=>visibility.control.checked?"space":"private";
+    const editor=routingEditor(form,manual,scope,submit,draft);
+    visibility.control.addEventListener("change",editor.changed);
+    // Keep one unresolved request outside the live form. Re-previewing and rebuilding the
+    // recipient list can replace controls, but cannot turn a lost reply into a second plan.
+    // 只在本空间内存里保留未确认的请求，重新预览或刷新助手不能把丢包变成重复建单。
+    const identity=key(),uncertain=()=>unresolvedPlan?.identity===identity ? unresolvedPlan : null;
+    const warning=node("p",t("unconfirmedPlan"),"or-attention");
+    warning.setAttribute("role","alert");
+    const lookup=node("button",t("findPlan"),"ghost");lookup.type="button";
+    form.append(node("p",t("planOnly"),"hint"),warning,lookup,submit);
+    function sync() {
+      editor.sync();warning.hidden=lookup.hidden=!uncertain();
+      submit.textContent=t(uncertain() ? "checkPlan" : "createPlan");
+    }
+    sync();
+    async function saved(task,found=false,keepDraft=false) {
+      unresolvedPlan=null;delete form.dataset.requestId;
+      if(!keepDraft) {
+        state.steps=[];stepDrafts.clear();state.taskFormBuilt=false;
+        get("collaboration-compose").open=false;root.replaceChildren();
+      }
+      state.taskId=task.id;
+      notice(t(found ? "foundPlan" : "planSaved"));await loadTasks(true);
+      titleNode?.focus?.({preventScroll:true});titleNode?.scrollIntoView?.({block:"start",behavior:motionBehavior()});
+    }
+    function proposal(id) {
+      return editor.propose({title:title.value,prompt:prompt.value,acceptance:acceptance.value,mode:mode.value,
+        steps:state.steps,visibility:scope(),timeout_s:timeout.value,locale},id);
+    }
+    // A successful HTTP status alone does not identify a plan. Cross-check both direct
+    // receipts and list entries against the request and the active account and space.
+    // HTTP 成功不代表收到本次建单的回执。直接响应和列表记录都要核对请求、本人及空间。
+    const receipt=(task,id)=>resourceId(task?.id) && task.request_id===id && task.space_id===context().space
+      && task.actor_id===context().me?.principal?.id;
+    async function originalPlan(pending) {
+      const queue=await readQueue();
+      if(!root.contains(form) || key()!==identity || pending!==uncertain())throw interrupted();
+      if(!Array.isArray(queue?.tasks))throw new Error(t("unconfirmedPlan"));
+      return queue.tasks.find(item=>receipt(item,pending.id));
+    }
+    let checking=false;
+    lookup.addEventListener("click",async()=>{
+      const pending=uncertain();
+      if(!pending || lookup.disabled || form.dataset.busy || !root.contains(form) || identity!==key())return;
+      checking=lookup.disabled=true;
+      try {
+        const original=await originalPlan(pending);
+        if(!original){notice(t("missingPlan"),true);return;}
+        let changed=true;
+        try{changed=JSON.stringify(proposal(pending.id))!==pending.body;}catch{/* A new preview may be required. 预览可能已失效。 */}
+        await saved(original,true,changed);
+      }catch(error){if(identity===key())reportError(error);}
+      finally{checking=lookup.disabled=false;sync();}
+    });
     bind(form,async()=>{
-      if(!form.dataset.requestId)form.dataset.requestId=randomUUID();
-      const body=buildCollaborationTask({title:title.value,prompt:prompt.value,acceptance:acceptance.value,mode:mode.value,steps:state.steps,visibility:visibility.control.checked?"space":"private",timeout_s:timeout.value},form.dataset.requestId);
-      const data=await request("/api/v4/tasks",{method:"POST",body});const task=data.task || data;
-      state.taskId=task.id;state.steps=[];state.taskFormBuilt=false;get("collaboration-compose").open=false;
-      notice("计划已保存，批准后开始派发。");await loadTasks(true);
-    });root.append(form);
+      if(!root.contains(form) || key()!==identity || !canWrite())throw interrupted();
+      const pending=uncertain();
+      form.dataset.requestId=pending?.id || form.dataset.requestId || randomUUID();
+      const body=proposal(form.dataset.requestId);
+      if(pending) {
+        // While the lookup is pending, only its own read may settle the proposal.
+        // 独立核对尚未完成时不能再提交。
+        if(checking)throw interrupted();
+        const original=await originalPlan(pending);
+        const changed=pending.body!==JSON.stringify(body);
+        if(original)return saved(original,true,changed);
+        if(changed) {
+          if(confirmAction(t("changedPlan"))){unresolvedPlan=null;delete form.dataset.requestId;}
+          return;
+        }
+      }
+      let data;
+      try {
+        data=await request("/api/v4/tasks",{method:"POST",body});
+        if(!root.contains(form) || key()!==identity)throw interrupted();
+        const task=data?.task ?? data;
+        if(!receipt(task,body.client_request_id))throw Object.assign(new Error(t("unconfirmedPlan")),{status:0});
+      }catch(error){
+        if(identity!==key() || !root.contains(form))throw interrupted();
+        if(body.routing && error?.status===409){editor.stale();throw new Error(t("previewChanged"));}
+        if(error?.status===0 || error instanceof TypeError || error?.status>=500) {
+          unresolvedPlan={identity,id:body.client_request_id,body:JSON.stringify(body)};
+        }
+        throw error;
+      }
+      await saved(data.task ?? data);
+    },sync);root.append(form);
+  }
+  // A link from chat only selects a row already returned for this principal and space.
+  // 对话链接只能定位当前用户、当前空间列表里已有的任务。
+  async function openTask(id,{timeline:showHistory=false}={}) {
+    const listed=state.lastTasks.find(task=>task.id===id);
+    if(!listed || writing)return false;
+    if(editing(detail()) && (state.taskId===id || !confirmAction("切换任务会丢弃尚未提交的内容，继续吗？")))return false;
+    if(state.taskId!==id) {
+      closeTask(false);
+      if(listed.thread?.archived)state.filter="archived";
+      else if(state.filter==="archived")state.filter="all";
+    }
+    state.taskId=id;
+    if(showHistory)opened.set("timeline",true);
+    try {
+      if(!await loadTask(true) || state.taskId!==id)return false;
+    } catch(error) {
+      if(state.taskId===id)closeTask(false);
+      throw error;
+    }
+    renderTaskList(state.lastTasks);
+    const target=(showHistory && detail().querySelector(".or-timeline > summary")) || focusTarget || titleNode;
+    target?.focus?.({preventScroll:true});
+    target?.scrollIntoView?.({behavior:motionBehavior(),block:target===titleNode ? "start" : "center"});
+    return true;
+  }
+  function closeTask(restore=true) {
+    const root=detail(), id=state.taskId;
+    if(restore && (writing || (root.querySelector('form[data-dirty="1"],form[data-busy="1"]') && !confirmAction("关闭详情会放弃尚未提交的内容。继续吗？"))))return;
+    state.detailRead++;state.taskId=null;state.task=null;
+    timeline=null;focusTarget=null;titleNode=null;renderedContext="";previousDetail="";opened.clear();
+    root.onkeydown=null;root.replaceChildren();root.hidden=true;
+    if(!restore)return;
+    renderTaskList(state.lastTasks);
+    const previous=[...get("collaboration-list").children].find(button=>button.dataset.taskId===id);
+    (previous || get("thread-filter").querySelector('button[aria-pressed="true"]') || get("refresh-tasks"))?.focus?.();
   }
   async function loadTask(force=false) {
-    if(!state.taskId)return;
+    if(!state.taskId)return false;
     const id=state.taskId,serial=++state.detailRead;
     const saved=state.progress.get(id) || {cursor:0,items:[]};
+    const listed=state.lastTasks.find(task=>task.id===id);
+    const progress=!deliveryOf(listed);
     const [data,events]=await Promise.all([
       request(`/api/v4/tasks/${encodeURIComponent(id)}`),
-      request(`/api/v4/tasks/${encodeURIComponent(id)}/events?after=${saved.cursor}`).catch(error=>{if(error?.name==="AbortError" || [401,403].includes(error?.status))throw error;return null;}),
+      progress ? request(`/api/v4/tasks/${encodeURIComponent(id)}/events?after=${saved.cursor}`).catch(error=>{if(error?.name==="AbortError" || [401,403].includes(error?.status))throw error;return null;}) : null,
     ]);
-    if(id!==state.taskId || serial!==state.detailRead || (!force && editing(get("collaboration-detail"))))return;
+    if(id!==state.taskId || serial!==state.detailRead || (!force && editing(detail())))return false;
+    const task=taskForRole(data.task || data,context().me?.role);
+    if(task.id!==id || (task.space_id && task.space_id!==context().space))throw interrupted();
     if(events) {
-      const additions=(events.events || []).filter(event=>["worker.progress","worker.started","worker.checkpoint"].includes(event.event_type) && typeof event.data?.text==="string");
+      const additions=(events.events || []).filter(event=>["worker.progress","worker.started","worker.checkpoint"].includes(event.event_type) && typeof event.data?.text==="string" && (!event.task_id || event.task_id===id));
       const cursor=Number.isSafeInteger(events.cursor) && events.cursor>=saved.cursor ? events.cursor : saved.cursor;
       state.progress.set(id,{cursor,items:[...saved.items,...additions].slice(-50)});
       if(state.progress.size>10)state.progress.delete(state.progress.keys().next().value);
     }
-    renderTask(data.task || data);
+    const signature=JSON.stringify([task,state.progress.get(id)?.cursor,listed?.steps?.map(step=>step.progress_text),key(),choicesSignature(),state.members.map(member=>member.display_name)]);
+    if(force || signature!==previousDetail) {
+      renderTask(task);
+      previousDetail=signature;
+    }
+    return true;
+  }
+
+  function fold(id, title, initial=false) {
+    const pane=node("details","","or-disclosure"),summary=node("summary",title);
+    pane.append(summary);pane.open=opened.get(id) ?? initial;
+    pane.addEventListener("toggle",()=>{if(detail().contains(pane))opened.set(id,pane.open);});
+    return pane;
+  }
+  function target(task,action,step,element) {
+    if(nextAction(task)!==action || focusTarget || (step && task.delivery.step_id && task.delivery.step_id!==step.id))return;
+    focusTarget=element;
+    if(element.tagName!=="SUMMARY")element.tabIndex=-1;
   }
   function renderTask(task) {
-    state.task=task;state.taskId=task.id;
-    const root=get("collaboration-detail");root.replaceChildren();root.hidden=false;
+    const root=detail(),same=state.task?.id===task.id,held=same && root.contains(doc.activeElement);
+    if(!same){if(state.task)opened.clear();timeline=null;root.scrollTop=0;}
+    task=taskForRole(task,context().me?.role);
+    state.task=task;state.taskId=task.id;renderedContext=key();focusTarget=null;refreshRequired=false;
+    root.replaceChildren();root.hidden=false;root.lang=locale;
+    root.onkeydown=event=>{
+      if(event.key!=="Escape" || event.defaultPrevented || event.isComposing)return;
+      event.preventDefault();
+      const pane=event.target?.closest?.("details");
+      if(pane?.open && root.contains(pane)){pane.open=false;pane.children[0]?.focus?.();return;}
+      closeTask();
+    };
     const heading=node("div","","or-card-heading");
-    const close=action(node("button","返回列表","ghost detail-close"),async()=>{
-      if(root.querySelector('form[data-dirty="1"],form[data-busy="1"]') && !confirmAction("关闭详情会放弃尚未提交的内容。继续吗？"))return;
-      state.taskId=null;state.task=null;root.replaceChildren();root.hidden=true;renderTaskList(state.lastTasks);
-      const previous=[...get("collaboration-list").querySelectorAll("button")].find(button=>button.dataset.taskId===task.id);previous?.focus?.();
-    });
-    heading.append(node("h2",task.title || "协作任务"),close);
-    // An opened task gets the chip and the line of facts the chat's task panel gives it.
-    // 打开的任务，拿到的标签和那一行事实，和聊天里的任务面板给它的一样。
-    const thread=threadOf(task),nowSeconds=Date.now()/1000,who=whoOf(task);
+    const close=action(node("button",t("back"),"ghost detail-close"),()=>closeTask());
+    titleNode=node("h2",task.title || t("task"));titleNode.id="collaboration-title";titleNode.tabIndex=-1;
+    heading.append(titleNode,close);
+    const info=deliveryOf(task),thread=threadOf(task,locale),nowSeconds=Date.now()/1000,who=whoOf(task,"agent",locale);
     const meta=node("p","","task-detail-meta"),chip=node("span",taskLabel(task),"task-chip");chip.dataset.tone=toneOf(task,thread);meta.append(chip);
     const updated=agoLabel(Number(task.updated_at),nowSeconds),left=Number(task.deadline_at)-nowSeconds;
-    meta.append(node("span",[who.label,task.visibility==="space" ? "项目成员可查看" : "仅你可查看",updated && `更新于 ${updated}`,!TASK_TERMINAL.has(task.state) && left>0 ? `期限还剩 ${expiresIn(Number(task.deadline_at),nowSeconds)}` : ""].filter(Boolean).join(" · ")));
-    if(task.deadline_at)meta.title=`任务期限：${when(task.deadline_at)}`;
+    const timing=locale==="zh-CN" ? [updated && `更新于 ${updated}`,!TASK_TERMINAL.has(task.state) && left>0 ? `期限还剩 ${expiresIn(Number(task.deadline_at),nowSeconds)}` : ""] : [when(task.updated_at)];
+    meta.append(node("span",[(!info || task.steps?.length!==1) && who.label,t(task.visibility==="space" ? "space" : "private"),...timing].filter(Boolean).join(" · ")));
+    if(task.deadline_at)meta.title=when(task.deadline_at);
     root.append(heading,meta);
     const steps=task.steps || [],accepted=steps.filter(step=>step.state==="accepted").length;
-    root.append(node("p",`${accepted} / ${steps.length} 步已验收`,"muted"));
-    const progress=node("progress");progress.max=Math.max(steps.length,1);progress.value=accepted;progress.setAttribute("aria-label",`已验收 ${accepted} 步，共 ${steps.length} 步`);root.append(progress);
-    if(task.state==="uncertain" || steps.some(step=>step.state==="uncertain"))root.append(node("p","结果还没确认，请先到对应 Agent 那里看看。不会自动重派。","or-attention"));
+    const facts=planFacts(task,locale),count=t("progress",accepted,steps.length);
+    if(!info || steps.length>1) {
+      root.append(node("p",[facts.order,count].filter(Boolean).join(" · "),"or-count"));
+      const progress=node("progress");progress.max=Math.max(steps.length,1);progress.value=accepted;progress.setAttribute("aria-label",count);root.append(progress);
+    }
+    if(!info && (task.state==="uncertain" || steps.some(step=>step.state==="uncertain")))root.append(node("p","结果还没确认，请先到对应 Agent 那里看看。不会自动重派。","or-attention"));
     if(["cancel_requested","cancelling"].includes(task.state))root.append(node("p","取消请求已发出，仍在等待执行端确认停止。","or-attention"));
-    if(["waiting_claim","queued","approved"].includes(task.state))root.append(node("p","等待领取。手动模式需要你在对应 Agent 里启动领取。","hint"));
-    if(PLAN_STATES.has(task.state))renderPlanReview(root,task);
+    if(!info && ["waiting_claim","queued","approved"].includes(task.state))root.append(node("p","等待领取。手动模式需要你在对应 Agent 里启动领取。","hint"));
+    if(PLAN_STATES.has(task.state))target(task,"approve",null,titleNode);
+    if(info)renderTimeline(root,task);
+    for(const question of task.questions || [])if(question.state==="open")renderQuestion(root,task,question);
     for(const [index,step] of steps.entries())renderStep(root,task,step,index);
-    for(const question of task.questions || [])renderQuestion(root,task,question);
-    if(canManageTask(task) && !TASK_TERMINAL.has(task.state) && !["cancel_requested","cancelling"].includes(task.state)) {
-      const actions=node("div","","actions");actions.append(action(node("button","取消任务","ghost danger"),async()=>{
-        if(!confirmAction("取消这项任务？"))return;
-        await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/cancel`,{method:"POST",body:{}});notice("已提交取消。");await loadTasks(true);
+    for(const question of task.questions || [])if(question.state!=="open")renderQuestion(root,task,question);
+    if(PLAN_STATES.has(task.state) && decisionOpen(task))renderPlanReview(root,task);
+    if(canManageTask(task) && !TASK_TERMINAL.has(task.state) && !["cancel_requested","cancelling"].includes(task.state)
+      && task.desired_state!=="cancel" && !thread.archived) {
+      const actions=node("div","","actions");actions.append(action(node("button",t("cancel"),"ghost danger"),async()=>{
+        if(!canManageTask(task) || !confirmAction(t("cancelEffect")))return;
+        await decide(task,"cancel",{},t("cancelNotice"));
       }));root.append(actions);
     }
     renderThread(root,task);
+    if(held)titleNode.focus?.({preventScroll:true});
   }
+
+  // Read one cursor page only on demand. Events may contain arbitrary data; show known fields only.
+  // 用户展开后才按游标读取一页。事件可能包含任意数据，只展示已知字段。
+  function renderTimeline(root,task) {
+    const direct=nextAction(task)==="view_timeline";
+    const panel=fold("timeline",t("timeline"),direct);
+    panel.classList.add("or-timeline");
+    target(task,"view_timeline",null,panel.children[0]);
+    const content=node("div");panel.append(content);root.append(panel);
+    if(timeline && timeline.updated!==task.updated_at)timeline=null;
+    const page=timeline ||= {updated:task.updated_at,cursors:[0],index:0,events:null,more:false,loading:false,error:false};
+    function show() {
+      if(!root.contains(panel))return;
+      content.replaceChildren();content.setAttribute("aria-busy",String(page.loading));
+      if(page.error){
+        content.append(node("p",t("eventError"),"hint"),action(node("button",t("retry"),"ghost"),()=>read(page.index)));
+        return;
+      }
+      if(page.loading || !page.events)return;
+      const list=node("ol","","or-events");
+      for(const event of page.events) {
+        const row=node("li"),at=(task.steps || []).findIndex(step=>step.id===event.step_id);
+        const type=event.event_type, label=Object.hasOwn(EVENT_LABELS,type) ? t(EVENT_LABELS[type]) : t("event");
+        const time=node("span",when(event.created_at),"or-event-date");
+        row.append(time,node("span",[at>=0 ? t("step",at+1) : "",label].filter(Boolean).join(" · ")));
+        if(["worker.progress","worker.checkpoint","worker.started"].includes(type) && typeof event.data?.text==="string")row.append(node("p",event.data.text.slice(0,500),"or-prewrap"));
+        list.append(row);
+      }
+      content.append(list.children.length ? list : node("p",t("noEvents"),"hint"));
+      const nav=node("div","","actions");
+      if(page.index>0)nav.append(action(node("button",t("previous"),"ghost"),()=>read(page.index-1)));
+      if(page.more)nav.append(action(node("button",t("next"),"ghost"),()=>read(page.index+1)));
+      if(nav.children.length)content.append(nav);
+    }
+    async function read(index) {
+      if(page.loading || timeline!==page || !root.contains(panel))return;
+      const after=page.cursors[index];
+      if(content.contains(doc.activeElement))panel.children[0]?.focus?.({preventScroll:true});
+      page.index=index;page.loading=true;page.error=false;show();
+      try {
+        const data=await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/events?after=${after}`);
+        if(timeline!==page)return;
+        const events=Array.isArray(data.events) ? data.events : [];
+        page.events=events.filter(event=>event && (!event.task_id || event.task_id===task.id));
+        page.more=events.length>=100 && Number.isSafeInteger(data.cursor) && data.cursor>after;
+        if(page.more)page.cursors[index+1]=data.cursor;
+      } catch(error) {
+        if(timeline===page && error?.name!=="AbortError")page.error=true;
+      } finally {
+        page.loading=false;
+        if(timeline===page)page.show();
+      }
+    }
+    page.show=show;
+    panel.addEventListener("toggle",()=>{if(panel.open && !page.events && !page.error)void read(0);});
+    if(panel.open && !page.events && !page.error)void read(0);
+    else show();
+  }
+
   /**
    * What can be done with the thread itself: read its note, put it away, bring it back, quiet it.
    *
    * 线索本身能做什么：读它的笔记、收起来、再拿回来、让它安静。
    */
   function renderThread(root,task) {
-    const thread=threadOf(task),threadPath=`/api/v4/tasks/${encodeURIComponent(task.id)}`;
+    const thread=threadOf(task,locale);
     const actions=node("div","","actions or-thread");
     if(thread.note && onOpenNote)actions.append(action(node("button","在知识库里看这条线索","ghost"),()=>onOpenNote(thread.note)));
     if(canManageTask(task)) {
-      if(thread.archived)actions.append(action(node("button","放回列表","ghost"),async()=>{
-        await request(`${threadPath}/unarchive`,{method:"POST",body:{}});notice("放回列表了。");await loadTasks(true);
-      }));
-      else if(TASK_TERMINAL.has(task.state))actions.append(action(node("button","收起","ghost"),async()=>{
-        await request(`${threadPath}/archive`,{method:"POST",body:{}});notice("收起来了，在「已收起」里能找回。");await loadTasks(true);
-      }));
-      else if(thread.need && !snoozed(task))actions.append(action(node("button","先不提醒我","ghost"),async()=>{
-        await request(`${threadPath}/snooze`,{method:"POST",body:{hours:24}});notice("24 小时内不再提醒这件事。");await loadTasks(true);
-      }));
+      if(thread.archived)actions.append(action(node("button",t("restore"),"ghost"),()=>decide(task,"unarchive",{},"放回列表了。")));
+      else if(TASK_TERMINAL.has(task.state))actions.append(action(node("button",t("hide"),"ghost"),()=>decide(task,"archive",{},"收起来了，在「已收起」里能找回。")));
+      else if(thread.need && !snoozed(task))actions.append(action(node("button",t("later"),"ghost"),()=>decide(task,"snooze",{hours:24},"24 小时内不再提醒这件事。")));
     }
     if(snoozed(task))root.append(node("p",`提醒推迟到 ${when(thread.snoozed_until)}`,"hint"));
     if(actions.children.length)root.append(actions);
   }
   function renderPlanReview(root,task) {
-    const review=node("section","","or-plan-review");review.append(node("h3","确认这份派发计划"));
-    review.append(node("p","下面是每一步发给 Agent 的内容和预期结果。","hint"));
-    if(canApproveTask(task)) {
-      const form=node("form");
-      const approve=node("button","批准并派发","primary");approve.type="submit";form.append(approve);
-      bind(form,async()=>{
-        await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/approve`,{method:"POST",body:{revision:task.revision,plan_hash:task.plan_hash}});
-        notice("已批准，等 Agent 领取。");await loadTasks(true);
-      });review.append(form);
-    } else review.append(node("p","等待任务发起者批准。","hint"));
-    root.append(review);
+    if(!canApproveTask(task))return;
+    const review=node("section","","or-plan-review");
+    const form=node("form");
+    const approve=node("button",t("approveNow"),"primary");approve.type="submit";
+    form.append(node("p",t("approveEffect"),"hint"),approve);
+    bind(form,async()=>{
+      if(!canApproveTask(task))return;
+      await decide(task,"approve",{revision:task.revision,plan_hash:task.plan_hash},t("approvedNotice"));
+    });
+    review.append(form);root.append(review);
   }
   function renderStep(root,task,step,index) {
     const section=node("section","","or-step"),head=node("div","","or-card-heading");
+    section.dataset.tone=stepTone(step,task);
     const waitingDependency=["queued","ready","waiting_claim"].includes(step.state) && step.depends_on?.some(id=>(task.steps || []).find(prior=>prior.id===id)?.state!=="accepted");
     const waitingAgent=step.state==="waiting_input" && !(task.questions || []).some(question=>question.step_id===step.id && question.state==="open");
-    head.append(node("h3",`${index+1}. ${stepAgentName(step)}`),badge(waitingDependency ? "blocked" : step.state,waitingDependency ? statusLabel("blocked") : waitingAgent ? "等待 Agent 继续" : statusLabel(step.state)));section.append(head);
+    const label=step.delivery_stage ? stepLabel(step,task,locale) : waitingAgent ? "等待 Agent 继续" : stepLabel(step,task);
+    const single=task.steps?.length===1 && deliveryOf(task);
+    head.append(node("h3",single ? stepAgentName(step) : `${index+1}. ${stepAgentName(step)}`));
+    if(!single || step.delivery_stage!==single.stage)head.append(badge(step.delivery_stage || (waitingDependency ? "blocked" : step.state),label));
+    section.append(head);
     const agent=agentForStep(step);
-    if(agent)section.append(node("p",`${AGENT_KINDS[agent.kind] || "Agent"} · 所有者：${memberName(agent.owner_id)}`,"hint"));
-    if(!waitingDependency && ["waiting_claim","queued","ready"].includes(step.state) && agent)section.append(node("p",wakeDescription(agent),"hint"));
-    for(const wake of task.wakes || [])if(wake.step_id===step.id)renderWake(section,task,wake);
+    if(agent) {
+      const kind=AGENT_KINDS[agent.kind] || "Agent";
+      const owner=agent.owner_id && t("owner",actorName(agent.owner_id));
+      const facts=[agent.name!==kind && !(single && kind.endsWith(agent.name)) && kind,owner].filter(Boolean);
+      if(facts.length)section.append(node("p",facts.join(" · "),"hint"));
+    }
+    if(!waitingDependency && ["waiting_claim","queued","ready"].includes(step.state) && !TASK_TERMINAL.has(task.state)) {
+      if(!task.delivery && agent)section.append(node("p",wakeDescription(agent),"hint"));
+      else if(step.delivery_stage==="unclaimed") {
+        const mode=step.agent_wake_mode ?? (step.agent_generation!=null && agent?.generation===step.agent_generation ? agent.wake_mode : null);
+        if(Object.hasOwn(WAKE_LABELS,mode))section.append(node("p",t(WAKE_LABELS[mode]),"hint"));
+      }
+    }
+    for(const wake of task.wakes || [])if(wake.step_id===step.id)renderWake(section,task,step,wake);
     if(step.depends_on?.length) {
-      const prior=step.depends_on.map(id=>{const at=(task.steps || []).findIndex(item=>item.id===id);return at>=0?`第 ${at+1} 步`:"前序步骤";});
-      section.append(node("p",`依赖：${prior.join("、")}验收通过${step.required===false ? " · 可选步骤" : ""}`,"hint"));
+      const prior=step.depends_on.map(id=>(task.steps || []).findIndex(item=>item.id===id)).filter(at=>at>=0).map(at=>t("step",at+1));
+      if(prior.length)section.append(node("p",t("depends",prior.join(locale==="en" ? ", " : "、")),"or-dependency"));
     }
-    const plan=node("details","","or-disclosure");plan.open=PLAN_STATES.has(task.state);plan.append(node("summary","外发内容与预期结果"),node("p","外发内容","eyebrow"),node("pre",step.prompt || ""),...(step.acceptance ? [node("p","预期结果","eyebrow"),node("p",step.acceptance,"or-prewrap")] : []));section.append(plan);
-    const attempt=currentAttempt(step),result=step.result || attempt?.result;
+    const plan=fold(`plan:${step.id}`,t("plan"),PLAN_STATES.has(task.state));
+    plan.append(node("pre",step.prompt || ""),...(step.acceptance ? [node("p",t("expected"),"eyebrow"),node("p",step.acceptance,"or-prewrap")] : []));
+    section.append(plan);
+    const attempt=currentAttempt(step),receipt=evidenceOf(task,step);
+    const result=deliveryOf(task) ? (matchesAttempt(task,step) && attempt.result) : step.result || attempt?.result;
     const event=state.progress.get(task.id)?.items.findLast(item=>item.step_id===step.id && item.attempt_id===attempt?.id);
-    const message=event?.data.text || attempt?.progress_text || attempt?.progress?.message || step.progress_text;
-    if(typeof message==="string") {
-      section.append(node("p",`执行端进展${event?.created_at ? ` · ${when(event.created_at)}` : ""}`,"eyebrow"),node("p",message.length>500 ? `${message.slice(0,500)}…` : message,"or-prewrap"));
-      if(message.length>500){const complete=node("details","","or-disclosure");complete.append(node("summary","查看完整进展"),node("pre",message));section.append(complete);}
+    const recent=deliveryOf(task) && state.lastTasks.find(item=>item.id===task.id)?.steps?.find(item=>item.id===step.id);
+    const progress=recent && attempt && currentAttempt(recent)?.id===attempt.id ? recent.progress_text : "";
+    const message=progress || event?.data.text || attempt?.progress_text || attempt?.progress?.message || step.progress_text;
+    if(typeof message==="string" && !result) {
+      section.append(node("p",[t("progressText"),when(event?.created_at)].filter(Boolean).join(" · "),"eyebrow"),node("p",message.length>500 ? `${message.slice(0,500)}…` : message,"or-prewrap"));
+      if(message.length>500){const complete=fold(`message:${step.id}`,"查看完整进展");complete.append(node("pre",message));section.append(complete);}
     }
-    if(result) {
-      section.append(node("h3","提交的成果"),node("pre",typeof result==="string" ? result : result.text || result.summary || "已提交文件。","or-result"));
-      if(result.outcome==="failed")section.append(node("p","执行端报告没有完成。","or-attention"));
-      if(result.artifacts?.length) {
-        const files=node("div","","or-files");
-        for(const artifact of result.artifacts) {
-          const path=artifactPath(artifact),name=artifact.name || artifact.filename || "成果文件";
-          if(path && downloadArtifact)files.append(action(node("button",`下载 ${name}`,"ghost or-file"),async()=>downloadArtifact(path,name)));
-          else files.append(node("p",`${name} · 文件暂不可下载`,"hint"));
-        }section.append(files);
-      }
-      if(REVIEW_STATES.has(step.state) && canManageTask(task) && attempt?.id) {
-        const actions=node("div","","actions");if(canAcceptTask(task) && result.outcome==="succeeded" && attempt.result_eligible!==false)actions.append(action(node("button","验收通过","primary"),async()=>{
-          await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/accept`,{method:"POST",body:{step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash}});notice("该步骤已验收。");await loadTasks(true);
-        }));section.append(actions);
-        const rejection=node("details","","or-disclosure");rejection.append(node("summary","不通过…"));const form=node("form"),reason=textarea("reason","说明哪里没做到位。",2,2000);reason.required=true;
-        // What a "no" does is said before it is pressed, in the words the decision card uses.
-        // 「不通过」会怎样，在按下之前就说清楚，用的是决定卡片里的那几句话。
-        const submit=node("button","确认不通过","danger");submit.type="submit";form.append(label("未通过的原因",reason),node("p",rejectImpact(task,step),"hint"),submit);
-        bind(form,async()=>{await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/reject`,{method:"POST",body:{step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash,reason:reason.value.trim()}});notice("已记为不通过。");await loadTasks(true);});rejection.append(form);section.append(rejection);
-      }
-    }
-    if(canWrite() && step.can_confirm_stopped && attempt?.id) {
-      const stopped=node("details","","or-disclosure");stopped.append(node("summary","确认已停止"),node("p","到对应 Agent 或电脑上停掉这次执行后，在这里释放占用。","hint"));
-      const form=node("form");
-      const submit=node("button","确认已停止","danger");submit.type="submit";form.append(submit);
-      bind(form,async()=>{
-        await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/stopped`,{method:"POST",body:{step_id:step.id,attempt_id:attempt.id,note:STOPPED_NOTE}});
-        notice("已释放占用。要继续的话，请新建一个计划。");await loadTasks(true);
-      });stopped.append(form);section.append(stopped);
-    }
-    if(["failed","rejected","revoked","expired","skipped"].includes(step.state) && !result)section.append(node("p","该步骤没有可验收成果。依赖它的后续步骤不会自动执行。","hint"));
+    if(result || receipt)renderResult(section,task,step,attempt,result,receipt);
+    if(step.rejection_reason)section.append(node("p",t("reason"),"eyebrow"),node("p",step.rejection_reason,"or-prewrap"));
+    if(matchesAttempt(task,step))renderStop(section,task,step,attempt);
+    if(!task.delivery && ["failed","rejected","revoked","expired","skipped"].includes(step.state) && !result)section.append(node("p","该步骤没有可验收成果。依赖它的后续步骤不会自动执行。","hint"));
     root.append(section);
   }
-  function renderQuestion(root,task,question) {
-    const section=node("section","","task-question");section.append(node("h3",question.state==="open" ? "需要你补充" : question.state==="answered" ? "已补充的信息" : "已关闭的问题"),node("p",question.text || question.question || ""));
-    if(question.state!=="open"){if(question.answer)section.append(node("p",question.answer,"or-prewrap"));if(question.state==="answered" && (task.steps || []).some(step=>step.id===question.step_id && step.state==="waiting_input"))section.append(node("p","回答已发送，等待执行端读取并继续。","hint"));root.append(section);return;}
-    if(!canManageTask(task)){section.append(node("p","等待任务发起者回答。","hint"));root.append(section);return;}
-    const form=node("form"),answer=question.choices?.length ? select("answer",[["","请选择"],...question.choices.map(choice=>[String(choice),String(choice)])]) : textarea("answer","补充的信息会发送给提出问题的 Agent。",3,8000);answer.required=true;
-    const submit=node("button","发送补充回答","primary");submit.type="submit";form.append(label("你的回答",answer),submit);
-    bind(form,async()=>{if(!answer.value.trim())throw new Error("请填写回答。");await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/questions/${encodeURIComponent(question.id)}/answer`,{method:"POST",body:{answer:question.choices?.length ? answer.value : answer.value.trim()}});notice("已发送补充回答。");await loadTasks(true);});section.append(form);root.append(section);
+  function renderResult(section,task,step,attempt,result,receipt) {
+    const allow=action=>canManageTask(task) && canReview(task,step,action,attempt) && (action!=="accept" || canAcceptTask(task));
+    const reviewing=allow("accept") || allow("reject"), info=deliveryOf(task);
+    const heading=info ? t(reviewing ? "reported" : "evidence") : "提交的成果";
+    const pane=fold(`result:${step.id}:${attempt?.id}`,heading,!info || reviewing || info.step_id===step.id || task.steps.length===1);
+    pane.classList.add("or-evidence");
+    target(task,reviewing ? "review_result" : "view_evidence",step,pane.children[0]);
+    if(info) {
+      const facts=[receipt?.late===true && t("late"),reportLabel(receipt || result,locale),
+        when(receipt?.received_at || attempt?.result_received_at),receipt?.artifact_count>0 && t("files",receipt.artifact_count)];
+      pane.append(node("p",facts.filter(Boolean).join(" · "),"or-receipt"));
+    }
+    const text=typeof result==="string" ? result : result?.text || result?.summary;
+    if(text) {
+      const body=node("pre",text,"or-result");body.tabIndex=0;body.dir="auto";body.setAttribute("aria-label",heading);pane.append(body);
+    } else if(!result?.artifacts?.length)pane.append(node("p",t("unavailable"),"hint"));
+    if(!info && result?.outcome==="failed")pane.append(node("p","执行端报告没有完成。","or-attention"));
+    if(Array.isArray(result?.artifacts) && result.artifacts.length) {
+      const files=node("div","","or-files");
+      for(const artifact of result.artifacts) {
+        if(!artifact)continue;
+        const path=artifactPath(artifact),name=artifact.name || artifact.filename || t("file");
+        if(path && downloadArtifact)files.append(action(node("button",t("download",name),"ghost or-file"),async()=>{
+          if(state.task===task && key()===renderedContext)await downloadArtifact(path,name);
+        }));
+        else files.append(node("p",`${name} · ${t("noDownload")}`,"hint"));
+      }
+      pane.append(files);
+    }
+    section.append(pane);
+    if(!reviewing)return;
+    const decision={step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash};
+    const actions=node("div","","actions or-review");
+    if(allow("accept"))actions.append(action(node("button",t("accept"),"primary"),async()=>{
+      if(allow("accept"))await decide(task,"accept",decision,t("acceptedNotice"));
+    }));
+    if(allow("reject")) {
+      const rejection=fold(`reject:${step.id}:${attempt.id}`,t("reject"));
+      const form=node("form"),reason=textarea("reason","",2,2000);reason.required=true;
+      const submit=node("button",t("rejectNow"),"danger");submit.type="submit";
+      form.append(label(t("reason"),reason),node("p",rejectImpact(task,step,locale),"hint"),submit);
+      bind(form,async()=>{
+        if(!allow("reject"))return;
+        if(!reason.value.trim())throw new Error(t("reason"));
+        await decide(task,"reject",{...decision,reason:reason.value.trim()},t("rejectedNotice"));
+      });
+      rejection.append(form);actions.append(rejection);
+    }
+    pane.append(actions);
   }
-  function renderWake(root,task,wake) {
-    const status=wakeStatus(wake);root.append(node("p",status.message,status.attention ? "or-attention" : "hint"));
-    if(!canWrite() || !wake.can_confirm_stopped)return;
-    const details=node("details","","or-disclosure");details.append(node("summary","确认触发已结束"),node("p","到远端确认这次触发没有执行或已经停掉后，在这里释放占用。","hint"));
+  function renderStop(section,task,step,attempt) {
+    const generation=Number.isSafeInteger(attempt.generation) && attempt.generation>0 ? t("generation",attempt.generation) : "";
+    if(attempt.stopped_at!=null) {
+      if(Number.isFinite(attempt.stopped_at) && attempt.stopped_at>0 && typeof attempt.stopped_by==="string" && attempt.stopped_by.trim()) {
+        const receipt=fold(`stop:${step.id}:${attempt.id}`,t("stopReceipt"));
+        receipt.append(node("p",[generation,t("recordedBy",actorName(attempt.stopped_by)),when(attempt.stopped_at)].filter(Boolean).join(" · "),"or-receipt"));
+        if(attempt.stop_note)receipt.append(node("p",attempt.stop_note,"or-prewrap"));
+        section.append(receipt);
+      }
+      return;
+    }
+    // An accepted attempt can have an optional owner attestation. It is never a release or a new task.
+    // 已验收的执行可以由资源所有者补充证明，这个操作不会释放占用或创建新任务。
+    const accepted=step.state==="accepted" || attempt.state==="accepted";
+    const allowed=()=>{
+      if(!canWrite() || !matchesAttempt(task,step,attempt) || attempt.stopped_at!=null)return false;
+      const owner=step.agent_owner_id || agentById(step.agent_id)?.owner_id;
+      if(owner && owner!==context().me.principal.id)return false;
+      if(accepted)return step.can_record_stop===true && step.agent_owner_id===context().me.principal.id
+        && Boolean(generation) && step.state==="accepted" && attempt.state==="accepted"
+        && Number.isSafeInteger(step.agent_generation) && step.agent_generation>0 && step.agent_generation===attempt.agent_generation
+        && step.current_attempt===attempt.id && step.generation===attempt.generation;
+      return step.can_confirm_stopped===true;
+    };
+    if(!allowed())return;
+    const direct=nextAction(task)==="verify_execution" && task.delivery.step_id===step.id;
+    const pane=fold(`register:${step.id}:${attempt.id}`,t(accepted ? "recordStop" : "confirmStop"),direct);
+    if(!accepted)target(task,"verify_execution",step,pane.children[0]);
     const form=node("form");
-    const submit=node("button","确认触发已结束","danger");submit.type="submit";form.append(submit);
+    if(generation)form.append(node("strong",generation));
+    form.append(node("p",t(accepted ? "stopEffect" : "releaseEffect"),"hint"));
+    const verify=accepted || deliveryOf(task);
+    const note=textarea("note","",2,1000),checked=check("verified",t("checked"));
+    if(verify) {
+      checked.control.required=true;note.required=true;
+      form.append(checked.el,label(t("note"),note));
+    }
+    const submit=node("button",t(accepted ? "submitStop" : "confirmStop"),"danger");submit.type="submit";form.append(submit);
+    const attemptId=attempt.id;
     bind(form,async()=>{
-      await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/wakes/${encodeURIComponent(wake.id || wake.wake_id)}/stopped`,{method:"POST",body:{note:STOPPED_NOTE}});
-      notice("已确认触发结束。要继续的话，请新建一个计划。");await loadTasks(true);
-    });details.append(form);root.append(details);
+      if(!allowed() || attempt.id!==attemptId)return;
+      if(verify && (!checked.control.checked || !note.value.trim()))throw new Error(t("verifyNote"));
+      await decide(task,"stopped",{step_id:step.id,attempt_id:attemptId,note:verify ? note.value.trim() : STOPPED_NOTE},t("stopRecorded"));
+    });
+    pane.append(form);section.append(pane);
+  }
+  function renderQuestion(root,task,question) {
+    const step=task.steps?.find(item=>item.id===question.step_id);
+    const allowed=()=>canManageTask(task) && canAnswer(task,question);
+    const section=node("section","","task-question");
+    section.append(node("h3",question.state==="open" ? (allowed() ? t("waiting_input") : t("readOnly")) : question.state==="answered" ? t("answered") : t("noQuestion")),node("p",question.text || question.question || "","or-prewrap"));
+    if(question.state!=="open"){
+      if(question.answer)section.append(node("p",question.answer,"or-prewrap"));
+      if(question.state==="answered" && step?.state==="waiting_input" && !TASK_TERMINAL.has(task.state))section.append(node("p","回答已发送，等待执行端读取并继续。","hint"));
+    } else if(allowed()) {
+      target(task,"answer",step,section);
+      const form=node("form"),answer=question.choices?.length ? select("answer",[["",t("pick")],...question.choices.map(choice=>[String(choice),String(choice)])]) : textarea("answer","",3,8000);
+      answer.required=true;
+      const submit=node("button",t("send"),"primary");submit.type="submit";form.append(label(t("answerLabel"),answer),submit);
+      answer.addEventListener("keydown",event=>{
+        if(event.key==="Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing){event.preventDefault();form.requestSubmit?.();}
+      });
+      bind(form,async()=>{
+        if(!allowed())return;
+        if(!answer.value.trim())throw new Error("请填写回答。");
+        if(question.choices?.length && !question.choices.includes(answer.value))throw new Error("请选择当前问题提供的选项。");
+        await decide(task,`questions/${encodeURIComponent(question.id)}/answer`,{answer:question.choices?.length ? answer.value : answer.value.trim()},t("answerSent"));
+      });
+      section.append(form);
+    }
+    root.append(section);
+  }
+  function renderWake(root,task,step,wake) {
+    const status=wakeStatus(wake);
+    if(!task.delivery || status.attention || wake.state==="stopped")root.append(node("p",status.message,status.attention ? "or-attention" : "hint"));
+    const id=wake.id || wake.wake_id;
+    const allowed=()=>canWrite() && id && wake.can_confirm_stopped===true && wake.claimed_at==null && ["sent","uncertain"].includes(wake.state)
+      && (!step.agent_owner_id || step.agent_owner_id===context().me.principal.id);
+    if(!allowed())return;
+    const pane=fold(`wake:${id}`,t("wakeSubmit"),nextAction(task)==="verify_wake" && task.delivery.step_id===step.id);
+    target(task,"verify_wake",step,pane.children[0]);
+    const form=node("form");
+    const submit=node("button",t("wakeSubmit"),"danger");submit.type="submit";
+    form.append(node("p",t("wakeEffect"),"hint"),submit);
+    bind(form,async()=>{
+      if(allowed() && confirmAction(t("wakeEffect")))await decide(task,`wakes/${encodeURIComponent(id)}/stopped`,{note:STOPPED_NOTE},t("wakeStopped"));
+    });
+    pane.append(form);root.append(pane);
   }
   async function refreshTasks(force=false) {
-    if(force && editing(get("collaboration-detail"))){notice("已保留尚未提交的内容；提交后会刷新任务详情。");await loadTasks(false);}
+    if(force && !refreshRequired && editing(get("collaboration-detail"))){notice("已保留尚未提交的内容；提交后会刷新任务详情。");await loadTasks(false);}
     else await loadTasks(force);
   }
-  return {loadAgents,loadTasks,refreshTasks,clear,renderTask,renderAgents,get selectedTaskId(){return state.taskId;}};
+  return {loadAgents,loadTasks,refreshTasks,openTask,clear,renderTask,renderAgents,get selectedTaskId(){return state.taskId;}};
 }
