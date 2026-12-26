@@ -3,13 +3,13 @@
 Obsidian's way of working with agents is its own command line plus a set of official skills
 (https://github.com/obsidianmd/obsidian-skills). `connect` finds the Obsidian on this computer,
 asks which vault, writes the settings, and installs the skills. `status` says what is in place
-and what is missing. Nothing here changes a note.
+and what is missing. The separate cloud subcommands work with hosted or remote Markdown.
 
 `pa obsidian`：把助手连到你的 Obsidian 仓库。
 
 Obsidian 与 agent 配合的方式，是它自己的命令行，加一组官方技能
 （https://github.com/obsidianmd/obsidian-skills）。`connect` 找到这台电脑上的 Obsidian，问用哪个仓库，
-写下设置，装好技能。`status` 说明什么已经就位、什么缺着。这里没有任何东西会改一条笔记。
+写下设置，装好技能。`status` 检查桌面连接。独立的 `cloud` 子命令按来源访问服务器或远端笔记。
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 from rich.markup import escape
 
+from personal_agent.commands import obsidian_cloud
 from personal_agent.commands.common import USAGE, fail, home, say
 from personal_agent.config import Config, ConfigError, load_config
 from personal_agent.config_edit import ConfigEditError, set_section
@@ -31,9 +32,10 @@ if TYPE_CHECKING:
     from personal_agent.paths import Paths
 
 app = typer.Typer(
-    help="Obsidian: the command line and official skills, for your vault.",
+    help="Obsidian desktop, hosted Markdown and remote notes.",
     invoke_without_command=True,
 )
+app.add_typer(obsidian_cloud.app, name="cloud")
 
 DEFAULT_FOLDER = "栖序"
 MARKS = {"ok": "[green]ok[/green]  ", "warn": "[yellow]warn[/yellow]", "fail": "[red]FAIL[/red]"}

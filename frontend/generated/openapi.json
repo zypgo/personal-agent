@@ -3,7 +3,7 @@
   "info": {
     "title": "Qixu V3 API",
     "description": "Authenticated collaboration and durable execution. Browser writes also require an allowed Origin and X-PA: 1. Bodies are strictly validated only after authentication; the session and membership are checked again after the body is read. All responses are private and must not be cached persistently.",
-    "version": "0.18.0"
+    "version": "0.19.0"
   },
   "paths": {
     "/api/v3/me": {
@@ -4780,6 +4780,449 @@
         ]
       }
     },
+    "/api/v3/obsidian": {
+      "get": {
+        "summary": " Schema Only Endpoint",
+        "operationId": "v3_obsidian_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObsidianStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Only the instance owner's personal space. No other query parameters.",
+            "schema": {
+              "type": "string",
+              "const": "personal-owner"
+            }
+          }
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ]
+      }
+    },
+    "/api/v3/obsidian/query": {
+      "post": {
+        "summary": " Schema Only Endpoint",
+        "operationId": "v3_obsidian_query_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObsidianQueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Only the instance owner's personal space. No other query parameters.",
+            "schema": {
+              "type": "string",
+              "const": "personal-owner"
+            }
+          },
+          {
+            "name": "X-PA",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObsidianQuery"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/obsidian/write": {
+      "post": {
+        "summary": " Schema Only Endpoint",
+        "operationId": "v3_obsidian_write_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObsidianReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Gateway Timeout"
+          }
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Only the instance owner's personal space. No other query parameters.",
+            "schema": {
+              "type": "string",
+              "const": "personal-owner"
+            }
+          },
+          {
+            "name": "X-PA",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObsidianWrite"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/diagnostics": {
       "get": {
         "summary": " Schema Only Endpoint",
@@ -6099,6 +6542,443 @@
         ],
         "title": "NodesResponse"
       },
+      "ObsidianCheck": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "title": "Source"
+          },
+          "action": {
+            "type": "string",
+            "const": "check",
+            "title": "Action"
+          },
+          "readable": {
+            "type": "boolean",
+            "title": "Readable"
+          },
+          "write": {
+            "type": "string",
+            "enum": [
+              "off",
+              "ask"
+            ],
+            "title": "Write"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "action",
+          "readable",
+          "write"
+        ],
+        "title": "ObsidianCheck"
+      },
+      "ObsidianFolder": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "folder",
+            "title": "Kind"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "path",
+          "title"
+        ],
+        "title": "ObsidianFolder"
+      },
+      "ObsidianNote": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "title": "Source"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "read",
+              "daily"
+            ],
+            "title": "Action"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "rev": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Rev"
+          },
+          "writable": {
+            "type": "boolean",
+            "title": "Writable"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "links": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Links"
+          },
+          "backlinks": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Backlinks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "action",
+          "path",
+          "title",
+          "text",
+          "rev",
+          "writable",
+          "truncated"
+        ],
+        "title": "ObsidianNote"
+      },
+      "ObsidianNoteItem": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "note",
+            "title": "Kind"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "path",
+          "title"
+        ],
+        "title": "ObsidianNoteItem"
+      },
+      "ObsidianPage": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "title": "Source"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "search",
+              "backlinks",
+              "tags",
+              "tasks"
+            ],
+            "title": "Action"
+          },
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ObsidianFolder"
+                },
+                {
+                  "$ref": "#/components/schemas/ObsidianNoteItem"
+                },
+                {
+                  "$ref": "#/components/schemas/ObsidianTag"
+                },
+                {
+                  "$ref": "#/components/schemas/ObsidianTask"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Items"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 5000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "action",
+          "items",
+          "truncated",
+          "next_offset"
+        ],
+        "title": "ObsidianPage"
+      },
+      "ObsidianQueryResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ObsidianCheck"
+          },
+          {
+            "$ref": "#/components/schemas/ObsidianPage"
+          },
+          {
+            "$ref": "#/components/schemas/ObsidianNote"
+          }
+        ],
+        "title": "ObsidianQueryResult"
+      },
+      "ObsidianReceipt": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "title": "Source"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "append"
+            ],
+            "title": "Action"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          },
+          "rev": {
+            "type": "string",
+            "maxLength": 256,
+            "title": "Rev"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "action",
+          "path",
+          "created",
+          "rev"
+        ],
+        "title": "ObsidianReceipt"
+      },
+      "ObsidianSourceStatus": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "title": "Source"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "configured",
+              "disabled",
+              "unconfigured",
+              "incomplete"
+            ],
+            "title": "State"
+          },
+          "write": {
+            "type": "string",
+            "enum": [
+              "off",
+              "ask"
+            ],
+            "title": "Write"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "check",
+                "list",
+                "search",
+                "read",
+                "backlinks",
+                "tags",
+                "tasks",
+                "daily"
+              ]
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "state",
+          "write",
+          "actions"
+        ],
+        "title": "ObsidianSourceStatus"
+      },
+      "ObsidianStatus": {
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/ObsidianSourceStatus"
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Sources"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "sources"
+        ],
+        "title": "ObsidianStatus"
+      },
+      "ObsidianTag": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "tag",
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "title",
+          "count"
+        ],
+        "title": "ObsidianTag"
+      },
+      "ObsidianTask": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "task",
+            "title": "Kind"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Line"
+          },
+          "done": {
+            "type": "boolean",
+            "title": "Done"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "path",
+          "title",
+          "line",
+          "done"
+        ],
+        "title": "ObsidianTask"
+      },
       "OkResponse": {
         "properties": {
           "ok": {
@@ -7258,6 +8138,121 @@
         ],
         "description": "The operation in the URL selects the exact request variant.",
         "title": "NodeOperationRequest"
+      },
+      "ObsidianQuery": {
+        "additionalProperties": false,
+        "description": "Owner only. Search needs query. Read and backlinks need a note path.\nOnly list, search, backlinks, tags and tasks take pagination fields.",
+        "properties": {
+          "source": {
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "check",
+              "list",
+              "search",
+              "read",
+              "backlinks",
+              "tags",
+              "tasks",
+              "daily"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "path": {
+            "default": "",
+            "maxLength": 1024,
+            "title": "Path",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Query",
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 5000,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "action"
+        ],
+        "title": "ObsidianQuery",
+        "type": "object"
+      },
+      "ObsidianWrite": {
+        "additionalProperties": false,
+        "description": "Owner only. Confirm one creation or append to the revision just read.",
+        "properties": {
+          "source": {
+            "enum": [
+              "local",
+              "remote"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "create",
+              "append"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "text": {
+            "description": "At most 65536 UTF-8 bytes.",
+            "maxLength": 65536,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "rev": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Rev",
+            "type": "string"
+          },
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source",
+          "action",
+          "path",
+          "text",
+          "confirm"
+        ],
+        "title": "ObsidianWrite",
+        "type": "object"
       },
       "PairDevice": {
         "properties": {

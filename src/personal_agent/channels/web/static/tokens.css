@@ -1,64 +1,43 @@
-/* Design tokens and the base every page shares: one palette, one type scale, one set of
-   materials and one set of motion curves. Pages add components on top; they do not invent values.
-
-   The rule behind all of it is weight: the page should carry almost none of its own. Colour is the
-   icon's three (deep forest, warm cream, one leaf of green) and the accent is the only hue, used
-   for the next step and for every link. Surfaces are told apart by tone, not by lines; type is
-   regular and medium, with one semibold for the thing that matters; shadows only belong to what
-   floats; and movement is short, with a slow sway where something is alive. Type is the
-   system's own.
-
-   设计 token，以及每个页面共用的基础：一套调色板、一套字阶、一套材质和一套动效曲线。页面在上面加组件；
-   它们不自己发明数值。
-
-   这一切背后的规则是分量：页面自己应该几乎不带分量。颜色就是图标的那三种（深森林绿、暖奶油色、一片叶子
-   的绿），强调色是唯一的色相，用于下一步和每一个链接。面靠色调区分，不靠线条；字体是常规和中等两档，再
-   加一档半粗体给要紧的东西；阴影只属于浮起来的东西；动效很短，有生命的地方才有缓慢的摇摆。字体用系统自
-   己的。 */
+/* Shared surfaces, typography and interaction states for chat and the workspace.
+   对话与工作台共用的界面层次、字阶和交互状态。 */
 
 :root {
   color-scheme: light dark;
+  --canvas: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f5f6fa;
+  --surface-3: #e9ecf3;
+  --sidebar: #f5f6fa;
+  --hover: #eaeef5;
+  --ink: #171923;
+  --ink-2: #5b6274;
+  --ink-3: #626a7c;
+  --accent: #4549da;
+  --accent-strong: #3438bd;
+  --accent-soft: #e9ebff;
+  --accent-ink: #ffffff;
+  --focus: #4549da;
+  --leaf: #107654;
+  --ok: #0a7051;
+  --ok-soft: #e2f5ed;
+  --danger: #ba2b3e;
+  --danger-soft: #ffedf0;
+  --warn: #8c5105;
+  --warn-bg: #fff2d9;
+  --mark-ink: #4549da;
+  --hairline: rgb(23 25 35 / 0.10);
+  --hairline-strong: rgb(23 25 35 / 0.19);
+  --scrim: rgb(16 19 34 / 0.32);
+  --mark-leaf: var(--mark-ink);
+  --halo: transparent;
 
-  /* ---- layers ------------------------------------------------------------------------------- */
-  --canvas: #f3f1e5;
-  --surface: #fffdf6;
-  --surface-2: #efecdf;
-  --surface-3: #e5e2d3;
-  --ink: #18271f;
-  --ink-2: #4f5f55;
-  --ink-3: #5d6c63;
-  --hairline: rgb(24 39 31 / 0.08);
-  --hairline-strong: rgb(24 39 31 / 0.16);
-  --scrim: rgb(10 22 17 / 0.34);
-
-  /* ---- colour with a job -------------------------------------------------------------------- */
-  /* ---- 有用途的颜色 ---- */
-  --accent: #2c5545; /* the next step, and every link / 下一步，和每一个链接 */
-  --accent-strong: #21463a;
-  --accent-soft: #e5edd5; /* the accent let down to a tint: your own words, the place you are in / 把强调色降成一层淡色：你自己的话、你所在的位置 */
-  --accent-ink: #fff6df;
-  --leaf: #68923f; /* growth: the leaf in the mark, progress, small good news / 生长：标记里的叶子、进度、小小的好消息 */
-  --ok: #3d7a3a;
-  --ok-soft: #eef4e3; /* small good news as a tint, with its own text colour on top / 作为淡色的小好消息，上面压着它自己的文字颜色 */
-  --danger: #b23a2b;
-  --danger-soft: #f8e6e1;
-  --warn: #8a5a00;
-  --warn-bg: #f4e6bc;
-
-  /* ---- the mark and its glow; glows stay small, a wash over a whole page shows bands ------- */
-  /* ---- 标记和它的光晕；光晕要小，铺满整个页面的一片光会显出色带 ---- */
-  --mark-ink: #1f3d32;
-  --mark-leaf: var(--leaf);
-  --halo: rgb(125 170 75 / 0.34);
-
-  /* ---- the app icon as a tile (sign-in, the first moment): dark in both themes -------------- */
-  /* ---- 作为磁贴的应用图标（登录、第一眼）：两种主题下都是深色 ---- */
-  --tile-from: #304a40;
-  --tile-via: #1b322d;
-  --tile-to: #132622;
-  --tile-edge: rgb(232 243 214 / 0.14);
-  --tile-ink: #fff6df;
-  --tile-leaf: #b6cf8c;
+  /* The installed icon keeps the same colours in both themes. / 安装图标在两种外观下同色。 */
+  --tile-from: #4549da;
+  --tile-via: #4549da;
+  --tile-to: #4549da;
+  --tile-edge: rgb(255 255 255 / 0.12);
+  --tile-ink: #ffffff;
+  --tile-leaf: #ffffff;
 }
 
 :root[data-theme="light"] { color-scheme: light; }
@@ -66,29 +45,31 @@
 
 @supports (color: light-dark(#000, #fff)) {
   :root {
-    --canvas: light-dark(#f3f1e5, #0f1b17);
-    --surface: light-dark(#fffdf6, #162520);
-    --surface-2: light-dark(#efecdf, #1e3029);
-    --surface-3: light-dark(#e5e2d3, #283d34);
-    --ink: light-dark(#18271f, #f2ecd9);
-    --ink-2: light-dark(#4f5f55, #b5bfae);
-    --ink-3: light-dark(#5d6c63, #8d9a8e);
-    --hairline: light-dark(rgb(24 39 31 / 0.08), rgb(242 236 217 / 0.1));
-    --hairline-strong: light-dark(rgb(24 39 31 / 0.16), rgb(242 236 217 / 0.2));
-    --scrim: light-dark(rgb(10 22 17 / 0.34), rgb(0 0 0 / 0.55));
-    --accent: light-dark(#2c5545, #b7d38d);
-    --accent-strong: light-dark(#21463a, #cde5a9);
-    --accent-soft: light-dark(#e5edd5, #243a2d);
-    --accent-ink: light-dark(#fff6df, #12251b);
-    --leaf: light-dark(#68923f, #b9d48f);
-    --ok: light-dark(#3d7a3a, #a6d38a);
-    --ok-soft: light-dark(#eef4e3, #21382a);
-    --danger: light-dark(#b23a2b, #f1a193);
-    --danger-soft: light-dark(#f8e6e1, #3e2622);
-    --warn: light-dark(#8a5a00, #f0c36b);
-    --warn-bg: light-dark(#f4e6bc, #3a2d10);
-    --mark-ink: light-dark(#1f3d32, #fff2d2);
-    --halo: light-dark(rgb(125 170 75 / 0.34), rgb(150 200 120 / 0.22));
+    --canvas: light-dark(#ffffff, #12141c);
+    --surface: light-dark(#ffffff, #1a1d28);
+    --surface-2: light-dark(#f5f6fa, #212532);
+    --surface-3: light-dark(#e9ecf3, #2c3040);
+    --sidebar: light-dark(#f5f6fa, #171a24);
+    --hover: light-dark(#eaeef5, #282c39);
+    --ink: light-dark(#171923, #f1f3fc);
+    --ink-2: light-dark(#5b6274, #c0c6da);
+    --ink-3: light-dark(#626a7c, #a3abc2);
+    --accent: light-dark(#4549da, #a7adff);
+    --accent-strong: light-dark(#3438bd, #c1c6ff);
+    --accent-soft: light-dark(#e9ebff, #2c3059);
+    --accent-ink: light-dark(#ffffff, #141635);
+    --focus: light-dark(#4549da, #a7adff);
+    --leaf: light-dark(#107654, #65d8ad);
+    --ok: light-dark(#0a7051, #6cdcb3);
+    --ok-soft: light-dark(#e2f5ed, #153c34);
+    --danger: light-dark(#ba2b3e, #ff9ca7);
+    --danger-soft: light-dark(#ffedf0, #471e2a);
+    --warn: light-dark(#8c5105, #ffce7a);
+    --warn-bg: light-dark(#fff2d9, #443219);
+    --mark-ink: light-dark(#4549da, #a7adff);
+    --hairline: light-dark(rgb(23 25 35 / 0.10), rgb(233 236 255 / 0.12));
+    --hairline-strong: light-dark(rgb(23 25 35 / 0.19), rgb(233 236 255 / 0.24));
+    --scrim: light-dark(rgb(16 19 34 / 0.32), rgb(0 2 12 / 0.58));
   }
 }
 
@@ -102,6 +83,7 @@
   --w-strong: 600; /* a title, and the one word in a row that matters / 一个标题，和一行里要紧的那一个词 */
   --fs-caption: 0.75rem;
   --fs-footnote: 0.8125rem;
+  --fs-label: 0.875rem;
   --fs-subhead: 0.9375rem;
   --fs-body: 1rem;
   --fs-chat: 1.0625rem;
@@ -109,41 +91,42 @@
   --fs-title2: 1.3125rem;
   --fs-display: clamp(1.75rem, 1.3rem + 2vw, 2.375rem);
 
-  /* ---- shape -------------------------------------------------------------------------------- */
-  --r-xs: 7px;
-  --r-s: 11px;
-  --r-m: 15px;
-  --r-l: 22px;
-  --r-xl: 30px;
+  /* ---- spacing & shape / 间距和形状 ---- */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-7: 1.75rem;
+  --space-8: 2rem;
+  --r-xs: 6px;
+  --r-s: 8px;
+  --r-m: 10px;
+  --r-l: 16px;
+  --r-xl: 20px;
   --r-pill: 999px;
-
-  /* ---- controls: every button is a pill of this height, every field this rounded ------------ */
-  /* ---- 控件：每个按钮都是这个高度的药丸形，每个输入框都是这么圆 ---- */
-  --control-h: 2.75rem;
+  --control-h: max(44px, 2.75rem);
   --control-h-small: 2.25rem;
-  --control-pad: 1.15rem;
+  --control-pad: var(--space-4);
 
-  /* ---- depth: cards rest on the page without a shadow; only what floats has one ------------- */
-  /* ---- 层次：卡片落在页面上，没有阴影；只有浮起来的东西才有 ---- */
-  --shadow-1: 0 1px 2px rgb(12 30 22 / 0.05);
-  --shadow-2: 0 1px 2px rgb(12 30 22 / 0.04), 0 10px 28px -14px rgb(12 30 22 / 0.2);
-  --shadow-3: 0 16px 48px -16px rgb(12 30 22 / 0.34);
+  /* ---- elevation / 悬浮层 ---- */
+  --shadow-1: 0 1px 3px rgb(17 22 45 / 0.08);
+  --shadow-2: 0 1px 4px rgb(17 22 45 / 0.06), 0 8px 24px -8px rgb(17 22 45 / 0.14);
+  --shadow-3: 0 6px 16px -6px rgb(13 16 36 / 0.16), 0 22px 64px -16px rgb(13 16 36 / 0.26);
+  --glass: color-mix(in srgb, var(--canvas) 94%, transparent);
+  --glass-strong: color-mix(in srgb, var(--surface) 96%, transparent);
+  --glass-blur: blur(12px);
 
-  /* ---- glass -------------------------------------------------------------------------------- */
-  --glass: color-mix(in srgb, var(--canvas) 72%, transparent);
-  --glass-strong: color-mix(in srgb, var(--surface) 84%, transparent);
-  --glass-blur: saturate(1.4) blur(20px);
-
-  /* ---- motion: things arrive softly and settle; nothing here is slower than half a second --- */
-  /* ---- 动效：东西轻柔地到来，然后停稳；这里没有任何东西慢过半秒 ---- */
+  /* ---- motion / 动效 ---- */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-sway: cubic-bezier(0.45, 0.05, 0.55, 0.95); /* for things that rock back and forth / 给来回摇摆的东西用 */
-  --spring: cubic-bezier(0.34, 1.32, 0.64, 1);
-  --spring-leaf: cubic-bezier(0.34, 1.56, 0.64, 1); /* only for a leaf unfurling / 只给舒展的叶子用 */
-  --t-fast: 140ms;
-  --t-base: 240ms;
-  --t-slow: 420ms;
+  --ease-sway: ease-in-out;
+  --spring: var(--ease-out);
+  --spring-leaf: var(--ease-out);
+  --t-fast: 120ms;
+  --t-base: 170ms;
+  --t-slow: 220ms;
 
   /* ---- layout ------------------------------------------------------------------------------- */
   --column: 44rem;
@@ -153,11 +136,23 @@
   --safe-right: env(safe-area-inset-right, 0px);
 }
 
-@supports (transition-timing-function: linear(0, 1)) {
+@media (prefers-contrast: more) {
   :root {
-    /* a damped spring with a hair of overshoot, and a livelier one for a leaf unfurling / 一个阻尼弹簧，有一丝过冲，另一个更活泼，给舒展的叶子用 */
-    --spring: linear(0, 0.036, 0.125, 0.243, 0.371, 0.499, 0.617, 0.721, 0.808, 0.879, 0.934, 0.974, 1.003, 1.022, 1.033, 1.038, 1.038, 1.036, 1.032, 1.028, 1.023, 1.018, 1.014, 1.01, 1.007, 1.004, 1);
-    --spring-leaf: linear(0, 0.095, 0.315, 0.576, 0.816, 1.001, 1.119, 1.172, 1.176, 1.147, 1.103, 1.057, 1.017, 0.989, 0.973, 0.968, 0.97, 0.977, 0.985, 0.993, 0.999, 1.003, 1.005, 1.006, 1.005, 1.004, 1);
+    --ink-2: var(--ink);
+    --ink-3: var(--ink);
+    --hairline: var(--ink);
+    --hairline-strong: var(--ink);
+    --focus: var(--ink);
+    --glass: var(--canvas);
+    --glass-strong: var(--surface);
+  }
+}
+
+@media (forced-colors: active) {
+  :root {
+    --focus: Highlight;
+    --hairline: ButtonText;
+    --hairline-strong: ButtonText;
   }
 }
 
@@ -228,6 +223,8 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+  font-variant-numeric: tabular-nums;
+  accent-color: var(--accent);
   overflow-wrap: break-word;
 }
 
@@ -271,7 +268,7 @@ pre,
 }
 
 :focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -298,20 +295,6 @@ pre,
   transition: transform var(--t-fast) var(--ease-out);
 }
 
-/* ---- moving between pages: the page crossfades, the chrome stays put -------------------------- */
-/* ---- 页面之间的切换：页面交叉淡入淡出，外框保持不动 ---- */
-@media (prefers-reduced-motion: no-preference) {
-  @view-transition {
-    navigation: auto;
-  }
-
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation-duration: 220ms;
-    animation-timing-function: var(--ease-out);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -320,6 +303,7 @@ pre,
     animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 }
@@ -329,7 +313,7 @@ pre,
 @keyframes arrive {
   from {
     opacity: 0;
-    transform: translateY(0.5rem);
+    transform: translateY(var(--space-1));
   }
 }
 

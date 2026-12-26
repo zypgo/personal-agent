@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse, Response
 
 from personal_agent import __version__
 from personal_agent.channels.web.contracts import ROUTES, ErrorResponse, RouteContract
+from personal_agent.collaboration.models import OWNER_SPACE
 
 VAULT_QUERIES = {
     "vault_notes": ("folder", "q", "tag", "kind", "status"),
@@ -42,6 +43,16 @@ def _extra(contract: RouteContract) -> dict[str, Any]:
         if name == "action":
             schema["enum"] = ["status", "admit", "observe", "complete", "cleanup"]
         parameters.append({"name": name, "in": "path", "required": True, "schema": schema})
+    if contract.authority == "owner":
+        parameters.append(
+            {
+                "name": "space",
+                "in": "query",
+                "required": False,
+                "description": "Only the instance owner's personal space. No other query parameters.",
+                "schema": {"type": "string", "const": OWNER_SPACE},
+            }
+        )
     if contract.authority == "space":
         parameters.append(
             {
@@ -108,6 +119,9 @@ def _extra(contract: RouteContract) -> dict[str, Any]:
 def router(resolve: Resolver) -> APIRouter:
     result = APIRouter(prefix="/api/v3")
     for contract in ROUTES:
+        errors: tuple[int, ...] = (400, 401, 403, 404, 409, 413, 429, 500)
+        if contract.authority == "owner":
+            errors += (502, 504)
         result.add_api_route(
             contract.path,
             resolve(contract.handler),
@@ -116,9 +130,7 @@ def router(resolve: Resolver) -> APIRouter:
             response_class=JSONResponse,
             response_model=contract.response,
             status_code=contract.status,
-            responses={
-                code: {"model": ErrorResponse} for code in (400, 401, 403, 404, 409, 413, 429, 500)
-            },
+            responses={code: {"model": ErrorResponse} for code in errors},
             openapi_extra=_extra(contract),
         )
         if contract.method == "GET":

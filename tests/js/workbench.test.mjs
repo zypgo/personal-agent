@@ -7,8 +7,8 @@ import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "../../src/personal_agent/channels/web/static/query.js";
 import * as vaultModule from "../../src/personal_agent/channels/web/static/vault.js";
 import { parsePairingLink, agoLabel } from "../../src/personal_agent/channels/web/static/format.js";
-import { createTaskGlyph } from "../../src/personal_agent/channels/web/static/product-shell.js";
-import { executionThread, toneOf } from "../../src/personal_agent/channels/web/static/task-model.js";
+import { createAgentMark, createProductIcon, createTaskGlyph } from "../../src/personal_agent/channels/web/static/product-shell.js";
+import { executionThread, taskLocale, taskText, toneOf } from "../../src/personal_agent/channels/web/static/task-model.js";
 
 // Execute the real renderer and form handlers without browser startup/network or a new dependency.
 // The same fake DOM used by the Markdown tests rejects turning untrusted text into HTML.
@@ -21,6 +21,7 @@ class Element extends FakeElement {
     this.disabled = false;
     this.value = "";
     this.classList = {
+      contains: value => this.className.split(/\s+/).includes(value),
       add: value => this.className = `${this.className} ${value}`.trim(),
       toggle: (value, enabled) => {
         const names = new Set(this.className.split(/\s+/).filter(Boolean));
@@ -35,7 +36,9 @@ class Element extends FakeElement {
     this.children = []; this.append(...kids);
   }
   removeAttribute(name) { this.attrs.delete(name); }
-  focus() {}
+  focus() { this.focused = true; }
+  select() { this.selectedText = this.value; }
+  click() { if (!this.disabled) this.listeners.get("click")?.({target:this}); }
   // A dialog opens, and closing it tells the page afterwards, as a browser does.
   // 对话框打开了，关闭它之后会事后告诉页面，就像浏览器那样。
   showModal() { this.open = true; }
@@ -47,6 +50,10 @@ class Element extends FakeElement {
   }
   querySelectorAll(selector) {
     if (selector === "button") return find(this, "button");
+    if (selector === 'form[data-busy="1"]') return find(this, "form").filter(f => f.dataset.busy === "1");
+    if (selector === 'form[data-dirty="1"]') return find(this, "form").filter(f => f.dataset.dirty === "1");
+    if (selector === '[aria-expanded="true"]') return find(this, "button").filter(control => control.getAttribute("aria-expanded") === "true");
+    if (["h1","h2","span","form","summary","details","input","textarea"].includes(selector)) return find(this, selector);
     if (selector.includes("data-dirty")) return find(this, "form").filter(f => f.dataset.dirty === "1" || f.dataset.busy === "1");
     return [];
   }
@@ -73,6 +80,7 @@ assert.ok(source.startsWith(requestImport));
 // Every other import is handed to the VM as a global, from the real module.
 // 其余的导入，都由真实的模块作为全局变量交给这个虚拟机。
 const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace(/^import [^\n]*\n/gm, "").replace('import("./vault.js")', "Promise.resolve(vaultModule)")
+  .replace('import("./obsidian.js")', "Promise.resolve(obsidianModule)")
   .replace('import("./orchestration.js")', "Promise.resolve(orchestrationModule)");
 assert.ok(definitions.includes("Promise.resolve(vaultModule)"));
 const taskFixture = () => ({
@@ -89,7 +97,8 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
     if (!ids.has(id)) { const item = new Element("div"); item.root = true; ids.set(id, item); }
     return ids.get(id);
   };
-  const document = {createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), getElementById: get, activeElement: null, ...documentExtras};
+  const document = {createElement: tag => new Element(tag), createElementNS: (_namespace, tag) => new Element(tag), getElementById: get, activeElement: null,
+    querySelector: selector => selector === ".shell" ? get("shell") : null, body:new Element("body"), ...documentExtras};
   const calls = [];
   const assigned = [];
   const redirected = [];
@@ -97,7 +106,7 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
   const setLocation = value => {const url=new URL(value,"https://example.invalid");Object.assign(location,{href:url.href,origin:url.origin,pathname:url.pathname,search:url.search,hash:url.hash});};
   setLocation(href);
   const historyCalls=[];
-  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, parsePairingLink, agoLabel, createTaskGlyph, executionThread, toneOf, crypto: webcrypto,
+  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, parsePairingLink, agoLabel, createAgentMark, createProductIcon, createTaskGlyph, executionThread, taskLocale, taskText, toneOf, crypto: webcrypto,
     location, history: {replaceState(_a,_b,path) {historyCalls.push(["replace",path]);setLocation(path);},pushState(_a,_b,path) {historyCalls.push(["push",path]);setLocation(path);}}, confirm, fetch: async (url, options) => {
       const path = new URL(url, "https://example.invalid").pathname;
       const body = options.body ? JSON.parse(options.body) : null;
@@ -113,8 +122,15 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
     },
     ...globals,
   };
-  runInNewContext(definitions + "\nglobalThis.ui={state,refresh,renderTask,loadTasks,loadMembers,editingTask,showLogin,routeFromLocation,workspaceUrl,selectTab,selectTaskView,followLocation,showPanel,loadMe,vaultUI,bindButton,notice,renderInvite,loadInvite,readable,reachable,inviteLink,showSecret,finishSecret,closeSecret,forwardPairingLink,pairingRedirect};", context);
-  context.ui.state.me = {principal: {id: principal, is_admin: false}, role, spaces: []};
+  runInNewContext(definitions + `
+    globalThis.ui = {
+      state,refresh,renderTask,loadTasks,loadMembers,editingTask,showLogin,routeFromLocation,workspaceUrl,selectTab,selectTaskView,
+      followLocation,showPanel,loadMe,resumeWorkspace,vaultUI,bindButton,notice,renderInvite,loadInvite,readable,reachable,inviteLink,
+      showSecret,finishSecret,closeSecret,forwardPairingLink,pairingRedirect,workspaceCommands,workspaceKey,ask,hasDrafts,
+      loadDevices,renderBindings,renderComputerList,computerListKey,switchTaskTab,openComputerTask,closeComputerTask,
+      switchSpace,clearSpace,hasPrivateVault,openObsidian,maskPrivateFields,wireForm,showForm,discardForm,
+    };`, context);
+  context.ui.state.me = {principal: {id: principal, is_admin: false}, role, spaces: [{id:"space-a",kind:"project",name:"Project A"}]};
   context.ui.state.space = "space-a"; context.ui.state.taskId = task.id; context.ui.state.taskView="computer";
   context.ui.renderTask(task);
   return {ui: context.ui, detail: get("task-detail"), get, calls, task, context, location, historyCalls, setLocation, assigned, redirected};
@@ -266,9 +282,9 @@ test("drawer destinations survive reload and invalid URL values fall back to rea
 });
 
 test("panel changes and browser history preserve unsent forms in the same space", async () => {
-  const {ui,get,setLocation,location,historyCalls}=setup();
-  // 这里独立于数据加载器，演练导航。
-  ui.state.me=null; // This exercises navigation independently of the data loaders.
+  const {ui,get,setLocation,location,historyCalls}=setup(taskFixture(),{respond:url=>{
+    if (url.pathname === "/api/v3/vault") return answer({enabled:false});
+  }});
   const draft=get("task-form");draft.dataset.dirty="1";
   const content=new Element("textarea");content.name="text";content.value="unsent private note";draft.append(content);
   await ui.selectTab("knowledge");
@@ -334,11 +350,12 @@ test("reselecting the current computer task preserves its unfinished editor", as
 test("a computer task is one row like any other: a sign in its tone, a title, where it stands, and how long ago", async () => {
   const now = Date.now() / 1000, base = taskFixture();
   const tasks = [
-    { ...base, id: "wait", title: "备份", state: "awaiting_approval", updated_at: now - 7200 },
+    { ...base, id: "wait", title: "备份", state: "awaiting_approval", updated_at: now - 7200, jobs: [{...base.jobs[0],task_id:"wait"}] },
     { ...base, id: "run", title: "同步", state: "running", updated_at: now - 300 },
     { ...base, id: "bad", title: "推送", state: "failed", updated_at: now - 90_000 },
   ];
-  const { ui, get } = setup(base, { respond: url => url.pathname === "/api/v3/tasks" ? { ok: true, status: 200, json: async () => ({ tasks }) } : undefined });
+  const { ui, get } = setup(base, { principal: "owner", respond: url => url.pathname === "/api/v3/tasks" ? { ok: true, status: 200, json: async () => ({ tasks }) } : undefined });
+  ui.state.me.principal.is_admin = true;
   await ui.loadTasks();
   const rows = Object.fromEntries(find(get("tasks-list"), "button").filter(item => item.className.includes("task-card")).map(item => [item.dataset.taskId, item]));
   const says = (row, className) => elements(row).filter(item => item.className === className).map(item => item.textContent);
@@ -566,7 +583,7 @@ test("closing the recovery dialog any way at all still goes on into the project,
   wire(s.context, '$("secret-close").addEventListener', '$("secret-copy").addEventListener');
   fill(s.get("enroll-form"), {code: "one-time-code-123456", display_name: "小红"}).listeners.get("submit")({preventDefault() {}}); await settled();
   // Escape，或者浏览器把它关了
-  s.get("secret-dialog").listeners.get("close")(); // Escape, or the browser closing it
+  s.get("secret-dialog").close(); await settled(); // Escape, or the browser closing it
   s.get("secret-close").listeners.get("click")(); await settled();
   assert.deepEqual(s.assigned, ["/?space=space-p&joined=viewer"]);
 });
@@ -614,7 +631,7 @@ test("a command shown with the credential has its own box and its own copy butto
   assert.equal(s.get("secret-copy-command").textContent, "已复制");
   assert.equal(s.get("secret-copy").textContent, "复制", "and the other way round");
   // Escape，或者浏览器把它关了
-  s.get("secret-dialog").listeners.get("close")(); // Escape, or the browser closing it
+  s.get("secret-dialog").close(); await settled(); // Escape, or the browser closing it
   assert.equal(s.get("secret-command-box").hidden, true);
   assert.equal(s.get("secret-command").textContent, "", "the command is wiped from the page");
   assert.equal(s.get("secret-value").value, "", "and so is the credential");
@@ -809,7 +826,7 @@ test("the project's own spaces are named in Chinese, and a personal space is nev
 });
 
 test("an invitation link made on this computer says that only this computer can open it", async () => {
-  const s = setup(taskFixture(), {href: "http://127.0.0.1:18765/workspace?space=space-a", respond: url => {
+  const s = setup(taskFixture(), {role: "owner", href: "http://127.0.0.1:18765/workspace?space=space-a", respond: url => {
     if (url.pathname === "/api/v3/invites") return answer({code: "abc123", expires_at: 4102444800});
     if (url.pathname === "/api/session") return answer({connection: {via: "local", address: "http://127.0.0.1:18765/", secure: false}});
   }});
@@ -821,7 +838,7 @@ test("an invitation link made on this computer says that only this computer can 
 });
 
 test("an invitation link made behind a public address uses that address and carries no warning", async () => {
-  const s = setup(taskFixture(), {href: "http://127.0.0.1:18765/workspace?space=space-a", respond: url => {
+  const s = setup(taskFixture(), {role: "owner", href: "http://127.0.0.1:18765/workspace?space=space-a", respond: url => {
     if (url.pathname === "/api/v3/invites") return answer({code: "abc123", expires_at: 4102444800});
     if (url.pathname === "/api/session") return answer({connection: {via: "tailscale", address: "https://qixu.example.ts.net/", secure: true}});
   }});
@@ -873,4 +890,646 @@ test("a collaboration fragment is consumed once and only after its own authorize
     assert.deepEqual(calls,["queue",...expected,"queue"]);
     assert.deepEqual(s.calls,[]);
   }
+});
+
+const privateMe = () => ({
+  space_id:"personal-owner",role:"owner",
+  principal:{id:"owner",is_admin:true,display_name:"Demo",authz_version:4},
+  spaces:[{id:"personal-owner",kind:"personal",owner_id:"owner",name:"Personal"}],
+});
+const activate = (s,me,tab="knowledge") => {
+  s.ui.state.me=me;
+  s.ui.state.space=me.space_id;
+  s.ui.state.tab=tab;
+};
+const keyboard = (key,target,extra={}) => ({
+  key,target,defaultPrevented:false,preventDefault(){ this.defaultPrevented=true; },...extra,
+});
+
+test("private Obsidian is a lazy, owner-only command independent of a disabled shared knowledge base", async () => {
+  let options, opened, cleared = 0, constructions = 0, dirty = false;
+  const obsidianModule = { createObsidianUI(config) {
+    constructions++; options=config;
+    return {open(control) { opened=control; dirty=true; },hasDraft:()=>dirty,clear(){ cleared++; dirty=false; }};
+  }};
+  const s=setup(taskFixture(),{globals:{obsidianModule},respond:url=>{
+    if(url.pathname==="/api/v3/me") return answer(privateMe());
+    if(url.pathname==="/api/v3/vault") return answer({enabled:false});
+  }});
+  s.ui.state.tab="knowledge";
+  await s.ui.loadMe();
+  await s.ui.refresh();
+  assert.equal(constructions,0);
+  assert.equal(s.get("open-obsidian").hidden,false);
+  assert.equal(s.get("knowledge-new").hidden,true);
+  assert.ok(s.calls.every(call=>!call.path.includes("obsidian")));
+  const command=s.ui.workspaceCommands().find(item=>item.id==="obsidian");
+  await command.run();
+  assert.equal(constructions,1);
+  assert.equal(opened,s.get("open-obsidian"));
+  assert.equal(options.getContext(),s.ui.state);
+  assert.equal(options.confirm,s.ui.ask);
+  assert.equal(s.ui.hasDrafts(),true);
+  assert.equal(opened.disabled,false);
+  s.ui.showLogin();
+  assert.equal(opened.hidden,true);
+  assert.equal(cleared,1);
+  assert.equal(s.ui.hasDrafts(),false);
+  assert.equal(command.run(),false);
+  assert.equal(s.ui.workspaceCommands().length,0);
+  assert.equal(s.context.document.title,"进入空间 · 栖序");
+});
+
+test("project owners, visitors, other accounts and an ambiguous personal space never load private sources", async () => {
+  let mounted=0;
+  const s=setup(taskFixture(),{globals:{obsidianModule:{createObsidianUI(){ mounted++; }}}});
+  for (const change of [
+    me=>{me.role="viewer";},me=>{me.role="member";},me=>{me.principal.is_admin=false;},
+    me=>{me.principal.id="another";},me=>{me.spaces[0].owner_id="another";},
+    me=>{me.spaces[0].kind="project";},me=>{me.spaces=[];},
+    me=>{me.space_id=me.spaces[0].id="personal-another";},
+  ]) {
+    const me=privateMe();change(me);activate(s,me);
+    assert.equal(s.ui.hasPrivateVault(),false);
+    assert.equal(s.ui.workspaceCommands().some(item=>item.id==="obsidian"),false);
+    assert.equal(await s.ui.openObsidian(),false);
+  }
+  activate(s,privateMe());
+  s.ui.state.space="different";
+  assert.equal(await s.ui.openObsidian(),false);
+  assert.equal(mounted,0);
+  assert.equal(s.calls.length,0);
+});
+
+test("a slow private-source import cannot reopen a dialog after switching accounts", async () => {
+  let release,opened=0;
+  const obsidianModule=new Promise(resolve=>{release=resolve;});
+  const s=setup(taskFixture(),{globals:{obsidianModule}});
+  activate(s,privateMe());
+  const pending=s.ui.openObsidian();
+  assert.equal(s.get("open-obsidian").getAttribute("aria-busy"),"true");
+  assert.equal(await s.ui.openObsidian(),false);
+  s.ui.showLogin();
+  release({createObsidianUI(){opened++;}});
+  assert.equal(await pending,false);
+  assert.equal(opened,0);
+  assert.equal(s.get("open-obsidian").getAttribute("aria-busy"),null);
+  assert.equal(s.get("open-obsidian").hidden,true);
+  assert.equal(s.calls.length,0);
+});
+
+test("a private-source draft blocks a declined switch without disabling the old space", async () => {
+  const obsidianModule={createObsidianUI:()=>({open(){},hasDraft:()=>true,clear(){assert.fail("must keep draft");}})};
+  const s=setup(taskFixture(),{confirm:()=>false,globals:{obsidianModule}});
+  activate(s,privateMe());
+  await s.ui.openObsidian();
+  s.get("space-select").value="space-b";
+  assert.equal(await s.ui.switchSpace("space-b"),false);
+  assert.equal(s.ui.state.space,"personal-owner");
+  assert.equal(s.get("space-select").value,"personal-owner");
+  assert.equal(s.ui.hasDrafts(),true);
+  assert.equal(s.calls.length,0);
+});
+
+test("role downgrade in a fresh identity response drops the current private dialog and stale commands", async()=>{
+  let cleared=0,opened=0;
+  const obsidianModule={createObsidianUI:()=>({open(){opened++;},hasDraft:()=>false,clear(){cleared++;}})};
+  const viewer=privateMe();viewer.role="viewer";viewer.principal.authz_version++;
+  const s=setup(taskFixture(),{globals:{obsidianModule},respond:url=>url.pathname==="/api/v3/me"?answer(viewer):undefined});
+  activate(s,privateMe());
+  const cmd=s.ui.workspaceCommands().find(item=>item.id==="obsidian");
+  await cmd.run();
+  await s.ui.loadMe();
+  assert.ok(cleared>0);
+  assert.equal(s.get("open-obsidian").hidden,true);
+  assert.equal(s.get("knowledge-new").hidden,true);
+  assert.equal(await cmd.run(),false);
+  assert.equal(opened,1);
+  assert.deepEqual(s.calls.map(item=>item.path),["/api/v3/me"]);
+});
+
+test("native confirmation starts on cancel and cannot outlive the space it described", async () => {
+  const {ui,get}=setup();
+  const dialog=get("workspace-confirm");dialog.tagName="DIALOG";
+  const pending=ui.ask("Secret draft in space A","放弃修改");
+  assert.equal(dialog.open,true);
+  assert.equal(get("confirm-cancel").focused,true);
+  assert.equal(ui.ask("different","second"),false);
+  const approve=get("confirm-accept").onclick;
+  ui.clearSpace();
+  assert.equal(await pending,false);
+  assert.equal(dialog.open,false);
+  assert.equal(get("confirm-detail").textContent,"");
+  const next=ui.ask("B","继续",false);
+  approve();
+  assert.equal(dialog.open,true,"old click cannot close or approve a new prompt");
+  get("confirm-accept").onclick();
+  assert.equal(await next,true);
+});
+
+test("a one-time secret is masked by default, hidden on background and wiped on sign-out", async () => {
+  const s=setup();
+  wire(s.context,'$("secret-close").addEventListener','document.addEventListener("visibilitychange"');
+  s.ui.showSecret("配对","one-time","不要分享","过期时间");
+  const value=s.get("secret-value"), toggle=s.get("secret-toggle");
+  assert.equal(value.hidden,true);
+  assert.equal(toggle.getAttribute("aria-expanded"),"false");
+  toggle.click();
+  assert.equal(value.hidden,false);
+  s.ui.maskPrivateFields();
+  assert.equal(value.hidden,true);
+  s.ui.showLogin();await settled();
+  assert.equal(value.value,"");
+  for(const id of ["secret-title","secret-description","secret-extra","secret-command"])assert.equal(s.get(id).textContent,"");
+});
+
+test("a slow clipboard completion cannot claim a newly opened credential was copied", async () => {
+  let done;
+  const s=setup(taskFixture(),{globals:{navigator:{clipboard:{writeText:()=>new Promise(resolve=>{done=resolve;})}}}});
+  wire(s.context,'$("secret-close").addEventListener','document.addEventListener("visibilitychange"');
+  s.ui.showSecret("第一条","first","复制这条");
+  s.get("secret-copy").click();await settled();
+  s.ui.closeSecret();
+  s.ui.showSecret("第二条","second","新生成的");
+  done();await settled();
+  assert.equal(s.get("secret-copy").textContent,"复制");
+  assert.equal(s.get("secret-value").value,"second");
+  assert.equal(s.get("secret-value").hidden,true);
+});
+
+test("the channel account is masked, explicit reveal can be reversed, and cancellation never sends the identity", async () => {
+  const s=setup(taskFixture(),{confirm:()=>false});
+  const account={channel:"telegram",sender_id:"demo_sender_001234",account_id:"abc"};
+  const list=s.get("channel-bindings-list");
+  s.ui.renderBindings([account]);
+  assert.doesNotMatch(toHtml(list),/demo_sender/);
+  assert.match(list.textContent,/1234/);
+  const [reveal,revoke]=find(list,"button");
+  reveal.click();
+  assert.match(list.textContent,/demo_sender_001234/);
+  s.ui.maskPrivateFields();
+  assert.doesNotMatch(toHtml(list),/demo_sender/);
+  revoke.click();await settled();
+  assert.equal(s.calls.length,0);
+  s.ui.clearSpace();
+  revoke.click();await settled();
+  assert.equal(s.calls.length,0);
+  assert.equal(list.textContent,"");
+});
+
+test("same-space Back preserves or discards a private-source edit explicitly, with no navigation while writing",async()=>{
+  let writing = true, allow = false, cleared = 0, questions=0;
+  const obsidianModule = { createObsidianUI:()=>({
+    open(){},hasDraft:()=>true,isWriting:()=>writing,clear(){cleared++;},
+  })};
+  const s=setup(taskFixture(),{globals:{obsidianModule},confirm:()=>{questions++;return allow;}});
+  activate(s,privateMe());
+  await s.ui.openObsidian();
+  const devices="/workspace?space=personal-owner&tab=devices";
+  s.setLocation(devices);
+  await s.ui.followLocation();
+  assert.equal(s.ui.state.tab,"knowledge");
+  assert.equal(new URL(s.location.href).searchParams.get("tab"),"knowledge");
+  assert.equal(questions,0);
+  assert.equal(cleared,0);
+  writing=false;
+  assert.equal(await s.ui.selectTab("devices"),false);
+  assert.equal(s.ui.state.tab,"knowledge");
+  assert.equal(questions,1);
+  assert.equal(cleared,0);
+  allow=true;
+  s.setLocation(devices);
+  await s.ui.followLocation();
+  assert.equal(s.ui.state.tab,"devices");
+  assert.equal(questions,2);
+  assert.equal(cleared,1);
+  assert.equal(s.get("panel-devices").hidden,false);
+  assert.equal(s.calls.some(call=>call.path.startsWith("/api/v3/obsidian")),false);
+});
+
+test("leaving knowledge while a module loads invalidates the opener even on immediate return",async()=>{
+  let done,started=0;
+  const obsidianModule=new Promise(resolve=>{done=resolve;});
+  const s=setup(taskFixture(),{globals:{obsidianModule},respond:url=>url.pathname==="/api/v3/vault"?answer({enabled:false}):undefined});
+  activate(s,privateMe());
+  const pending=s.ui.openObsidian();
+  await s.ui.selectTab("devices");await s.ui.selectTab("knowledge");
+  done({createObsidianUI(){started++;}});
+  assert.equal(await pending,false);
+  assert.equal(started,0);
+  assert.equal(s.get("open-obsidian").disabled,false);
+});
+
+test("member changes re-read the target version, never submit after a race, and restore a declined selection",async()=>{
+  for(const allowed of [false,true]){
+    let reads=0;
+    const s=setup(taskFixture(),{role:"owner",confirm:()=>allowed,respond:url=>{
+      if(url.pathname==="/api/v3/members") return answer({members:[{
+        principal_id:"bob",display_name:"Bob",role:"member",version:++reads,
+      }]});
+    }});
+    await s.ui.loadMembers();
+    const list=s.get("members-list");
+    assert.equal(find(list,"summary").length,1);
+    const select=find(list,"select")[0];
+    select.value="owner";select.listeners.get("change")();await settled();
+    assert.equal(select.value,"member");
+    assert.equal(select.disabled,false);
+    assert.equal(s.calls.some(c=>c.body),false);
+    if(allowed)assert.match(s.get("notice").textContent,/权限已变化/);
+    else assert.equal(reads,1);
+  }
+});
+
+test("sensitive device, channel and recovery actions require confirmation before sending",async()=>{
+  const prompts=[];
+  const s=setup(taskFixture(),{confirm:text=>{prompts.push(text);return false;},respond:url=>{
+    if(url.pathname==="/api/v3/devices")return answer({devices:[{id:2,label:"测试平板"}]});
+    if(url.pathname==="/api/v3/nodes")return answer({nodes:[{id:"device-7",label:"样例台式机"}]});
+    if(url.pathname==="/api/v3/channel-bindings")return answer({bindings:[{channel:"telegram",sender_id:"example_123456",account_id:"abc"}]});
+  }});
+  s.ui.state.me.principal.is_admin=true;
+  await s.ui.loadDevices();
+  wire(s.context,'bindButton("recovery-button"','bindButton("retry-workspace"');
+  for(const id of ["devices-list","nodes-list","channel-bindings-list"]){
+    const control=find(s.get(id),"button").at(-1);
+    control.click();await settled();
+    assert.equal(control.disabled,false);
+  }
+  s.get("recovery-button").click();await settled();
+  assert.match(prompts[0],/测试平板.*退出账号/);
+  assert.match(prompts[1],/样例台式机.*所有空间/);
+  assert.doesNotMatch(prompts[2],/example_123456/);
+  assert.match(prompts[3],/旧恢复码.*失效/);
+  assert.equal(s.calls.some(c=>c.body),false);
+});
+
+test("no invite for viewers, personal spaces or a cancelled invitation to a new owner",async()=>{
+  for(const [role,kind] of [["viewer","project"],["owner","personal"],["owner","project"]]){
+    let asked=0;
+    const s=setup(taskFixture(),{role,confirm:()=>{asked++;return false;}});
+    s.ui.state.me.spaces[0].kind=kind;
+    wire(s.context,'bindForm("invite-form"','bindForm("task-form"');
+    const form=fill(s.get("invite-form"),{role:"owner",label:"审核"});
+    form.dataset.dirty="1";
+    form.listeners.get("submit")({preventDefault(){}});
+    await settled();
+    s.get("revoke-invites").click();await settled();
+    assert.equal(asked,role==="owner"&&kind==="project"?2:0);
+    assert.equal(s.calls.length,0);
+    assert.equal(form.dataset.dirty,"1");
+    assert.equal(form.dataset.busy,undefined);
+  }
+});
+
+test("collapsing a form retains its draft and only discard clears the request id",async()=>{
+  let discard=false;
+  const s=setup(taskFixture(),{confirm:()=>discard});
+  const form=fill(s.get("task-form"),{title:"保留草稿"});
+  form.dataset.dirty="1";form.dataset.requestId="saved-key";
+  s.get("task-compose").hidden=true;
+  s.ui.wireForm("computer-create");
+  const trigger=s.get("computer-create");
+  trigger.click();
+  assert.equal(trigger.getAttribute("aria-expanded"),"true");
+  assert.equal(form.elements.namedItem("title").focused,true);
+  form.listeners.get("keydown")(keyboard("Escape",form,{keyCode:229}));
+  assert.equal(s.get("task-compose").hidden,false);
+  form.listeners.get("keydown")(keyboard("Escape",form));
+  assert.equal(s.get("task-compose").hidden,true);
+  trigger.click();
+  await s.ui.discardForm("computer-create");
+  assert.equal(form.dataset.requestId,"saved-key");
+  assert.equal(form.elements.namedItem("title").value,"保留草稿");
+  assert.equal(s.get("task-compose").hidden,false);
+  discard=true;await s.ui.discardForm("computer-create");
+  assert.equal(form.dataset.requestId,undefined);
+  assert.equal(form.dataset.dirty,undefined);
+  assert.equal(s.get("task-compose").hidden,true);
+});
+
+test("computer task search and row navigation honor IME, focus and the active panel",async()=>{
+  const s=setup();
+  s.ui.state.taskId=null;
+  await s.ui.loadTasks();
+  const field=s.get("computer-search"),row=find(s.get("tasks-list"),"button")[0];
+  const commands=s.ui.workspaceCommands();
+  assert.ok(commands.some(item=>item.id==="computer-create"));
+  const slash=keyboard("/",s.context.document.body);
+  s.ui.workspaceKey(slash);
+  assert.equal(slash.defaultPrevented,true);
+  assert.equal(field.focused,true);
+  s.ui.computerListKey(keyboard("ArrowDown",field,{keyCode:229}));
+  assert.equal(row.focused,undefined);
+  s.ui.computerListKey(keyboard("ArrowDown",field));
+  assert.equal(row.focused,true);
+  field.value="unknown";
+  s.ui.renderComputerList();
+  assert.match(s.get("tasks-list").textContent,/没有匹配/);
+  s.ui.computerListKey(keyboard("Escape",field));
+  assert.equal(field.value,"");
+  assert.equal(find(s.get("tasks-list"),"button")[0].dataset.taskId,"task-a");
+  s.ui.state.me.role="viewer";
+  assert.equal(commands.find(item=>item.id==="computer-create").run(),false);
+  assert.equal(s.ui.workspaceCommands().some(item=>item.id==="computer-create"),false);
+  assert.equal(s.get("computer-filter").hidden,true);
+});
+
+test("task tab navigation respects composition, updates selection semantics and supports four languages",async()=>{
+  for(const [lang,want] of [["zh-CN","助手协作"],["zh-TW","助手協作"],["en","Assistant tasks"],["ja","アシスタント"]]){
+    const s=setup(taskFixture(),{documentExtras:{documentElement:{lang}}});
+    const taskTab=s.get("task-view-computer");
+    const command=s.ui.workspaceCommands().find(item=>item.id==="collaboration");
+    assert.equal(command.label,want);
+    s.ui.showPanel();
+    assert.equal(taskTab.getAttribute("aria-selected"),"true");
+    s.ui.state.me=null;
+    s.ui.switchTaskTab(keyboard("Home",taskTab,{keyCode:229}));await settled();
+    assert.equal(s.ui.state.taskView,"computer");
+    s.ui.switchTaskTab(keyboard("Home",taskTab));await settled();
+    assert.equal(s.ui.state.taskView,"collaboration");
+    assert.equal(s.get("task-view-collaboration").tabIndex,0);
+    assert.equal(taskTab.tabIndex,-1);
+    assert.equal(taskTab.getAttribute("aria-selected"),"false");
+  }
+});
+
+test("summary-only computer tasks get their actionable state from one authorized review list without extra task reads",async()=>{
+  const task=taskFixture(), job=task.jobs[0];
+  const {jobs,...summary}=task;
+  const s=setup(task,{principal:"owner",respond:url=>{
+    if(url.pathname==="/api/v3/tasks")return answer({tasks:[summary]});
+    if(url.pathname==="/api/v3/review-jobs")return answer({pending:[{space_id:"space-a",title:task.title,job}]});
+  }});
+  s.ui.state.me.principal.is_admin=true;
+  s.ui.state.taskId=null;
+  await s.ui.loadTasks();
+  assert.equal(s.calls.filter(c=>c.path.endsWith("/review-jobs")).length,1);
+  assert.equal(s.calls.filter(c=>c.path.includes("/tasks/")).length,0);
+  assert.equal(s.get("review-card").hidden,true,"the current list is not duplicated");
+  assert.equal(s.get("computer-filter").hidden,false);
+  assert.match(s.get("tasks-list").textContent,/等你批准执行/);
+  assert.doesNotMatch(s.get("tasks-list").textContent,/printf/);
+  await s.ui.openComputerTask(task.id);
+  assert.match(s.detail.textContent,/批准执行/);
+  assert.match(s.detail.textContent,/printf hello/);
+});
+
+test("a different approver, stale plan, expiry or cancellation never appears as the current person's decision",async()=>{
+  for (const patch of [
+    {approver_id:"someone-else"},{approver_id:undefined},{plan_hash:""},{task_revision:1},{task_id:"other"},
+    {deadline_at:1},{desired_state:"cancel"},{plan:{command:""}},
+  ]) {
+    const task=taskFixture();Object.assign(task.jobs[0],patch);
+    const s=setup(task,{principal:"owner"});
+    s.ui.state.me.principal.is_admin=true;
+    s.ui.renderTask(task);
+    await s.ui.loadTasks();
+    assert.doesNotMatch(s.detail.textContent,/批准执行/);
+    assert.equal(s.get("computer-filter").hidden,true);
+    assert.match(s.get("tasks-list").textContent,/等待审批/);
+  }
+  const ordinary=setup();
+  await ordinary.ui.loadTasks();
+  assert.equal(ordinary.get("computer-filter").hidden,true);
+  assert.doesNotMatch(ordinary.get("tasks-list").textContent,/等你批准/);
+  assert.equal(ordinary.calls.some(c=>c.path.endsWith("review-jobs")),false);
+});
+
+test("approval confirms the displayed command, honors cancellation and only submits its bound plan hash once",async()=>{
+  for (const accepted of [false,true]){
+    const task=taskFixture();let warning="";
+    const s=setup(task,{principal:"owner",confirm:detail=>{warning=detail;return accepted;},respond:url=>{
+      if(url.pathname.endsWith("/approve")) {
+        task.jobs[0].state=task.state="queued";
+        return answer({job:task.jobs[0]});
+      }
+    }});
+    s.ui.state.me.principal.is_admin=true;s.ui.renderTask(task);
+    const approve=find(s.detail,"button").find(button=>button.textContent==="批准执行");
+    approve.click();approve.click();await settled();
+    assert.match(warning,/printf hello/);
+    assert.match(warning,/已授权的电脑/);
+    const writes=s.calls.filter(call=>call.body);
+    assert.deepEqual(writes,accepted?[{path:"/api/v3/jobs/job-a/approve",body:{plan_hash:"hash-a",allowed:true}}]:[]);
+    if (accepted)assert.match(s.get("notice").textContent,/已批准/);
+  }
+});
+
+test("a private resource review does not fetch foreign task history and uses only the scoped review endpoint",async()=>{
+  const task=taskFixture(),job={...task.jobs[0],id:"foreign-job",task_id:"foreign-task"};
+  let reviewed=false;
+  const s=setup(task,{principal:"owner",respond:(url,options)=>{
+    if(url.pathname!=="/api/v3/review-jobs")return;
+    if(options.method==="POST") {reviewed=true;return answer({job:{...job,state:"rejected"}});}
+    return answer({pending:reviewed?[]:[{title:"资源审批",space_id:"other-private",job}]});
+  }});
+  s.ui.state.me.principal.is_admin=true;
+  s.ui.state.taskId=null;
+  await s.ui.loadTasks();
+  assert.equal(s.get("review-card").hidden,false);
+  const row=s.get("review-list");
+  assert.match(row.textContent,/仅查看执行计划/);
+  find(row,"button").find(b=>b.textContent==="拒绝").click();
+  await settled();
+  assert.deepEqual(s.calls.filter(c=>c.body),[{
+    path:"/api/v3/review-jobs",body:{space_id:"other-private",job_id:"foreign-job",plan_hash:"hash-a",allowed:false},
+  }]);
+  assert.equal(s.calls.some(c=>c.path.includes("foreign-task")),false);
+  assert.equal(s.get("review-card").hidden,true);
+});
+
+test("a late detail response cannot displace text written after navigation or a manual refresh started",async()=>{
+  for(const action of ["navigate","refresh"]){
+    let reply,slow=false;
+    const task=taskFixture(),other={...task,id:"task-b",title:"B"};
+    const s=setup(task,{respond:url=>{
+      if(url.pathname==="/api/v3/tasks")return answer({tasks:[task,other]});
+      if(slow&&url.pathname.endsWith(action==="navigate"?"/task-b":"/task-a"))return new Promise(resolve=>{reply=resolve;});
+    }});
+    await s.ui.loadTasks();
+    const editor=find(s.detail,"form").find(f=>f.elements.namedItem("command"));
+    slow=true;
+    const op=action==="navigate"?s.ui.openComputerTask("task-b"):s.ui.refresh(true);
+    await settled();
+    editor.elements.namedItem("command").value="草稿";
+    editor.listeners.get("input")();
+    reply(answer({task:action==="navigate"?other:{...task,title:"新标题"}}));await op;
+    assert.equal(s.ui.state.taskId,"task-a");
+    assert.equal(editor.isConnected,true);
+    assert.equal(editor.elements.namedItem("command").value,"草稿");
+  }
+});
+
+test("closing the selected task restores row focus and a detached answer cannot post into another space",async()=>{
+  const task=taskFixture();
+  task.state="waiting_input";
+  task.questions=[{id:"q1",question:"时间？",task_revision:2,state:"open"}];
+  const s=setup(task);
+  await s.ui.loadTasks();
+  const editor=find(s.detail,"form").find(f=>f.elements.namedItem("answer"));
+  await s.ui.closeComputerTask();
+  assert.equal(s.ui.state.taskId,null);
+  assert.equal(find(s.get("tasks-list"),"button")[0].focused,true);
+  s.ui.state.space="B";s.ui.state.epoch++;
+  editor.elements.namedItem("answer").value="三点";
+  editor.listeners.get("submit")({preventDefault(){}});
+  await settled();
+  assert.equal(s.calls.some(c=>c.body),false);
+});
+
+test("the compact Japanese directory heading keeps its full accessible and navigation names", () => {
+  const group = new Element("div");
+  const s = setup(undefined, {documentExtras:{documentElement:{lang:"ja-JP"}, querySelector: selector => selector === ".task-switch" ? group : null}});
+  s.get("header-chat-link").append(new Element("span"));
+  for (const tab of ["tasks","agents"]) s.get("panel-" + tab).append(new Element("h1"));
+  runInNewContext("labelTaskNavigation()",s.context);
+  const title = s.get("panel-agents").querySelector("h1");
+  assert.equal(title.lang,"ja");
+  assert.equal(title.children[0].textContent,"アシスタント");
+  assert.equal(title.querySelector("span").className,"agent-title-extra");
+  assert.equal(title.querySelector("span").textContent,"と接続");
+  assert.equal(title.getAttribute("aria-label"),"アシスタントと接続");
+  assert.equal(s.get("refresh-agents").getAttribute("aria-label"),"アシスタントを更新");
+  s.ui.state.tab = "agents";
+  s.ui.showPanel();
+  assert.equal(s.context.document.title,"アシスタントと接続 · 栖序");
+  assert.equal(s.get("masthead-title").textContent,"アシスタントと接続");
+});
+
+test("resuming rechecks identity once before refreshing and preserves drafts only in the same scope", async () => {
+  let release, checked = false, cleared = 0;
+  const obsidianModule = {createObsidianUI:()=>({open(){},hasDraft:()=>true,clear(){cleared++;}})};
+  const s = setup(undefined,{globals:{obsidianModule},respond:url=>{
+    if (url.pathname === "/api/v3/me") return new Promise(resolve=>{release=resolve;});
+    if (url.pathname === "/api/v3/vault") {
+      assert.equal(checked,true);
+      return answer({enabled:false});
+    }
+  }});
+  activate(s,privateMe());
+  const original=s.ui.workspaceCommands().find(item=>item.id==="obsidian");
+  await original.run();
+  const draft = new Element("textarea");
+  draft.value="private draft";
+  s.get("task-form").append(draft);
+  s.get("task-form").dataset.dirty = "1";
+  s.context.document.hidden = true;
+  await s.ui.resumeWorkspace();
+  assert.equal(s.calls.length,0);
+  s.context.document.hidden = false;
+  const first = s.ui.resumeWorkspace();
+  await s.ui.resumeWorkspace();
+  assert.deepEqual(s.calls.map(item=>item.path),["/api/v3/me"]);
+  checked=true;
+  release(answer(privateMe()));
+  await first;
+  assert.equal(draft.value,"private draft");
+  assert.equal(cleared,0);
+  assert.deepEqual(s.calls.map(item=>item.path),["/api/v3/me","/api/v3/vault"]);
+  const viewer=privateMe();viewer.role="viewer";viewer.principal.authz_version++;
+  s.get("workspace-confirm").tagName="DIALOG";
+  const decision=s.ui.ask("Old owner action");
+  const second=s.ui.resumeWorkspace();
+  release(answer(viewer));
+  await second;
+  assert.equal(await decision,false);
+  assert.equal(draft.value,"");
+  assert.equal(cleared,1);
+  assert.equal(await original.run(),false);
+  assert.equal(s.get("open-obsidian").hidden,true);
+  assert.equal(s.ui.workspaceCommands().some(item=>item.id==="obsidian"),false);
+});
+
+test("a revoked space and its history entry cannot reopen its private data or privileged navigation",async()=>{
+  for (const status of [401,403]) {
+    const accesses=[];
+    let clears=0;
+    const obsidianModule={createObsidianUI:()=>({open(){},hasDraft:()=>false,clear(){clears++;}})};
+    const fallback={principal:{id:"bob",display_name:"Bob",is_admin:false},role:"viewer",space_id:"project-b",
+      spaces:[{id:"project-b",kind:"project",name:"Project B"}]};
+    const s=setup(undefined,{globals:{obsidianModule},href:"https://example.invalid/workspace?space=personal-owner&tab=knowledge",respond:url=>{
+      const space=url.searchParams.get("space");
+      accesses.push([url.pathname,space]);
+      if (url.pathname==="/api/v3/me") return space==="personal-owner"
+        ? {ok:false,status,json:async()=>({error:"unavailable"})} : answer(fallback);
+      if (url.pathname==="/api/v3/vault") return answer({enabled:false});
+    }});
+    activate(s,privateMe());
+    const original=s.ui.workspaceCommands().find(item=>item.id==="obsidian");
+    await original.run();
+    s.ui.showSecret("Key","one-time","Private");
+    const previous=s.location.href;
+    await s.ui.resumeWorkspace();await settled();
+    assert.ok(clears>=1);
+    assert.equal(s.get("secret-value").value,"");
+    assert.equal(s.get("secret-dialog").open,false);
+    assert.equal(s.get("open-obsidian").hidden,true);
+    assert.equal(await original.run(),false);
+    assert.equal(s.location.href.includes("personal-owner"),false);
+    s.setLocation(previous);
+    await s.ui.followLocation();await settled();
+    assert.equal(s.location.href.includes("personal-owner"),false);
+    assert.equal(s.ui.hasPrivateVault(),false);
+    assert.equal(s.ui.workspaceCommands().some(item=>item.id==="obsidian"),false);
+    assert.ok(accesses.every(([path,space])=>path==="/api/v3/me" || (path==="/api/v3/vault" && space==="project-b")));
+    if(status===401){
+      assert.equal(s.get("workspace").hidden,true);
+      assert.equal(s.get("login").hidden,false);
+      assert.equal(await s.ui.selectTab("devices"),false);
+      assert.equal(s.context.document.title,"进入空间 · 栖序");
+      assert.deepEqual(accesses,[["/api/v3/me","personal-owner"]]);
+    } else {
+      assert.equal(s.ui.state.space,"project-b");
+      assert.equal(s.ui.state.me.principal.id,"bob");
+      assert.equal(s.get("header-chat-link").getAttribute("href"),"/?space=project-b");
+      assert.equal(s.get("workspace-context").textContent,"Project B");
+      assert.ok(accesses.some(([path,space])=>path==="/api/v3/vault" && space==="project-b"));
+    }
+  }
+});
+
+test("an invalid account snapshot disables access and cannot leave the previous command enabled",async()=>{
+  const s=setup(undefined,{respond:()=>answer({spaces:[]})});
+  activate(s,privateMe());
+  const command=s.ui.workspaceCommands().find(item=>item.id==="obsidian");
+  await assert.rejects(s.ui.resumeWorkspace(),/账号信息暂时不可用/);
+  assert.equal(s.ui.state.me,null);
+  assert.equal(s.get("workspace").hidden,true);
+  assert.equal(s.get("workspace-error").hidden,false);
+  assert.equal(s.get("open-obsidian").hidden,true);
+  assert.equal(await command.run(),false);
+  assert.equal(s.calls.length,1);
+});
+
+test("computer availability follows the server diagnostic for its ID even without another heartbeat",async()=>{
+  let online=true;
+  const heartbeat=Math.floor(Date.now()/1000);
+  const s=setup(undefined,{respond:url=>{
+    if (url.pathname==="/api/v3/nodes") return answer({nodes:[
+      {id:"computer-a",label:"Machine A",last_seen_at:heartbeat},
+      {id:"computer-b",label:"Machine B",last_seen_at:heartbeat},
+    ]});
+    if (url.pathname==="/api/v3/diagnostics") return answer({nodes:[{id:"other",online:false},{id:"computer-a",online}]});
+  }});
+  await s.ui.loadDevices();
+  const list=s.get("nodes-list");
+  assert.match(list.children[0].textContent,/在线/);
+  assert.match(list.children[1].textContent,/状态未知/);
+  online=false;
+  await s.ui.loadDevices();
+  assert.match(list.children[0].textContent,/离线/);
+  assert.doesNotMatch(list.textContent,/在线/);
+});
+
+test("the phone header blocks underlying task text and the short directory title stays a narrow-screen rule",()=>{
+  const css=readFileSync(new URL("../../src/personal_agent/channels/web/static/workbench.css",import.meta.url),"utf8");
+  const narrow=width=>css.split("@media").filter(block=>block.trimStart().startsWith("(max-width: "+width+"px)")).join("\n");
+  const header=narrow(820).match(/\.masthead\s*\{([^}]+)\}/)?.[1];
+  assert.ok(header);
+  assert.match(header,/background:\s*var\(--canvas\)/);
+  assert.match(header,/-webkit-backdrop-filter:\s*none/);
+  assert.match(header,/\sbackdrop-filter:\s*none/);
+  assert.match(narrow(400),/#panel-agents\s+\.agent-title-extra\s*\{\s*display:\s*none/);
+  assert.equal(css.match(/\.agent-title-extra\b/g)?.length,1);
 });

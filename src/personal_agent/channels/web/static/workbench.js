@@ -1,17 +1,27 @@
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
-import { createProductShell, createTaskGlyph } from "./product-shell.js";
+import { createAgentMark, createProductIcon, createProductShell, createTaskGlyph } from "./product-shell.js";
 import { parsePairingLink, agoLabel } from "./format.js";
-import { executionThread, toneOf } from "./task-model.js";
+import { executionThread, taskLocale, taskText, toneOf } from "./task-model.js";
 // API boundaries are documented in workbench.d.ts. No credential is stored in browser storage.
 // API 边界记录在 workbench.d.ts 里。浏览器存储里不保存任何凭据。
 /** @typedef {{id:string, display_name:string, is_admin:boolean, authz_version?:number}} Principal */
-/** @typedef {{id:string,name:string,kind:'personal'|'project'}} Space */
+/** @typedef {{id:string,name:string,kind:'personal'|'project',owner_id?:string}} Space */
 /** @typedef {{principal:Principal,spaces:Space[],space_id:string,role:string}} Me */
 /** @typedef {import('./workbench').Task} Task */
 
 /** @typedef {{space_name:string,role:string,invited_by:string,expires_at:number,already_member:boolean}} InvitePreview */
 /** @typedef {{ok:boolean,recovery_code:string|null,created:boolean,joined:boolean,space:Space,role:string}} Enrollment */
-const WORKSPACE_TABS = {tasks:"任务",knowledge:"知识库",agents:"助手与连接",spaces:"项目与成员",devices:"设备与账号"};
+const hostLocale = taskLocale(document);
+const hostLabel = (zh,tw,en,ja) => ({"zh-TW":tw,en,ja})[hostLocale] || zh;
+const WORKSPACE_TABS = {
+  tasks:hostLabel("任务","任務","Tasks","タスク"),knowledge:"知识库",
+  agents:hostLabel("助手与连接","助手與連線","Assistants & connections","アシスタントと接続"),
+  spaces:"项目与成员",devices:"设备与账号",
+};
+const viewLabels = {
+  collaboration:hostLabel("助手协作","助手協作","Assistant tasks","アシスタント"),
+  computer:hostLabel("电脑任务","電腦任務","Computer tasks","コンピュータ"),
+};
 function routeFromLocation(href = location.href) {
   const params = new URL(href).searchParams;
   const requested = params.get("tab");
@@ -26,15 +36,34 @@ const field = (f, name) => /** @type {HTMLInputElement|HTMLTextAreaElement|HTMLS
 const statuses = {awaiting_approval:"等待审批",queued:"等待执行设备",submitting:"正在交接",admitted:"设备已接收",running:"正在执行",collecting:"正在收集成果",succeeded:"已完成",failed:"执行失败",cancel_requested:"取消待确认",cancelled:"已取消",uncertain:"执行结果待核查",expired:"已过期",rejected:"已拒绝",waiting_for_runner:"等待设备上线",waiting_input:"等待补充信息"};
 const terminal = new Set(["succeeded","failed","cancelled","expired","rejected"]);
 let refreshing = false;
+let resuming = false;
 let productShell = null;
 let refreshSerial = 0;
-const reads = {tasks:0,members:0,devices:0};
+const reads = {tasks:0,members:0,devices:0,reviews:0};
+const signatures = new Map();
+let taskItems = [], taskFilter = false, memberItems = [];
+const reviewableTasks = new Map();
+let taskEdits = 0;
+let pendingDecision = null;
+let panelReady = Promise.resolve();
+const canWrite = () => ["member","owner"].includes(state.me?.role);
+const activeSpace = () => state.me?.spaces?.find(space => space.id === state.space);
+const managesMembers = () => state.me?.role === "owner" && activeSpace()?.kind === "project";
+function hasPrivateVault() {
+  const me = state.me, space = activeSpace();
+  return me?.principal?.id === "owner" && me.principal.is_admin === true && me.role === "owner" &&
+    state.space === "personal-owner" && me.space_id === state.space && space?.kind === "personal" &&
+    (space.owner_id === undefined || space.owner_id === me.principal.id);
+}
+const identity = () => [state.epoch,state.space,state.me?.principal?.id,state.me?.principal?.authz_version,state.me?.role,state.me?.principal?.is_admin].join(":");
 let restoringAccess = false;
 const openLogAttempts = new Set();
 let orchestration = null;
 let orchestrationLoading = null;
 let vault = null;
 let vaultLoading = null;
+let obsidian = null;
+let openingObsidian = null;
 const artifactUrls = new Set();
 
 // Consume the fragment before doing any network work. It never enters storage or an API URL.
@@ -65,12 +94,59 @@ function node(tag, text = "", className = "") {
   if (className) result.className = className;
   return result;
 }
+function icon(name) { return createProductIcon(document,name); }
+function workButton(text, className = "ghost") {
+  const button = node("button",text,className);
+  button.type = "button";
+  return button;
+}
+function ask(detail, action = "继续", destructive = true) {
+  if (pendingDecision) return false;
+  const dialog = $("workspace-confirm");
+  if (dialog?.tagName !== "DIALOG" || !dialog.showModal) return Boolean(globalThis.confirm?.(detail));
+  const where = identity();
+  const accept = $("confirm-accept"), cancel = $("confirm-cancel");
+  $("confirm-title").textContent = action + "？";
+  $("confirm-detail").textContent = detail;
+  accept.textContent = action;
+  accept.className = destructive ? "danger" : "primary";
+  return new Promise(resolve => {
+    const finish = approved => {
+      if (pendingDecision !== finish) return;
+      pendingDecision = null;
+      dialog.oncancel = dialog.onclose = accept.onclick = cancel.onclick = null;
+      if (dialog.open) dialog.close();
+      $("confirm-detail").textContent = $("confirm-title").textContent = "";
+      resolve(approved && where === identity());
+    };
+    pendingDecision = finish;
+    cancel.onclick = () => finish(false);
+    accept.onclick = () => finish(true);
+    dialog.oncancel = event => { event.preventDefault(); finish(false); };
+    dialog.onclose = () => { if (!dialog.open) finish(false); };
+    dialog.showModal();
+    cancel.focus();
+  });
+}
+function unchanged(id, data) {
+  const next = JSON.stringify(data);
+  if (signatures.get(id) === next) return true;
+  signatures.set(id,next);
+  return false;
+}
+function focusControl(control) {
+  if (!control || control.disabled || control.closest?.("[hidden]") || control.getClientRects?.().length === 0) return false;
+  control.focus?.({preventScroll:true});
+  control.scrollIntoView?.({block:"nearest"});
+  return true;
+}
 let noticeTimer = 0;
 function notice(text, error = false) {
   if(typeof clearTimeout === "function") clearTimeout(noticeTimer);
   $("notice").textContent = text;
   $("notice").className = error ? "notice error" : "notice";
   $("notice").hidden = !text;
+  $("notice-bar").hidden = !text;
   // Good news says its piece and leaves; anything that went wrong stays until it is dealt with.
   // 好消息说完就走；出了问题的，一直留着，直到处理掉。
   if(text && !error && typeof setTimeout === "function") noticeTimer = setTimeout(() => notice(""), 6000);
@@ -82,6 +158,7 @@ function notice(text, error = false) {
 const DEAD_CODE = "Invitation is unavailable.";
 const TOO_MANY_INVITES = "Too many unused invitations; use or revoke an existing invitation.";
 function readable(error) {
+  if(error?.message === "Keep at least one active project owner.") return "项目至少要有一名负责人。请先指定另一位负责人。";
   if(error?.status === 0 || error instanceof TypeError) return "没收到服务器的回复，操作可能已经生效，请刷新看看。";
   if(error?.status === 409) return "内容已经变化，请刷新后再试。填写的内容还在。";
   if(error?.status === 422) return "请检查填写的内容后再提交。";
@@ -142,21 +219,113 @@ function updateRoute(mode="replace") {
   if(mode==="push" && location.pathname + location.search !== path) history.pushState(null,"",path);
   else history.replaceState(null,"",path);
 }
-function hasDrafts(except=null) { return [...$("workspace").querySelectorAll('form[data-dirty="1"],form[data-busy="1"]')].some(item=>item!==except); }
+function hasDrafts(except=null) {
+  return Boolean(obsidian?.hasDraft() || [...$("workspace").querySelectorAll('form[data-dirty="1"],form[data-busy="1"]')].some(item=>item!==except));
+}
+const forms = {
+  "space-create": ["space-form", "space-form", "name", "space-cancel"],
+  "invite-member": ["member-invite-card", "invite-form", "role", "invite-cancel"],
+  "pair-device": ["device-pair-form", "device-pair-form", "label", "pair-cancel"],
+  "computer-create": ["task-compose", "task-form", "title", "computer-cancel"],
+};
+function showForm(id, open, moveFocus = true) {
+  const [container, formId, first] = forms[id];
+  const trigger = $(id);
+  if (open && (!state.me || trigger.hidden || trigger.disabled)) return false;
+  $(container).hidden = !open;
+  trigger.setAttribute("aria-expanded",String(open));
+  if (moveFocus) focusControl(open ? field(form(formId),first) : trigger);
+  return true;
+}
+async function discardForm(id) {
+  const editor = form(forms[id][1]);
+  if (editor.dataset.busy) return;
+  if (editor.dataset.dirty && !await ask("尚未提交的内容将被清除。","放弃填写")) return;
+  editor.reset();
+  delete editor.dataset.dirty;
+  delete editor.dataset.requestId;
+  for (const details of editor.querySelectorAll("details")) details.open = false;
+  showForm(id,false);
+}
+function wireForm(id) {
+  const [container, formId,, cancel] = forms[id];
+  $(id).addEventListener("click", () => showForm(id,$(container).hidden));
+  $(cancel).addEventListener("click", () => run(() => discardForm(id)));
+  form(formId).addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || event.keyCode === 229) return;
+    if (event.target?.tagName === "SELECT") return;
+    event.preventDefault();
+    showForm(id,false);
+  });
+}
+function maskPrivateFields() {
+  for (const control of $("channel-bindings-list").querySelectorAll("button")) {
+    if (control.getAttribute("aria-expanded") === "true") control.click();
+  }
+  $("vault-howto").open = false;
+  $("vault-howto-body").querySelector('[aria-expanded="true"]')?.click();
+  if ($("secret-dialog").open) showSecretValue(false);
+}
+function renderSpaces() {
+  const others = (state.me?.spaces || []).filter(item => item.id !== state.space);
+  $("other-spaces").hidden = !others.length;
+  const rows = others.map(space => {
+    const control = workButton("","space-row");
+    control.append(icon(space.kind === "project" ? "spaces" : "lock"),node("span",spaceLabel(space)),icon("chevron"));
+    const where = identity();
+    control.addEventListener("click", () => {
+      if (where === identity() && state.me?.spaces?.some(item => item.id === space.id)) run(() => switchSpace(space.id));
+    });
+    return control;
+  });
+  $("spaces-list").replaceChildren(...rows);
+}
+function labelTaskNavigation() {
+  const chat = $("header-chat-link");
+  const resume = hostLabel("继续对话","繼續對話","Back to chat","チャットに戻る");
+  chat.lang = hostLocale;
+  chat.querySelector("span").textContent = chat.title = resume;
+  chat.setAttribute("aria-label",resume);
+  for (const tab of ["tasks","agents"]) {
+    const title = $("panel-" + tab).querySelector("h1");
+    title.lang = hostLocale;
+    title.textContent = WORKSPACE_TABS[tab];
+    if (tab === "agents" && hostLocale === "ja") {
+      title.setAttribute("aria-label",WORKSPACE_TABS[tab]);
+      title.replaceChildren("アシスタント",node("span","と接続","agent-title-extra"));
+    }
+    const refresh = $("refresh-" + tab);
+    refresh.lang = hostLocale;
+    refresh.title = tab === "tasks" ? taskText("refresh",hostLocale) :
+      hostLabel("刷新助手","重新整理助手","Refresh assistants","アシスタントを更新");
+    refresh.setAttribute("aria-label",refresh.title);
+  }
+  const group = document.querySelector(".task-switch");
+  group.lang = hostLocale;
+  group.setAttribute("aria-label",hostLabel("任务类型","任務類型","Task types","タスクの種類"));
+  for (const [view,label] of Object.entries(viewLabels)) $("task-view-" + view).textContent = label;
+}
 let shownPanel="";
 function showPanel({focus=false}={}) {
+  const epoch = state.epoch;
   const apply=()=>{
+    if (epoch !== state.epoch) return;
     for(const name of Object.keys(WORKSPACE_TABS)) $("panel-" + name).hidden=name!==state.tab;
     for(const name of ["collaboration","computer"]) {
       const active=state.taskView===name;
       $(name + "-tasks").hidden=!active;
-      $("task-view-" + name).classList.toggle("selected",active);
-      $("task-view-" + name).setAttribute("aria-pressed",String(active));
+      const tab = $("task-view-" + name);
+      tab.classList.toggle("selected",active);
+      tab.setAttribute("aria-selected",String(active));
+      tab.tabIndex = active ? 0 : -1;
     }
     document.title=`${WORKSPACE_TABS[state.tab]} · 栖序`;
     $("masthead-title").textContent=WORKSPACE_TABS[state.tab];
     productShell?.setActive(state.tab);
-    if(focus) $("panel-" + state.tab).querySelector("h1")?.focus({preventScroll:true});
+    if(focus) {
+      globalThis.scrollTo?.({top:0,behavior:"instant"});
+      $("panel-" + state.tab).querySelector("h1")?.focus({preventScroll:true});
+    }
   };
   // Changing page cross-fades where the browser can do it; everywhere else, and for people who
   // asked for less motion, the switch is immediate exactly as before.
@@ -165,8 +334,9 @@ function showPanel({focus=false}={}) {
   const key=state.tab + ":" + (state.tab==="tasks" ? state.taskView : "");
   const animate=shownPanel && shownPanel!==key && typeof document.startViewTransition==="function" && !(typeof matchMedia==="function" && matchMedia("(prefers-reduced-motion: reduce)").matches);
   shownPanel=key;
-  if(!animate) {apply();return;}
+  if(!animate) {apply();panelReady=Promise.resolve();return;}
   const transition=document.startViewTransition(apply);
+  panelReady=transition?.updateCallbackDone?.catch?.(()=>{}) || Promise.resolve();
   for(const name of ["ready","finished","updateCallbackDone"]) transition?.[name]?.catch?.(()=>{});
 }
 const requests = new RequestScope({
@@ -184,31 +354,71 @@ function cancelRequests() {
   state.epoch += 1;
   requests.clear();
 }
+function clearObsidian() {
+  openingObsidian = null;
+  obsidian?.clear();
+  $("open-obsidian").disabled = false;
+  $("open-obsidian").removeAttribute("aria-busy");
+}
 function clearSpace() {
+  taskEdits++;
+  document.title = "栖序";
+  $("masthead-title").textContent = "";
+  productShell?.setRecent([]);
   linkedTask=null;
+  pendingDecision?.(false);
   notice("");
   state.taskId = null;
+  taskItems = [];
+  reviewableTasks.clear();
+  memberItems = [];
+  taskFilter = false;
+  signatures.clear();
+  input("computer-search").value = input("members-search").value = "";
+  $("computer-filter").hidden = $("members-search-box").hidden = true;
+  $("computer-filter").setAttribute("aria-pressed","false");
+  $("members-heading").textContent = "当前成员";
+  $("workspace-context").textContent = "栖序";
+  $("space-role").textContent = "";
+  $("space-select").replaceChildren();
+  for (const id of ["header-chat-link","device-chat-link","knowledge-chat-link"]) $(id).setAttribute("href","/");
   for(const name of Object.keys(reads)) reads[name]++;
   openLogAttempts.clear();
   orchestration?.clear();
   vault?.clear();
+  clearObsidian();
+  $("open-obsidian").hidden = true;
   for(const url of artifactUrls) URL.revokeObjectURL(url);
   artifactUrls.clear();
-  form("task-form").reset();
   for(const id of ["task-form","space-form","invite-form","device-pair-form","node-invite-form"]) {
     form(id).reset();delete form(id).dataset.requestId;delete form(id).dataset.dirty;
   }
-  for (const id of ["tasks-list","task-detail","task-diagnostics","device-diagnostics","members-list","nodes-list","devices-list","channel-bindings-list","review-list"]) $(id).replaceChildren();
+  for (const id of ["tasks-list","task-detail","task-diagnostics","device-diagnostics","members-list","spaces-list","nodes-list","devices-list","channel-bindings-list","review-list"]) $(id).replaceChildren();
+  for (const id of Object.keys(forms)) showForm(id,false,false);
+  $("node-invite-details").open = false;
+  $("other-spaces").hidden = $("review-card").hidden = true;
+  $("computer-search").disabled = false;
   $("task-detail").hidden = true;
   closeSecret();
 }
 function showLogin() {
+  const signedIn = Boolean(state.me);
   cancelRequests();
   state.me = null;
   state.space = "";
   clearSpace();
+  if (signedIn) updateRoute();
   $("workspace").hidden = true;
+  $("workspace-error").hidden = true;
   $("login").hidden = false;
+  document.title = "进入空间 · 栖序";
+  productShell?.setEnabled(false);
+  const image = $("login-swifts");
+  if (!image.hasAttribute("src")) {
+    image.addEventListener("load",() => { image.hidden = false; });
+    image.addEventListener("error",() => { image.hidden = true; });
+    image.setAttribute("src","/static/pairing-swifts.webp");
+  }
   input("enroll-code").value = state.pendingInvite;
   $("workspace-loading").hidden=true;
   $("workspace-context").textContent="栖序";
@@ -255,13 +465,13 @@ function renderInvite() {
   const inside = known && seen.already_member;
   const lead = known ? `${personName(seen.invited_by)} 邀请你以${ROLE_WORDS[seen.role] || "成员"}加入${seen.role === "viewer" ? "：能看，不能发言" : ""}。` : "";
   $("login-title").textContent = known ? `加入「${seen.space_name}」` : "进入你的空间";
-  $("login-intro").textContent = known ? `${lead}起个昵称就能进去。` : dead ? `这条邀请已经失效：${DEAD_INVITE}` : "新成员用项目邀请加入。以前加入过的，用恢复码登录，或者配对这台设备。";
+  $("login-intro").textContent = known ? lead : dead ? `这条邀请已经失效：${DEAD_INVITE}` : "";
   $("enroll-title").textContent = known ? "起个昵称" : "接受项目邀请";
   // The code came with the link and is already filled in: there is nothing to type.
   // 码是随链接来的，已经填好了：没有什么需要输入的。
   $("enroll-code-field").hidden = Boolean(code) && !dead;
   $("enroll-submit").textContent = known ? "加入并开始对话" : "创建账号并加入";
-  $("recover-hint").textContent = known ? "也可以在这里粘贴本人设备的完整配对链接，登录后继续加入项目。" : "还有已登录的设备？在那台设备的「设备与账号」页面生成配对链接，在这里粘贴完整链接也能登录。";
+  $("recover-hint").textContent = known ? "登录后将用原账号加入这个项目。" : "可在已登录设备的「设备与账号」中生成配对链接。";
   if (dead) input("enroll-code").value = "";
   $("join-banner").hidden = !code;
   $("join-title").textContent = dead ? "这条邀请已经失效" : inside ? `你已经在「${seen.space_name}」里了` : known ? `加入「${seen.space_name}」` : "加入新的项目";
@@ -292,19 +502,38 @@ async function acceptInvite() {
 async function loadMe() {
   const previous = state.me;
   const previousSpace = state.space;
+  const ownerAccess = hasPrivateVault();
   const epoch = state.epoch;
-  try { state.me = await api("/api/v3/me"); }
+  let me;
+  try { me = await api("/api/v3/me"); }
   catch (error) {
+    if (epoch !== state.epoch) return false;
     if (error.status === 401) {showLogin();return false;}
-    if (error.status === 403 && state.space && epoch === state.epoch) {
+    if (error.status === 403 && state.space) {
       cancelRequests();clearSpace();state.space="";
-      state.me=await api("/api/v3/me");
+      me=await api("/api/v3/me");
     } else throw error;
   }
-  const me = state.me;
-  if (!me || !me.principal || !Array.isArray(me.spaces)) throw new Error("账号信息暂时不可用。");
+  if (!me?.principal?.id || !Array.isArray(me.spaces) || !me.spaces.length ||
+      (me.space_id && !me.spaces.some(space => space.id === me.space_id))) {
+    if (previous) {
+      cancelRequests();
+      state.me = null;
+      clearSpace();
+      productShell?.setEnabled(false);
+      $("workspace").hidden = true;
+      $("workspace-error").hidden = false;
+    }
+    throw new Error("账号信息暂时不可用。");
+  }
+  state.me = me;
   state.space = me.space_id || me.spaces[0]?.id || "";
-  if (previous && (previous.principal.id !== me.principal.id || previousSpace !== state.space || previous.role !== me.role || previous.principal.authz_version !== me.principal.authz_version)) clearSpace();
+  if (previous && (previous.principal.id !== me.principal.id || previousSpace !== state.space || previous.role !== me.role || ownerAccess !== hasPrivateVault() ||
+      previous.principal.is_admin !== me.principal.is_admin || previous.principal.authz_version !== me.principal.authz_version)) {
+    cancelRequests();
+    clearSpace();
+    productShell?.setEnabled(false);
+  }
   requests.setContext(`${me.principal.id}:${state.space}:${me.role}:${me.principal.authz_version ?? 0}`);
   const select = /** @type {HTMLSelectElement} */ ($("space-select"));
   select.replaceChildren();
@@ -319,58 +548,122 @@ async function loadMe() {
   const role={owner:"负责人",member:"成员",viewer:"访客"}[me.role] || "";
   $("workspace-context").textContent=spaceLabel(space);
   $("space-role").textContent=space?.kind==="personal" ? "仅自己" : role;
-  productShell?.setContext({name:me.principal.display_name,space:spaceLabel(space),role:space?.kind==="personal" ? "个人空间" : role});
+  productShell?.setEnabled(true);
+  productShell?.setContext({name:personName(me.principal.display_name),space:spaceLabel(space),role:space?.kind==="personal" ? "个人空间" : role});
   for(const id of ["header-chat-link","device-chat-link","knowledge-chat-link"]) $(id).setAttribute("href",scopedUrl("/"));
-  const isProject = me.spaces.find(s => s.id === state.space)?.kind === "project";
-  $("member-invite-card").hidden = !isProject || me.role !== "owner";
+  $("invite-member").hidden = !managesMembers();
+  if (!managesMembers()) showForm("invite-member",false,false);
   $("node-invite-form").hidden = !me.principal.is_admin;
   $("node-invite-details").hidden = !me.principal.is_admin;
-  input("knowledge-new").disabled = me.role === "viewer";
-  $("review-card").hidden = !me.principal.is_admin;
-  $("channel-pair-button").hidden = me.role === "viewer";
-  $("task-compose").hidden = me.role === "viewer";
+  input("knowledge-new").disabled = !canWrite() || !vault?.state.status?.enabled;
+  $("knowledge-new").hidden = !canWrite() || vault?.state.status?.enabled === false;
+  $("open-obsidian").hidden = !hasPrivateVault();
+  $("channel-pair-button").hidden = !canWrite();
+  $("computer-create").hidden = !canWrite();
+  if(!canWrite()) showForm("computer-create",false,false);
+  renderSpaces();
   renderInvite();void loadInvite();
   $("login").hidden = true;
+  $("workspace-error").hidden = true;
   $("workspace").hidden = false;
   $("workspace-loading").hidden=true;
   showPanel();
   updateRoute();
   return true;
 }
+// A different tab may have signed out or changed accounts while this one was hidden.
+// 页面在后台时，其他标签页可能已退出或切换账号。
+async function resumeWorkspace() {
+  if (!state.me || document.hidden || resuming || restoringAccess) return;
+  resuming = true;
+  try {
+    if (!await loadMe() || document.hidden || pendingDecision || document.querySelector("dialog[open]")) return;
+    await refresh();
+  } finally { resuming = false; }
+}
 async function switchSpace(space, {discard=false,historyMode="push"}={}) {
-  if(!discard && space!==state.space && hasDrafts() && !confirm("切换空间会清除尚未提交的内容。继续切换？")) {
+  if(!discard && space===state.space) return true;
+  if (!discard && (pendingDecision || obsidian?.isWriting?.())) {
+    input("space-select").value=state.space;
+    return false;
+  }
+  if(!discard && hasDrafts() && !await ask("切换空间会清除尚未提交的内容。","切换空间")) {
     input("space-select").value=state.space;return false;
   }
   cancelRequests();
+  state.me = null;
   state.space = space;
+  productShell?.setEnabled(false);
+  $("workspace").hidden=true;
   clearSpace();
   notice("");
   updateRoute(historyMode);
-  if (await loadMe()) await refresh();
+  await openWorkspace();
+  return Boolean(state.me);
+}
+async function leavePanel() {
+  if (pendingDecision) return false;
+  if (state.tab === "knowledge") {
+    if (obsidian?.isWriting?.()) return false;
+    const where = identity();
+    if (obsidian?.hasDraft() && !await ask("离开将清除 Obsidian 中未保存的草稿。若写入回执不明，请先重读核对。","放弃草稿")) return false;
+    if (where !== identity() || obsidian?.isWriting?.()) return false;
+    clearObsidian();
+    vault?.closeHistory();
+  }
+  maskPrivateFields();
   return true;
 }
 async function selectTab(tab, {historyMode="push",focus=true}={}) {
-  if(!Object.hasOwn(WORKSPACE_TABS,tab)) return;
+  if(!state.me || !Object.hasOwn(WORKSPACE_TABS,tab)) return false;
+  const where = identity();
   const changed=state.tab!==tab;
+  if(changed && !await leavePanel()) return false;
+  if (where !== identity()) return false;
   state.tab=tab;
   showPanel({focus:focus && changed});
   updateRoute(historyMode);
   if(changed) notice("");
-  await refresh();
+  await Promise.all([refresh(),panelReady]);
 }
 async function followLocation() {
+  if (!state.me) {
+    if (!state.space) updateRoute();
+    return;
+  }
+  const where = identity();
   const route=routeFromLocation();
-  if(route.space!==state.space && hasDrafts() && !confirm("切换空间会清除尚未提交的内容。继续切换？")) {updateRoute();return;}
   const changedSpace=route.space!==state.space;
-  state.tab=route.tab;state.taskView=route.taskView;showPanel({focus:true});
+  if (changedSpace) {
+    if (pendingDecision || obsidian?.isWriting?.() || (hasDrafts() && !await ask("切换空间会清除尚未提交的内容。","切换空间"))) {
+      updateRoute();
+      return;
+    }
+  } else if (route.tab !== state.tab && !await leavePanel()) {
+    updateRoute();
+    return;
+  }
+  if (where !== identity()) return;
+  state.tab=route.tab;
+  state.taskView=route.taskView;
   if(changedSpace) await switchSpace(route.space,{discard:true,historyMode:"replace"});
-  else await refresh();
+  else {showPanel({focus:true});await refresh();}
 }
 async function agentUI() {
   if(!orchestrationLoading) orchestrationLoading=import("./orchestration.js").then(module=>{
     orchestration=module.createOrchestrationUI({api,getContext:()=>state,notice,showSecret,
       onOpenAgents:()=>selectTab("agents"),
-      onOpenNote:async path=>{await selectTab("knowledge");await (await vaultUI()).open(path);},
+      onOpenTasks:async ()=>{
+        const where=identity();
+        state.taskView="collaboration";
+        await selectTab("tasks");
+        return where===identity() && state.tab==="tasks" && state.taskView==="collaboration" && canWrite();
+      },
+      onOpenNote:async path=>{
+        const where=identity();
+        await selectTab("knowledge");
+        if(where===identity() && state.tab==="knowledge" && vault?.state.status?.enabled) await vault.open(path);
+      },
       downloadArtifact:async(path,name)=>{
         const epoch=state.epoch,blob=await requests.blob(path);
         if(epoch!==state.epoch || !state.me) return;
@@ -385,23 +678,158 @@ async function agentUI() {
 }
 async function vaultUI() {
   if(!vaultLoading) vaultLoading=import("./vault.js").then(module=>{
-    vault=module.createVaultUI({api,getContext:()=>state,notice,describe:readable,document,confirm:message=>confirm(message)});
+    vault=module.createVaultUI({api,getContext:()=>state,notice,describe:readable,document,confirm:ask});
     return vault;
   }).catch(error=>{vaultLoading=null;throw error;});
   return await vaultLoading;
+}
+// A different, owner-only surface. Never probe a source while refreshing the shared knowledge list.
+// 主人的双来源面板独立打开。刷新空间知识库不会探测其他来源。
+async function openObsidian() {
+  const control = $("open-obsidian");
+  if (openingObsidian || state.tab !== "knowledge" || !hasPrivateVault()) return false;
+  const where = identity();
+  const request = {};
+  const current = () => openingObsidian === request && where === identity() && state.tab === "knowledge" && hasPrivateVault();
+  openingObsidian = request;
+  control.disabled = true;
+  control.setAttribute("aria-busy","true");
+  try {
+    if (!obsidian) {
+      const module = await import("./obsidian.js");
+      if (!current()) return false;
+      obsidian = module.createObsidianUI({api,getContext:()=>state,document,confirm:ask});
+    }
+    if (!current()) return false;
+    return await obsidian.open(control);
+  } catch (error) {
+    if (current() && error?.name !== "AbortError") notice("无法打开 Obsidian，请稍后重试。",true);
+    return false;
+  } finally {
+    if (openingObsidian === request) {
+      openingObsidian = null;
+      control.disabled = false;
+      control.removeAttribute("aria-busy");
+    }
+  }
 }
 async function selectTaskView(view) {
   if(!["collaboration","computer"].includes(view)) return;
   state.taskView=view;
   showPanel();updateRoute("push");
-  await refresh();
+  await Promise.all([refresh(),panelReady]);
+}
+function canFind() {
+  if (state.tab === "knowledge") {
+    return vault?.state.status?.enabled && (!["edit","new"].includes(vault.state.mode) || input("knowledge-search").getClientRects?.().length !== 0);
+  }
+  if (state.tab === "spaces") return !$("members-search-box").hidden;
+  if (state.tab === "tasks" && state.taskView === "computer") return input("computer-search").getClientRects?.().length !== 0;
+  if (state.tab === "tasks" || state.tab === "agents") {
+    const root = $(state.tab === "tasks" ? "collaboration-tasks" : "agents-list");
+    return [...root.querySelectorAll('input[type="search"]')].some(item => item.getClientRects?.().length);
+  }
+  return false;
+}
+function findInPanel() {
+  if (!state.me) return false;
+  if (state.tab === "knowledge") return vault?.focusSearch();
+  if (state.tab === "spaces" || (state.tab === "tasks" && state.taskView === "computer")) {
+    const search = input(state.tab === "spaces" ? "members-search" : "computer-search");
+    if (!focusControl(search)) return false;
+    search.select?.();
+    return true;
+  }
+  if (state.tab === "agents" || state.tab === "tasks") return orchestration?.focusSearch(state.tab);
+  return false;
+}
+function workspaceCommands() {
+  if (!state.me) return [];
+  const {tab, taskView} = state;
+  const where = identity();
+  const catalog = [];
+  const t = name => taskText(name,taskLocale(document));
+  const add = (id,label,icon,action,keywords="") => catalog.push({
+    id,label,icon,keywords,run:() => {
+      if (where !== identity() || state.tab !== tab || state.taskView !== taskView) return false;
+      return action();
+    },
+  });
+  const computer = tab === "tasks" && taskView === "computer";
+  if (tab === "knowledge" && hasPrivateVault()) add("obsidian","打开 Obsidian","knowledge",openObsidian,"笔记 来源 remote");
+  if (canFind()) {
+    const label = {knowledge:"搜索笔记",agents:t("findAgents"),tasks:computer ? "查找电脑任务" : t("findTasks"),spaces:"查找成员"}[tab];
+    add("find",label,"search",findInPanel,"查找 搜索 find search /");
+  }
+  if (tab === "tasks") {
+    if (computer) {
+      if (canWrite() && $("computer-create").getClientRects?.().length !== 0) {
+        add("computer-create","新建电脑任务","plus",() => showForm("computer-create",true),"terminal");
+      }
+      if (state.taskId) add("computer-back","返回电脑任务列表","back",closeComputerTask);
+      add("collaboration",viewLabels.collaboration,"swarm",() => selectTaskView("collaboration"));
+    } else {
+      if (canWrite() && orchestration && !$("collaboration-compose").hidden) {
+        for (const kind of ["single","swarm"]) add(kind,t(kind),kind,() => orchestration.openComposer(kind),"交办 新任务 assign");
+      }
+      add("computer",viewLabels.computer,"terminal",() => selectTaskView("computer"));
+    }
+  } else if (tab === "knowledge" && vault?.state.status?.enabled) {
+    const {mode, note} = vault.state;
+    if (canWrite() && !["edit","new"].includes(mode)) add("new-note","新建笔记","plus",() => vault.startNew(),"new note");
+    if (mode === "view" && note) {
+      if (canWrite() && note.rev && !note.generated) add("edit-note","编辑笔记","edit",vault.startEdit,"edit");
+      add("note-history","查看笔记历史","history",vault.showHistory,"history");
+      add("note-back","返回笔记列表","back",vault.backToList);
+    }
+  } else if (tab === "agents" && canWrite() && !$("agent-create").hidden) {
+    add("connect",t("connect"),"agents",() => {
+      $("agent-create").open=true;
+      return focusControl($("agent-create-content").querySelector("input,select"));
+    });
+  } else if (tab === "spaces") {
+    if (managesMembers()) add("invite","邀请成员","users",() => showForm("invite-member",true),"invite");
+    add("new-project","新建项目","plus",() => showForm("space-create",true),"project");
+  } else if (tab === "devices") {
+    add("pair","登录新设备","devices",() => showForm("pair-device",true),"配对 pair");
+    if (state.me.principal.is_admin) add("node","连接一台电脑","terminal",() => {
+      $("node-invite-details").open = true;
+      return focusControl(field(form("node-invite-form"),"label"));
+    });
+  }
+  add("refresh",hostLabel("刷新当前页","重新整理目前頁面","Refresh this page","このページを更新"),"refresh",() => refresh(true),"更新 reload");
+  return catalog;
+}
+function switchTaskTab(event) {
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  const views = ["collaboration","computer"];
+  let next;
+  if (event.key === "Home") next = views[0];
+  else if (event.key === "End") next = views[1];
+  else if (["ArrowLeft","ArrowRight"].includes(event.key)) next = views.find(view => view !== state.taskView);
+  if (!next) return;
+  event.preventDefault();
+  $("task-view-" + next).focus();
+  if(next !== state.taskView) run(() => selectTaskView(next));
+}
+function workspaceKey(event) {
+  if (!state.me || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.repeat ||
+      document.querySelector("dialog[open]") || document.body.classList.contains("product-menu-open")) return;
+  const field = event.target?.closest?.("input,textarea,select,[contenteditable]");
+  if (event.key === "/" && !field && canFind() && findInPanel()) event.preventDefault();
+  if (event.key !== "Escape" || field || !document.querySelector(".shell").contains(event.target)) return;
+  if (state.tab === "tasks" && state.taskView === "computer" && state.taskId) {
+    event.preventDefault();
+    run(closeComputerTask);
+  }
 }
 async function refresh(force = false) {
   if (!state.me) return;
   const epoch=state.epoch,tab=state.tab,view=state.taskView,serial=++refreshSerial;
   const panel=$("panel-" + tab),button=$("refresh-" + tab);
   panel.setAttribute("aria-busy","true");
-  if(button) {button.disabled=true;button.textContent="更新中…";}
+  if(button && force) {button.disabled=true;button.setAttribute("aria-busy","true");}
   try {
     if(tab==="agents" || (tab==="tasks" && view==="collaboration")) {
       const ui=await agentUI();
@@ -425,7 +853,7 @@ async function refresh(force = false) {
   } finally {
     if(serial===refreshSerial || tab!==state.tab) {
       panel.removeAttribute("aria-busy");
-      if(button) {button.disabled=false;button.textContent="刷新";}
+      if(button) {button.disabled=false;button.removeAttribute("aria-busy");}
     }
   }
 }
@@ -434,98 +862,295 @@ function editingTask() {
   return Boolean(panel.querySelector('form[data-dirty="1"],form[data-busy="1"]') ||
     (panel.contains(document.activeElement) && document.activeElement?.closest("form")));
 }
-async function loadTasks(force = false) {
-  const serial=++reads.tasks;
-  const [data,diagnostics] = await Promise.all([api("/api/v3/tasks"),api("/api/v3/diagnostics")]);
-  if(serial!==reads.tasks) return;
-  renderDiagnostics(diagnostics);
-  const list = $("tasks-list");
-  const focusedTask=list.contains(document.activeElement) ? document.activeElement?.closest("button")?.dataset.taskId : null;
-  list.replaceChildren();
-  const tasks = data.tasks || [];
-  if (!tasks.length) {
-    const box=node("div","","empty");box.append(node("h3","还没有电脑任务"),node("p","交给电脑做的任务，进度和结果会显示在这里。"));
-    if(state.me?.role!=="viewer") {
-      const button=node("button","新建电脑任务","primary");button.type="button";
-      button.addEventListener("click",()=>{$("task-compose").open=true;field(form("task-form"),"title").focus?.();});box.append(button);
-    }
-    list.append(box);
+function computerRow(id) {
+  return [...$("tasks-list").querySelectorAll("button")].find(item => item.dataset.taskId === id);
+}
+function computerListKey(event) {
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.altKey ||
+      event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const search = input("computer-search");
+  const fromField = event.target === search;
+  if (fromField && event.key === "Escape" && search.value) {
+    event.preventDefault();
+    search.value = "";
+    renderComputerList();
+    return;
   }
-  for (const task of tasks) {
-    // The same row the chat's task panel and the collaboration list show: a sign, a title, where it stands.
-    // 和聊天里的任务面板、协作列表是同一种行：一个标记、一个标题、它处在哪。
-    const thread = executionThread(task), tone = toneOf(task, thread), stamp = task.updated_at || task.created_at;
-    const button = node("button","","task-card");
-    button.type = "button";button.dataset.taskId=task.id;button.dataset.tone=tone;
+  if (!["ArrowDown","ArrowUp","Home","End"].includes(event.key) ||
+      (fromField && ["Home","End"].includes(event.key))) return;
+  const rows = [...$("tasks-list").querySelectorAll("button")].filter(row => row.dataset.taskId);
+  const index = rows.indexOf(event.target);
+  if (!rows.length || (!fromField && index < 0)) return;
+  const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 :
+    event.key === "ArrowDown" ? Math.min(rows.length - 1,index + 1) : fromField ? rows.length - 1 : index - 1;
+  if (focusControl(next < 0 ? search : rows[next])) event.preventDefault();
+}
+function computerThread(task) {
+  const phase = task.state || task.status;
+  const result = executionThread({...task,state:phase});
+  if (phase === "waiting_input" && !canWrite()) return {...result,phase:"waiting",need:null,label:"等待回答"};
+  const actionable = !terminal.has(phase) && phase !== "cancel_requested" && canWrite() && state.me?.principal.is_admin &&
+    (task.jobs?.some(job => canApproveTask(task,job)) ||
+      (Number.isInteger(task.revision) && reviewableTasks.get(task.id) === task.revision));
+  if (actionable && phase !== "waiting_input") return executionThread({state:"awaiting_approval"});
+  if (phase === "awaiting_approval") return {...result,phase:"waiting",need:null,label:"等待审批"};
+  return result;
+}
+function renderComputerList() {
+  const list = $("tasks-list");
+  const query = input("computer-search").value.trim().toLowerCase();
+  const items = taskItems.map(task => ({task,thread:computerThread(task)}));
+  const count = items.filter(item => item.thread.phase === "needs_you").length;
+  const filter = $("computer-filter");
+  if (!count) taskFilter = false;
+  filter.hidden = !count;
+  filter.textContent = "待处理 " + count;
+  filter.setAttribute("aria-pressed",String(taskFilter));
+  const shown = items.filter(({task,thread}) =>
+    (!taskFilter || thread.phase === "needs_you") &&
+    (!query || [task.title,thread.label,statuses[task.state]].some(text => text?.toLowerCase().includes(query))));
+  shown.sort((a,b) => Number(b.thread.phase === "needs_you") - Number(a.thread.phase === "needs_you"));
+  const now = Date.now()/1000;
+  const models = shown.map(({task,thread}) => {
+    const stamp = task.updated_at || task.created_at;
+    return {task,thread,ago:agoLabel(Number(stamp),now) || date(stamp)};
+  });
+  if (unchanged("tasks-list",[query,taskFilter,state.taskId,models])) return;
+  const focused = list.contains(document.activeElement) ? document.activeElement?.closest("button")?.dataset.taskId : null;
+  const rows = [];
+  for (const {task,thread,ago} of models) {
+    const tone = toneOf(task, thread);
+    const button = workButton("","task-card");
+    button.dataset.taskId = task.id;
+    button.dataset.tone = tone;
     button.classList.toggle("selected",state.taskId === task.id);
+    button.setAttribute("aria-controls","task-detail");
+    if (state.taskId === task.id) button.setAttribute("aria-current","true");
     const copy = node("span","","task-copy"), sub = node("span","","task-sub");
     sub.append(node("span",thread.label,"task-state"),node("span","电脑任务","task-who"));
-    const ago = agoLabel(Number(stamp),Date.now()/1000) || date(stamp);
     if (ago) sub.append(node("span",ago,"task-when"));
     copy.append(node("strong",task.title || "未命名任务","task-title"),sub);
-    button.append(createTaskGlyph(document,tone),copy);
-    button.addEventListener("click",() => run(async () => {
-      if(state.taskId===task.id && editingTask()) return;
-      if(state.taskId!==task.id && editingTask() && !confirm("切换任务会丢弃尚未提交的内容，继续吗？")) return;
-      state.taskId=task.id;await loadTasks(true);
-      if(matchMedia("(max-width:760px)").matches) $("task-detail").scrollIntoView({behavior:matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth",block:"start"});
+    button.append(createTaskGlyph(document,tone),copy,icon("chevron"));
+    const where = identity();
+    button.addEventListener("click",() => run(() => {
+      if (where === identity() && button.isConnected) return openComputerTask(task.id);
     }));
-    list.append(button);
-    if(focusedTask===task.id) button.focus?.({preventScroll:true});
+    rows.push(button);
   }
-  if (state.taskId && (force || !editingTask())) {
-    const taskId=state.taskId;
+  if (!rows.length) {
+    const box = node("div","","empty");
+    box.append(icon(query ? "search" : "terminal"),node("h3",query ? "没有匹配的电脑任务" : "还没有电脑任务"));
+    if (query) {
+      const clear = workButton("清除搜索");
+      clear.addEventListener("click", () => {
+        input("computer-search").value = "";
+        renderComputerList();
+        focusControl(input("computer-search"));
+      });
+      box.append(clear);
+    }
+    rows.push(box);
+  }
+  list.replaceChildren(...rows);
+  if (focused) computerRow(focused)?.focus?.({preventScroll:true});
+}
+async function mayReplaceTask() {
+  const detail = $("task-detail");
+  if (detail.querySelector('form[data-busy="1"]')) {
+    notice("正在提交，请稍候。");
+    return false;
+  }
+  return !detail.querySelector('form[data-dirty="1"]') || await ask("任务中尚未提交的内容会被清除。","放弃修改");
+}
+async function closeComputerTask() {
+  const id = state.taskId;
+  if (!id || !await mayReplaceTask() || id !== state.taskId) return;
+  ++reads.tasks;
+  state.taskId = null;
+  $("task-detail").hidden = true;
+  $("task-detail").replaceChildren();
+  signatures.delete("task-detail");
+  openLogAttempts.clear();
+  renderComputerList();
+  focusControl(computerRow(id) || input("computer-search"));
+}
+async function openComputerTask(taskId) {
+  if (!taskItems.some(task => task.id === taskId) || state.taskId === taskId && editingTask()) return;
+  const where = identity(), change = taskEdits;
+  if (state.taskId !== taskId && !await mayReplaceTask()) return;
+  if (where !== identity() || change !== taskEdits) return;
+  const serial = ++reads.tasks;
+  const panel = $("task-detail");
+  const row = computerRow(taskId);
+  row?.setAttribute("aria-busy","true");
+  try {
     const data = await api(`/api/v3/tasks/${encodeURIComponent(taskId)}`);
-    if(taskId===state.taskId && serial===reads.tasks) renderTask(data.task || data, data.jobs);
+    if (serial !== reads.tasks || where !== identity() || change !== taskEdits ||
+        state.tab !== "tasks" || state.taskView !== "computer" || panel.querySelector('form[data-busy="1"]')) return;
+    if ((data.task || data).id !== taskId) throw new Error("无法确认任务，请刷新列表。");
+    if (state.taskId !== taskId) openLogAttempts.clear();
+    state.taskId = taskId;
+    renderComputerList();
+    renderTask(data.task || data,data.jobs);
+    focusControl(panel.querySelector("h2"));
+    if (panel.getBoundingClientRect?.().top < 56) panel.scrollIntoView?.({block:"start"});
+  } finally {
+    row?.removeAttribute("aria-busy");
   }
-  if (state.me?.principal.is_admin) await loadReviews();
+}
+async function loadTasks(force = false, submitted = null) {
+  const serial = ++reads.tasks;
+  const canReplace = () => !editingTask() || (force &&
+    ![...$("task-detail").querySelectorAll('form[data-dirty="1"],form[data-busy="1"]')].some(item => item !== submitted));
+  const [data,diagnostics] = await Promise.all([api("/api/v3/tasks"),api("/api/v3/diagnostics")]);
+  if (serial !== reads.tasks) return;
+  renderDiagnostics(diagnostics);
+  taskItems = data.tasks || [];
+  renderComputerList();
+  if (state.taskId && canReplace()) {
+    const taskId = state.taskId;
+    let data;
+    try {
+      data = await api(`/api/v3/tasks/${encodeURIComponent(taskId)}`);
+    } catch (error) {
+      if (error?.status !== 404) throw error;
+      if (serial === reads.tasks && state.taskId === taskId && !editingTask()) {
+        await closeComputerTask();
+        notice("这项任务已不在当前空间。");
+      }
+    }
+    if (data && taskId === state.taskId && serial === reads.tasks && canReplace()) {
+      const task = data.task || data;
+      if (task.id !== taskId) throw new Error("无法确认任务，请刷新列表。");
+      const detail = $("task-detail");
+      if (force || signatures.get("task-detail") !== JSON.stringify([task,data.jobs])) {
+        const hadFocus = detail.contains(document.activeElement);
+        renderTask(task,data.jobs);
+        if (hadFocus) detail.querySelector("h2")?.focus({preventScroll:true});
+      }
+    }
+  }
+  if (serial === reads.tasks && state.me?.principal.is_admin) await loadReviews();
 }
 function renderDiagnostics(data) {
-  const money=value=>typeof value==="number" && Number.isFinite(value) ? new Intl.NumberFormat("zh-CN",{style:"currency",currency:"USD",maximumFractionDigits:3}).format(value) : "—";
-  const budget=data.budget || {}, counts=data.tasks || {}, devices=data.nodes || [];
-  const connected=devices.filter(device=>device.online).length;
-  const waiting=Number(counts.queued || 0);
-  for(const id of ["task-diagnostics","device-diagnostics"]) {
-    const box=$(id);box.replaceChildren();
-    const grid=node("div","","diagnostics-grid");
-    for(const [label,value] of [["当前空间今日花费",money(budget.space_spent_usd)],["今日可用额度",money(budget.instance_remaining_usd)],["在线电脑",`${connected} / ${devices.length}`],["等待执行的任务",String(waiting)]]) {
-      const metric=node("div","","metric");metric.append(node("span",label),node("strong",value));grid.append(metric);
+  const money = value => typeof value === "number" && Number.isFinite(value) ?
+    new Intl.NumberFormat("zh-CN",{style:"currency",currency:"USD",maximumFractionDigits:3}).format(value) : "—";
+  const budget = data.budget || {}, counts = data.tasks || {}, devices = data.nodes || [];
+  const connected = devices.filter(device => device.online && !device.revoked_at).length;
+  const waiting = Number(counts.queued || 0);
+  for (const id of ["task-diagnostics","device-diagnostics"]) {
+    if (unchanged(id,[budget,connected,devices.length,waiting,data.cleanup_pending])) continue;
+    const box = $(id);
+    const details = node("details","","inline-compose");
+    details.open = Boolean(box.querySelector("details")?.open);
+    const summary = node("summary",id === "task-diagnostics" ? "电脑与额度" : "今日用量");
+    if (id === "task-diagnostics") summary.append(node("span",`${connected} 台在线`,"hint"));
+    const grid = node("div","","diagnostics-grid");
+    for (const [label,value] of [["当前空间今日花费",money(budget.space_spent_usd)],["今日可用额度",money(budget.instance_remaining_usd)],["在线电脑",`${connected} / ${devices.length}`],["等待执行的任务",String(waiting)]]) {
+      const metric = node("div","","metric");
+      metric.append(node("span",label),node("strong",value));
+      grid.append(metric);
     }
-    box.append(grid);
-    if(!connected) box.append(node("p",waiting ? "执行电脑当前离线，任务会等待设备连接。聊天和任务查询仍可使用。" : "连接自己的执行电脑后，已批准的任务即可开始。","hint"));
-    if(data.cleanup_pending) box.append(node("p",`${data.cleanup_pending} 项执行正在等设备清理。`,"hint"));
+    details.append(summary,grid);
+    box.replaceChildren(details);
+    if (!connected && waiting) box.append(node("p","执行电脑离线，任务会等设备连接。","hint"));
+    if (data.cleanup_pending) box.append(node("p",`${data.cleanup_pending} 项执行正在等设备清理。`,"hint"));
   }
 }
+
+function canReview(job) {
+  return state.me?.principal?.is_admin === true && job?.id && job.plan_hash &&
+    job.approver_id === state.me.principal.id &&
+    job.desired_state !== "cancel" && (!job.deadline_at || Number(job.deadline_at) > Date.now()/1000) &&
+    Boolean((job.plan?.command || job.command)?.trim()) &&
+    (job.state || job.status) === "awaiting_approval";
+}
+function canApproveTask(task,job) {
+  const state = task.state || task.status;
+  return canWrite() && !terminal.has(state) && state !== "cancel_requested" && canReview(job) &&
+    Number.isInteger(task.revision) && job.task_revision === task.revision && job.task_id === task.id;
+}
+function reviewActions(job, title, reviewSpace = "") {
+  const where = identity();
+  const actions = node("div","","actions");
+  const path = reviewSpace ? "/api/v3/review-jobs" : `/api/v3/jobs/${encodeURIComponent(job.id)}/approve`;
+  const scope = reviewSpace ? {space_id:reviewSpace, job_id:job.id} : {};
+  const valid = () => where === identity() && actions.isConnected && canReview(job) && (reviewSpace || canWrite());
+  let busy = false;
+  for (const [allowed,label] of [[true,"批准执行"],[false,"拒绝"]]) {
+    const button = workButton(label,allowed ? "primary" : "ghost danger");
+    button.addEventListener("click",() => {
+      if (busy || !valid()) return;
+      busy = true;
+      const controls = actions.querySelectorAll("button");
+      for (const item of controls) item.disabled = true;
+      run(async () => {
+        try {
+          const warning = allowed ? "批准后，已授权的电脑可以执行这条命令并读取计划中的输入文件。" : "拒绝后，这份执行计划将不会启动。";
+          const command = job.plan?.command || job.command;
+          if (!await ask(`「${title}」\n${command}\n\n${warning}`,label,!allowed) || !valid()) return;
+          const result = await api(path,{method:"POST",body:{...scope,plan_hash:job.plan_hash,allowed}});
+          if (where !== identity()) return;
+          const confirmed = result.job?.id === job.id && result.job?.plan_hash === job.plan_hash &&
+            (allowed ? result.job.state && !["awaiting_approval","rejected"].includes(result.job.state) : result.job.state === "rejected");
+          if (confirmed) notice(allowed ? "已批准执行。" : "已拒绝执行。");
+          else notice("未能确认审批结果，请先核对最新状态。",true);
+          await loadTasks();
+        } finally {
+          busy = false;
+          for (const item of controls) item.disabled = false;
+        }
+      });
+    });
+    actions.append(button);
+  }
+  return actions;
+}
 async function loadReviews() {
+  const serial = ++reads.reviews;
   const data = await api("/api/v3/review-jobs");
-  const list = $("review-list");list.replaceChildren();
+  if (serial !== reads.reviews || !state.me?.principal.is_admin) return;
+  // Task summaries omit plans. Use the one authorized review queue to identify actionable rows.
+  // 任务摘要不含计划。用同一份授权审批队列标记可操作的行，保留其他空间及列表外的待审批项。
+  const index = new Map(taskItems.map(task => [task.id,task]));
+  const entries = [];
+  reviewableTasks.clear();
   for (const entry of data.pending || data.jobs || []) {
     const job = entry.job || entry;
+    const task = entry.space_id === state.space && index.get(job.task_id);
+    if (task && canWrite()) {
+      if (canApproveTask(task,job)) reviewableTasks.set(task.id,task.revision);
+      continue;
+    }
+    entries.push(entry);
+  }
+  renderComputerList();
+  if (unchanged("review-list",entries)) return;
+  const list = $("review-list");
+  list.replaceChildren();
+  $("review-card").hidden = !entries.length;
+  for (const entry of entries) {
+    const job = entry.job || entry;
     const card = node("section","","review-item");
-    card.append(node("h3",entry.title || entry.space_name || "待批准的执行计划"));
-    card.append(node("pre",job.plan?.command || ""));
+    const title = entry.title || entry.space_name || "待批准的执行计划";
+    const space = state.me.spaces.find(item => item.id === entry.space_id);
     const plan = job.plan || {};
+    card.append(node("h3",title),node("p",space ? spaceLabel(space) : "其他空间 · 仅查看执行计划","hint"));
+    card.append(node("pre",plan.command || job.command || ""));
     card.append(node("p",`最长 ${plan.timeout_s || 900} 秒 · ${plan.network === "none" ? "不连接网络" : "按计划连接网络"}`,"hint"));
     const paths = [...(plan.input_manifest || []).map(item => `输入：${item.path}（${item.size} 字节）`),...(plan.output_paths || []).map(path => `输出：${path}`)];
     if (paths.length) card.append(node("pre",paths.join("\n")));
-    const actions=node("div","","actions");
-    for (const [allowed,label] of [[true,"批准执行"],[false,"拒绝"]]) {
-      const button=node("button",label,allowed ? "primary" : "ghost");
-      button.addEventListener("click",()=>run(async()=>{
-        for (const item of actions.querySelectorAll("button")) item.disabled=true;
-        try {await api("/api/v3/review-jobs",{method:"POST",body:{space_id:entry.space_id,job_id:job.id,plan_hash:job.plan_hash,allowed}});await loadTasks();}
-        finally {for(const item of actions.querySelectorAll("button")) item.disabled=false;}
-      }));actions.append(button);
-    }
-    card.append(actions);list.append(card);
+    if (entry.space_id && canReview(job)) card.append(reviewActions(job,title,entry.space_id));
+    else card.append(node("p","无法确认这份计划的审批权限，请刷新。","hint"));
+    list.append(card);
   }
-  if(!list.childElementCount) empty(list,"暂时没有需要你批准的执行计划。");
 }
 function taskEditor(parent, title, handler) {
   const details=node("details","","task-editor");
   details.append(node("summary",title));
   const editor=node("form");
-  editor.addEventListener("input",()=>{editor.dataset.dirty="1";if(!editor.dataset.busy) delete editor.dataset.requestId;});
+  editor.autocomplete="off";
+  editor.addEventListener("input",()=>{taskEdits++;editor.dataset.dirty="1";if(!editor.dataset.busy) delete editor.dataset.requestId;});
   details.append(editor);parent.append(details);
   bindFormElement(editor,handler);
   return editor;
@@ -533,6 +1158,8 @@ function taskEditor(parent, title, handler) {
 function taskField(editor, name, label, {kind="input",value="",placeholder="",required=true,maxLength=0} = {}) {
   const wrapper=node("label",label),control=node(kind);
   control.name=name;control.value=value;control.required=required;
+  if (kind !== "select") control.defaultValue = value;
+  if (name === "command") {control.spellcheck=false;control.autocapitalize="off";}
   if(placeholder) control.placeholder=placeholder;
   if(maxLength) control.maxLength=maxLength;
   if(kind==="textarea") control.rows=3;
@@ -543,7 +1170,14 @@ function submitButton(editor, text) {
   const actions=node("div","","actions");
   const button=node("button",text,"primary");button.type="submit";
   const discard=node("button","放弃修改","ghost");discard.type="button";
-  discard.addEventListener("click",()=>run(async()=>{delete editor.dataset.dirty;delete editor.dataset.requestId;await loadTasks(true);}));
+  discard.addEventListener("click",()=>run(async()=>{
+    if (editor.dataset.busy || (editor.dataset.dirty && !await ask("将清除这份表单中尚未提交的内容。","放弃修改"))) return;
+    editor.reset();
+    delete editor.dataset.dirty;
+    delete editor.dataset.requestId;
+    const details = editor.closest("details");
+    if (details) {details.open = false;focusControl(details.querySelector("summary"));}
+  }));
   actions.append(button,discard);editor.append(actions);
 }
 function taskPaths(editor, name) { return field(editor,name).value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean); }
@@ -552,7 +1186,10 @@ function planFields(editor) {
 }
 async function finishTaskEdit(editor, message) {
   delete editor.dataset.dirty;delete editor.dataset.requestId;
-  notice(message);await loadTasks(true);
+  notice(message);
+  const others = [...$("task-detail").querySelectorAll('form[data-dirty="1"],form[data-busy="1"]')].some(item => item !== editor);
+  if (!others) await loadTasks(true,editor);
+  else notice(message + " 另有未提交的修改，已保留。");
 }
 function renderQuestions(panel, task, canWrite) {
   for(const question of task.questions || []) {
@@ -565,7 +1202,7 @@ function renderQuestions(panel, task, canWrite) {
       section.append(node("p",`${current ? "已回答" : "旧版本的回答"} · ${date(question.answered_at)}`,"hint"));
     } else if(question.state==="open" && current && canWrite) {
       const editor=node("form");
-      editor.addEventListener("input",()=>{editor.dataset.dirty="1";});
+      editor.addEventListener("input",()=>{taskEdits++;editor.dataset.dirty="1";});
       const choices=question.choices || [];
       const control=taskField(editor,"answer","你的回答",{kind:choices.length ? "select" : "textarea",maxLength:4000});
       if(choices.length) {
@@ -616,6 +1253,7 @@ function renderTaskEditors(panel, task, jobs) {
     submitButton(editor,"保存步骤并申请审批");
   }
   const revise=taskEditor(panel,"修改任务目标，建立新版本",async f=>{
+    if(!await ask("未完成的旧计划将收到取消请求。新版本需要重新添加步骤并审批。","建立新版本")) return false;
     await api(`/api/v3/tasks/${encodeURIComponent(task.id)}/revise`,{method:"POST",body:{revision:task.revision,title:field(f,"title").value.trim()}});
     await finishTaskEdit(f,"已建立新版本。请添加并审批新的执行计划。");
   });
@@ -648,49 +1286,55 @@ function renderLogs(section, task, job) {
 }
 function renderTask(task, jobs) {
   const panel = $("task-detail");
+  signatures.set("task-detail",JSON.stringify([task,jobs]));
+  const where = identity();
   panel.replaceChildren();
   panel.hidden = false;
   const heading=node("div","","detail-heading"),close=node("button","返回列表","ghost detail-close");close.type="button";
-  close.addEventListener("click",()=>{
-    if(panel.querySelector('form[data-dirty="1"],form[data-busy="1"]') && !confirm("关闭详情会放弃尚未提交的内容。继续吗？")) return;
-    const selected=[...$("tasks-list").querySelectorAll("button")].find(button=>button.dataset.taskId===task.id);
-    state.taskId=null;panel.hidden=true;panel.replaceChildren();selected?.classList.toggle("selected",false);selected?.focus?.();
-  });
-  heading.append(node("h2",task.title || "任务详情"),close);panel.append(heading);
+  close.addEventListener("click",()=>run(closeComputerTask));
+  const title = node("h2",task.title || "任务详情");
+  title.id = "computer-title";title.tabIndex = -1;
+  heading.append(title,close);panel.append(heading);
   const taskState = task.state || task.status;
-  const canWrite=state.me?.role!=="viewer";
-  const canManage=canWrite && (state.me?.role==="owner" || state.me?.principal.id===task.actor_id);
+  const canManage=canWrite() && (state.me?.role==="owner" || state.me?.principal.id===task.actor_id);
   const steps=jobs || task.jobs || [];
   const meta=node("div","","task-meta");meta.append(badge(taskState),node("span",`第 ${task.revision} 版`));panel.append(meta);
   if (taskState === "uncertain") panel.append(node("p","设备状态暂时确认不了，会继续查。","hint"));
   if (!terminal.has(taskState) && canManage) {
     const cancel = node("button",taskState === "cancel_requested" ? "取消待确认" : "取消任务","ghost danger");
     cancel.disabled = taskState === "cancel_requested";
-    cancel.addEventListener("click",() => run(async () => {cancel.disabled=true;try {await api(`/api/v3/tasks/${encodeURIComponent(task.id)}/cancel`,{method:"POST",body:{}});notice("已提交取消。");await loadTasks(true);} finally {cancel.disabled=false;}}));
-    const actions=node("div","","actions");actions.append(cancel);panel.append(actions);
+    cancel.addEventListener("click",() => run(async () => {
+      if (cancel.disabled || !cancel.isConnected) return;
+      cancel.disabled=true;
+      try {
+        if (!await ask(`「${task.title || "电脑任务"}」未执行的步骤将停止，已执行的操作不能撤回。`,"取消任务")) return;
+        if (where !== identity() || !cancel.isConnected || state.taskId !== task.id || !canWrite()) return;
+        await api(`/api/v3/tasks/${encodeURIComponent(task.id)}/cancel`,{method:"POST",body:{}});
+        notice("已提交取消请求。");
+        await loadTasks();
+      } finally {cancel.disabled=false;}
+    }));
+    meta.append(cancel);
   }
-  renderQuestions(panel,task,canWrite);
+  renderQuestions(panel,task,canWrite());
   for (const job of steps) {
     const section=node("section");
     section.append(node("h3",`第 ${job.step_id} 步${job.task_revision!==task.revision ? ` · 旧版本 ${job.task_revision}` : ""}`));
-    section.append(badge(job.state || job.status));
+    if (steps.length > 1 || (job.state || job.status) !== taskState) section.append(badge(job.state || job.status));
     section.append(node("pre",job.plan?.command || job.command || ""));
     const plan=job.plan || {};
     const inputs=(plan.input_manifest || []).map(item => `${item.path}（${item.size} 字节）`).join("\n");
     const outputs=(plan.output_paths || []).join("、");
     section.append(node("p",`最长 ${plan.timeout_s || 900} 秒 · ${plan.network === "none" ? "不连接网络" : "按批准的网络范围执行"}`,"hint"));
-    if (inputs) {const files=node("details");files.append(node("summary","输入文件"),node("pre",inputs));section.append(files);}
+    if (inputs) {
+      const files=node("details");files.open = (job.state || job.status)==="awaiting_approval";
+      files.append(node("summary","输入文件"),node("pre",inputs));section.append(files);
+    }
     if (outputs) section.append(node("p",`保留成果：${outputs}`,"hint"));
     if ((job.state || job.status) === "awaiting_approval") {
-      if (canWrite && (state.me?.principal.id === job.approver_id || (!job.approver_id && state.me?.principal.is_admin))) {
-        const actions=node("div","","actions");
-        for (const [allowed,label] of [[true,"批准执行"],[false,"拒绝"]]) {
-          const button=node("button",label,allowed ? "primary" : "ghost");
-          button.addEventListener("click",() => run(async () => {for(const item of actions.querySelectorAll("button")) item.disabled=true;try {await api(`/api/v3/jobs/${encodeURIComponent(job.id)}/approve`,{method:"POST",body:{plan_hash:job.plan_hash,allowed}});await loadTasks(true);} finally {for(const item of actions.querySelectorAll("button")) item.disabled=false;}}));
-          actions.append(button);
-        }
-        section.append(actions);
-      } else section.append(node("p","等批准使用这台电脑的人确认。","hint"));
+      if (canApproveTask(task,job)) {
+        section.append(reviewActions(job,task.title || "电脑任务"));
+      } else section.append(node("p",job.task_revision !== task.revision ? "旧计划不能在当前版本批准。" : "等待电脑负责人批准。","hint"));
     }
     renderLogs(section,task,job);
     const result=job.result;
@@ -714,102 +1358,247 @@ function renderTask(task, jobs) {
   if(canManage) renderTaskEditors(panel,task,steps);
 }
 async function loadMembers() {
-  const serial=++reads.members;
-  const data=await api("/api/v3/members");
-  if(serial!==reads.members) return;
-  const list=$("members-list");list.replaceChildren();
-  for (const member of data.members || []) {
-    const row=node("div","","row");
-    row.append(node("strong",member.display_name || member.name || "成员"));
-    const canManage=state.me?.role === "owner" && state.me.spaces.find(space=>space.id===state.space)?.kind === "project";
-    if(canManage) {
-      const actions=node("div","","actions"),select=node("select");
-      select.setAttribute("aria-label",`设置 ${member.display_name || "成员"} 的角色`);
-      for(const [value,label] of [["owner","负责人"],["member","成员"],["viewer","访客"]]) {const option=node("option",label);option.value=value;select.append(option);}
-      select.value=member.role;
-      select.addEventListener("change",()=>run(async()=>{
-        select.disabled=true;
-        try {await api("/api/v3/members",{method:"POST",body:{principal_id:member.principal_id || member.id,role:select.value}});await loadMe();await loadMembers();}
-        finally{select.disabled=false;}
-      }));
-      const revoke=node("button","移除","ghost danger");
-      revoke.addEventListener("click",()=>run(async()=>{
-        if(!confirm(`从当前项目移除 ${member.display_name || "该成员"}？对方的私人空间保持独立。`)) return;
-        const principalId=member.principal_id || member.id;
-        const leaving=principalId===state.me?.principal.id;
-        await api("/api/v3/members",{method:"POST",body:{principal_id:principalId,revoke:true}});
-        if(leaving) {await switchSpace("",{discard:true});notice("已离开该项目，已切换到可访问的空间。");return;}
-        await loadMe();await loadMembers();
-      }));actions.append(select,revoke);row.append(actions);
-    } else row.append(node("span",{owner:"负责人",member:"成员",viewer:"访客"}[member.role] || member.role,"badge"));
-    list.append(row);
-  }
-  if (!list.childElementCount) empty(list,"此空间没有其他成员。");
+  const serial = ++reads.members;
+  const data = await api("/api/v3/members");
+  if (serial !== reads.members) return;
+  memberItems = data.members || [];
+  $("members-search-box").hidden = memberItems.length < 2;
+  if (memberItems.length < 2) input("members-search").value = "";
+  $("members-heading").textContent = memberItems.length ? `当前成员 · ${memberItems.length}` : "当前成员";
+  renderMembers();
 }
-async function loadDevices() {
-  const serial=++reads.devices;
-  const [nodes,devices,diagnostics,channels]=await Promise.all([api("/api/v3/nodes"),api("/api/v3/devices"),api("/api/v3/diagnostics"),api("/api/v3/channel-bindings")]);
-  if(serial!==reads.devices) return;
-  renderDiagnostics(diagnostics);
-  const list=$("nodes-list");list.replaceChildren();
-  for (const device of nodes.nodes || []) {
-    const row=node("div","","row"),copy=node("div","","row-copy");
-    copy.append(node("strong",device.label || device.name || "执行电脑"));
-    copy.append(node("span",device.last_seen_at ? `最近连接 ${date(device.last_seen_at)}` : "尚未连接"));
-    const online = device.online ?? (device.last_seen_at && Date.now()/1000 - device.last_seen_at < 90);
-    const live = online && !device.revoked_at;
-    row.append(copy,node("span",device.revoked_at ? "已撤销" : online ? "在线" : "等待连接",live ? "badge good" : "badge"));
-    if(state.me?.principal.is_admin && !device.revoked_at) {
-      const revoke=node("button","撤销","ghost danger");
-      revoke.addEventListener("click",()=>run(async()=>{
-        if(!confirm(`撤销执行电脑 ${device.label || device.name || "此设备"}？已有的执行会被叫停。`)) return;
-        await api(`/api/v3/nodes/${encodeURIComponent(device.id)}/revoke`,{method:"POST",body:{}});await loadDevices();
-      }));row.append(revoke);
+
+function renderMembers() {
+  const list = $("members-list");
+  const query = input("members-search").value.trim().toLowerCase();
+  const where = identity();
+  if (unchanged("members",[memberItems,query,where])) return;
+  const rows = [];
+  for (const member of memberItems) {
+    const name = personName(member.display_name || member.name);
+    const role = ROLE_WORDS[member.role] || "成员";
+    const principalId = member.principal_id || member.id;
+    const own = principalId === state.me?.principal.id;
+    if (query && ![name,role,own ? "我" : ""].some(text => text.toLowerCase().includes(query))) continue;
+    const manageable = managesMembers() && principalId;
+    const row = node(manageable ? "summary" : "div","","row member-row");
+    const copy = node("div","","row-copy");
+    copy.append(node("strong",name));
+    if (own) copy.append(node("span","我"));
+    const avatar = node("span",Array.from(name)[0],"member-avatar");
+    avatar.setAttribute("aria-hidden","true");
+    row.append(avatar,copy);
+    if (manageable) {
+      const record = node("details","","member-record");
+      record.name = "member-management";
+      row.setAttribute("aria-label",`${name}${own ? "（我）" : ""}，${role}，管理成员`);
+      row.append(node("span",role,"member-role"),icon("chevron"));
+      const actions = node("div","","actions member-actions"), select = node("select");
+      select.setAttribute("aria-label",`设置 ${name} 的角色`);
+      for (const [value,label] of Object.entries(ROLE_WORDS)) {
+        const option = node("option",label);
+        option.value = value;
+        select.append(option);
+      }
+      select.value = member.role;
+      const revoke = workButton(own ? "退出项目" : "移除","ghost danger");
+      revoke.setAttribute("aria-label",own ? "退出当前项目" : `从项目移除 ${name}`);
+      const valid = () => where === identity() && row.isConnected && managesMembers();
+      async function change(remove) {
+        if (!valid() || select.disabled) return;
+        const target = select.value;
+        if (!remove && (!Object.hasOwn(ROLE_WORDS,target) || target === member.role)) return;
+        select.disabled = revoke.disabled = true;
+        try {
+          const detail = remove ? `${own ? "你" : name}将无法访问当前项目，个人空间不受影响。` :
+            `「${name}」将从${role}变为${ROLE_WORDS[target]}。${target === "owner" ? "负责人能管理成员和项目规则。" : ""}`;
+          const drafts = own && hasDrafts() ? "当前空间未提交的内容会被清除。" : "";
+          if (!await ask(detail + "该成员未结束的电脑任务会收到取消请求。" + drafts,remove ? (own ? "退出项目" : "移除成员") : "更改角色") || !valid()) return;
+          const data = await api("/api/v3/members");
+          const latest = data.members?.find(item => (item.principal_id || item.id) === principalId);
+          if (!valid()) return;
+          if (!latest || latest.role !== member.role || latest.version !== member.version) {
+            await loadMembers();
+            notice("成员权限已变化，请重新核对。",true);
+            return;
+          }
+          const body = remove ? {principal_id:principalId,revoke:true} : {principal_id:principalId,role:target};
+          await api("/api/v3/members",{method:"POST",body});
+          if (remove && own) {
+            if (await switchSpace("",{discard:true})) notice("已离开该项目，已切换到可访问的空间。");
+            return;
+          }
+          if (await loadMe()) {
+            await loadMembers();
+            notice(remove ? "成员已移除。" : "角色已更新。");
+          }
+        } finally {
+          select.value = member.role;
+          select.disabled = revoke.disabled = false;
+        }
+      }
+      select.addEventListener("change",() => run(() => change(false)));
+      revoke.addEventListener("click",() => run(() => change(true)));
+      actions.append(select,revoke);
+      record.append(row,actions);
+      rows.push(record);
+    } else {
+      row.append(node("span",role,"member-role"));
+      rows.push(row);
+    }
+  }
+  list.replaceChildren(...rows);
+  if (!rows.length) empty(list,query ? "没有匹配的成员。" : "此空间没有其他成员。");
+}
+
+function deviceRow(symbol, label, description) {
+  const row = node("div","","row device-row"), copy = node("div","","row-copy");
+  copy.append(node("strong",label));
+  if (description) copy.append(node("span",description));
+  row.append(icon(symbol),copy);
+  return row;
+}
+
+function removeControl(label, description, action, check = () => true) {
+  const where = identity();
+  const control = workButton(label,"ghost danger");
+  control.addEventListener("click",() => {
+    if (control.disabled || !control.isConnected || where !== identity()) return;
+    control.disabled = true;
+    run(async () => {
+      try {
+        if (await ask(description,label) && where === identity() && control.isConnected && check()) await action();
+      } finally {control.disabled = false;}
+    });
+  });
+  return control;
+}
+
+function renderNodes(items, observations) {
+  const byId = new Map(observations.filter(item => item.id).map(item => [item.id,item.online]));
+  const statuses = items.map(item => byId.get(item.id) ?? item.online);
+  if (unchanged("nodes-list",[items,statuses,identity()])) return;
+  const list = $("nodes-list");
+  list.replaceChildren();
+  for (const [index,device] of items.entries()) {
+    const label = device.label || device.name || "执行电脑";
+    const row = deviceRow("terminal",label,device.last_seen_at ? `最近连接 ${date(device.last_seen_at)}` : "");
+    const live = statuses[index] === true && !device.revoked_at;
+    const inactive = !device.last_seen_at ? "等待连接" : statuses[index] === false ? "离线" : "状态未知";
+    row.append(node("span",device.revoked_at ? "已撤销" : live ? "在线" : inactive,live ? "badge good" : "badge"));
+    if (state.me?.principal.is_admin && device.id && !device.revoked_at) {
+      row.append(removeControl("撤销",`「${label}」将失去所有空间的执行权限。已在电脑上执行的操作无法撤回。`,async () => {
+        const result = await api(`/api/v3/nodes/${encodeURIComponent(device.id)}/revoke`,{method:"POST",body:{}});
+        notice(result.ok ? "已撤销执行电脑。" : "未确认撤销，请核对电脑状态。",!result.ok);
+        await loadDevices();
+      },() => state.me?.principal.is_admin));
     }
     list.append(row);
   }
-  if (!list.childElementCount) empty(list,"还没有执行电脑。任务会等设备上线。");
-  const sessions=$("devices-list");sessions.replaceChildren();
-  for (const device of devices.devices || []) {
-    const row=node("div","","row"),copy=node("div","","row-copy");
-    copy.append(node("strong",device.label || device.agent || "浏览器设备"),node("span",date(device.last_seen_at)));
-    const revoke=node("button","撤销","ghost danger");
-    revoke.addEventListener("click",() => run(async () => {await api(`/api/v3/devices/${encodeURIComponent(device.id)}/revoke`,{method:"POST",body:{}});notice("已撤销。");if(await loadMe()) await loadDevices();}));
-    row.append(copy,revoke);sessions.append(row);
+  if (!items.length) empty(list,"还没有执行电脑。");
+}
+
+function renderSessions(items) {
+  if (unchanged("devices-list",items)) return;
+  const sessions = $("devices-list");
+  sessions.replaceChildren();
+  for (const device of items) {
+    const label = device.label || device.agent || "浏览器设备";
+    const row = deviceRow("devices",label,device.last_seen_at ? `最近使用 ${date(device.last_seen_at)}` : "");
+    if (device.id != null) {
+      const revoke = removeControl("撤销",`「${label}」将立即退出账号。若是当前设备，未保存的内容会丢失。`,async () => {
+        await api(`/api/v3/devices/${encodeURIComponent(device.id)}/revoke`,{method:"POST",body:{}});
+        if (await loadMe()) {
+          await loadDevices();
+          notice("已撤销登录设备。");
+        }
+      });
+      revoke.setAttribute("aria-label",`撤销登录设备 ${label}`);
+      row.append(revoke);
+    }
+    sessions.append(row);
   }
-  if (!sessions.childElementCount) empty(sessions,"没有活动登录设备。");
-  const bindings=$("channel-bindings-list");bindings.replaceChildren();
-  for (const binding of channels.bindings || []) {
-    const row=node("div","","row"),copy=node("div","","row-copy");
-    const label={telegram:"Telegram",dingtalk:"钉钉"}[binding.channel] || binding.channel;
-    copy.append(node("strong",`${label} · ${binding.sender_id}`),node("span",`绑定于 ${date(binding.bound_at)}${binding.active === false ? " · 权限已变化，请重新绑定" : ""}`));
-    const revoke=node("button","解除绑定","ghost danger");
-    revoke.addEventListener("click",()=>run(async()=>{
+  if (!items.length) empty(sessions,"没有活动登录设备。");
+}
+
+function renderBindings(items) {
+  if (unchanged("channel-bindings-list",items)) return;
+  const bindings = $("channel-bindings-list");
+  bindings.replaceChildren();
+  for (const binding of items) {
+    const label = {telegram:"Telegram",dingtalk:"钉钉"}[binding.channel] || binding.channel;
+    const account = String(binding.sender_id || "");
+    const masked = account.length > 6 ? `••••${account.slice(-4)}` : "••••";
+    const detail = [binding.bound_at && `绑定于 ${date(binding.bound_at)}`,binding.active === false && "权限已变化，请重新绑定"].filter(Boolean).join(" · ");
+    const row = deviceRow("chat",label,detail);
+    const value = node("span",masked,"binding-account");
+    const reveal = workButton("","ghost reveal-account");
+    const paint = visible => {
+      value.textContent = visible ? account : masked;
+      reveal.replaceChildren(icon(visible ? "eyeOff" : "eye"));
+      const action = visible ? "隐藏账号" : "显示账号";
+      reveal.title = action;
+      reveal.setAttribute("aria-label",`${action} · ${label}`);
+      reveal.setAttribute("aria-expanded",String(visible));
+    };
+    paint(false);
+    reveal.addEventListener("click",() => paint(reveal.getAttribute("aria-expanded") !== "true"));
+    const group = node("div","","binding-identity");
+    group.append(value,reveal);
+    const remove = removeControl("解除绑定",`${label} 账号 ${masked} 将无法通过聊天继续访问当前空间。`,async () => {
       await api("/api/v3/channel-bindings/revoke",{method:"POST",body:{channel:binding.channel,account_id:binding.account_id,sender_id:binding.sender_id}});
-      notice("渠道绑定已解除，该聊天账号将无法继续访问此空间。");await loadDevices();
-    }));row.append(copy,revoke);bindings.append(row);
+      notice("已解除聊天账号绑定。");
+      await loadDevices();
+    });
+    row.append(group,remove);
+    bindings.append(row);
   }
-  if (!bindings.childElementCount) empty(bindings,"你在当前空间还没有绑定聊天账号。");
+  if (!items.length) empty(bindings,"当前空间没有绑定聊天账号。");
+}
+
+async function loadDevices() {
+  const serial = ++reads.devices;
+  const [nodes,devices,diagnostics,channels] = await Promise.all([
+    api("/api/v3/nodes"),api("/api/v3/devices"),api("/api/v3/diagnostics"),api("/api/v3/channel-bindings"),
+  ]);
+  if (serial !== reads.devices) return;
+  renderDiagnostics(diagnostics);
+  renderNodes(nodes.nodes || [],diagnostics.nodes || []);
+  renderSessions(devices.devices || []);
+  renderBindings(channels.bindings || []);
 }
 // What is to happen once the person has read and closed the dialog (`then`), e.g. going on into
 // a project after saving the recovery code. Closing it from the program never runs it.
 // 这个人读完并关掉对话框之后要发生什么（`then`），比如保存了恢复码之后，继续进入一个项目。从程序里
 // 关闭它，绝不会运行它。
 let afterSecret = null;
+let secretGeneration = 0;
+function showSecretValue(visible) {
+  $("secret-mask").hidden = visible;
+  input("secret-value").hidden = !visible;
+  $("secret-toggle").textContent = visible ? "隐藏" : "显示";
+  $("secret-toggle").setAttribute("aria-expanded",String(visible));
+}
 // `command` is something to paste into a terminal, shown below the code with a button of its own:
 // connecting a computer to an assistant takes both, the command first and the code when it asks.
 // `command` 是要粘贴进终端的东西，显示在码的下面，带着它自己的按钮：把一台电脑连接到助手，两样都要，
 // 先是命令，等它问的时候再给码。
 function showSecret(title,value,description,extra="",{done="完成",then=null,command=null}={}) {
+  secretGeneration++;
+  showSecretValue(false);
   $("secret-title").textContent=title;$("secret-description").textContent=description;
   input("secret-value").value=value;$("secret-extra").textContent=extra;
   $("secret-command-box").hidden=!command;
   $("secret-command-label").textContent=command?.label || "";$("secret-command").textContent=command?.text || "";
   $("secret-copy").textContent="复制";$("secret-copy-command").textContent="复制命令";$("secret-close").textContent=done;
   afterSecret=then;
-  /** @type {HTMLDialogElement} */ ($("secret-dialog")).showModal();
+  const dialog = /** @type {HTMLDialogElement} */ ($("secret-dialog"));
+  if (!dialog.open) dialog.showModal();
 }
 function forgetSecret() {
+  secretGeneration++;
+  showSecretValue(false);
+  $("secret-title").textContent=$("secret-description").textContent="";
   input("secret-value").value="";$("secret-extra").textContent="";
   $("secret-command-box").hidden=true;$("secret-command-label").textContent="";$("secret-command").textContent="";
 }
@@ -821,6 +1610,25 @@ function forgetSecret() {
 function selectText(el) {
   const selection=getSelection();if(!selection)return;
   const range=document.createRange();range.selectNodeContents(el);selection.removeAllRanges();selection.addRange(range);
+}
+async function copySecret(command) {
+  const generation = secretGeneration;
+  const value = command ? $("secret-command").textContent : input("secret-value").value;
+  if (!value || !$("secret-dialog").open) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    if (generation !== secretGeneration) return;
+    $("secret-copy").textContent = command ? "复制" : "已复制";
+    $("secret-copy-command").textContent = command ? "已复制" : "复制命令";
+  } catch {
+    if (generation !== secretGeneration || document.hidden || !$("secret-dialog").open) return;
+    if (command) selectText($("secret-command"));
+    else {
+      showSecretValue(true);
+      input("secret-value").focus();
+      input("secret-value").select();
+    }
+  }
 }
 function closeSecret() {
   afterSecret=null;
@@ -852,12 +1660,16 @@ async function inviteLink(code,kind) {
 function bindFormElement(f,handler) {
   f.addEventListener("submit",event => {
     event.preventDefault();
-    if (f.dataset.busy) return;
+    if (f.dataset.busy || f.isConnected === false) return;
+    const where = identity();
     f.dataset.busy="1";f.setAttribute("aria-busy","true");
     const controls=[...f.elements].filter(item=>"disabled" in item);
     const disabled=controls.map(item=>item.disabled);
     for(const item of controls) item.disabled=true;
-    run(async () => {try {if(await handler(f)!==false) delete f.dataset.dirty;} finally {
+    run(async () => {try {
+      if (where !== identity() || f.isConnected === false) return;
+      if (await handler(f) !== false) delete f.dataset.dirty;
+    } finally {
       delete f.dataset.busy;f.removeAttribute("aria-busy");
       controls.forEach((item,index)=>{item.disabled=disabled[index];});
     }});
@@ -912,53 +1724,160 @@ bindButton("accept-invite",async () => {
   await acceptInvite();
 });
 bindForm("space-form",async f => {
-  if(hasDrafts(f) && !confirm("创建后会进入新项目，其他页面尚未提交的内容会清除。继续吗？")) return false;
-  const data=await api("/api/v3/spaces",{method:"POST",body:{name:field(f,"name").value.trim()}});
-  f.reset();await switchSpace(data.space?.id || data.id,{discard:true});await selectTab("spaces");
+  if (!state.me) return false;
+  if (hasDrafts(f) && !await ask("创建后会进入新项目，其他页面尚未提交的内容会清除。","创建并进入",false)) return false;
+  const data = await api("/api/v3/spaces",{method:"POST",body:{name:field(f,"name").value.trim()}});
+  const space = data.space?.id || data.id;
+  if (!space) throw new Error("未能确认新项目，请先刷新项目列表。");
+  f.reset();
+  showForm("space-create",false,false);
+  if (await switchSpace(space,{discard:true}) && state.tab !== "spaces") await selectTab("spaces");
 });
 bindForm("invite-form",async f => {
-  const data=await api("/api/v3/invites",{method:"POST",body:{role:field(f,"role").value,label:field(f,"label").value.trim()}});
-  const {link,local}=await inviteLink(data.code,"invite");
-  showSecret("项目邀请",link,"把这条链接发给你想邀请的人。对方打开后起个昵称，就会直接进入这个项目的对话。",`${local ? LOCAL_ONLY + " " : ""}只能用一次，有效期至 ${date(data.expires_at)}。`);
+  const where = identity();
+  const role = field(f,"role").value;
+  if (!managesMembers() || !Object.hasOwn(ROLE_WORDS,role)) return false;
+  if (role === "owner" && !await ask("对方加入后能更改项目规则、授予权限和移除其他成员。","邀请负责人",false)) return false;
+  if (where !== identity() || !managesMembers()) return false;
+  const data = await api("/api/v3/invites",{method:"POST",body:{role,label:field(f,"label").value.trim()}});
+  const {link,local} = await inviteLink(data.code,"invite");
+  if (where !== identity() || !managesMembers()) return false;
+  f.reset();
+  showForm("invite-member",false);
+  showSecret("项目邀请",link,`仅发给受邀人。对方将以${ROLE_WORDS[role]}身份加入当前项目。`,`${local ? LOCAL_ONLY + " " : ""}只能用一次，有效期至 ${date(data.expires_at)}。`);
 });
 bindButton("revoke-invites",async () => {
+  if (!managesMembers() || !await ask("当前项目所有未使用的邀请链接将立即失效。已加入的成员不受影响。","撤销邀请")) return;
   const { revoked } = await api("/api/v3/invites/revoke",{method:"POST",body:{}});
   notice(revoked ? `已收回 ${revoked} 条还没用的邀请。` : "没有还没用的邀请。");
 });
 bindForm("task-form",async f => {
-  if (!f.dataset.requestId) f.dataset.requestId=crypto.randomUUID();
-  const data=await api("/api/v3/tasks",{method:"POST",body:buildTaskRequest({...planFields(f),title:field(f,"title").value},f.dataset.requestId)});
-  state.taskId=data.task?.id || data.id;delete f.dataset.requestId;f.reset();/** @type {HTMLDetailsElement} */ ($("task-compose")).open=false;notice("任务已保存。审批和执行进度会显示在这里。");await loadTasks();
+  const where = identity();
+  const change = taskEdits;
+  if (!canWrite() || !await mayReplaceTask() || where !== identity()) return false;
+  if (!f.dataset.requestId) f.dataset.requestId = crypto.randomUUID();
+  const body = buildTaskRequest({...planFields(f),title:field(f,"title").value},f.dataset.requestId);
+  const data = await api("/api/v3/tasks",{method:"POST",body});
+  const id = data.task?.id || data.id;
+  if (!id) throw new Error("未能确认提交结果，请先刷新电脑任务。");
+  f.reset();
+  delete f.dataset.requestId;
+  showForm("computer-create",false,false);
+  if (change !== taskEdits || $("task-detail").querySelector('form[data-busy="1"]')) {
+    notice("任务已提交审批，原任务中未提交的内容已保留。");
+    await loadTasks();
+    return;
+  }
+  state.taskId = id;
+  openLogAttempts.clear();
+  $("task-detail").replaceChildren();
+  $("task-detail").hidden = true;
+  signatures.delete("task-detail");
+  input("computer-search").value = "";
+  taskFilter = false;
+  notice("已提交审批。");
+  await loadTasks();
+  if (state.taskId === id) focusControl($("task-detail").querySelector("h2"));
 });
 form("task-form").addEventListener("input",()=>{if(!form("task-form").dataset.busy) delete form("task-form").dataset.requestId;});
 bindForm("device-pair-form",async f => {
-  const data=await api("/api/v3/devices/pair",{method:"POST",body:{label:field(f,"label").value.trim()}});f.reset();
-  const {link,local}=await inviteLink(data.code,"pair");
-  showSecret("本人设备配对",link,"在你的新设备上打开，登录同一个账号。",`${local ? LOCAL_ONLY + " " : ""}有效期至 ${date(data.expires_at)}`);
+  if (!state.me) return false;
+  const where = identity();
+  const data = await api("/api/v3/devices/pair",{method:"POST",body:{label:field(f,"label").value.trim()}});
+  const {link,local} = await inviteLink(data.code,"pair");
+  if (where !== identity()) return false;
+  f.reset();
+  showForm("pair-device",false);
+  showSecret("本人设备配对",link,"拿到链接的人能登录你的账号。只在自己的新设备上打开。",`${local ? LOCAL_ONLY + " " : ""}有效期至 ${date(data.expires_at)}。`);
 });
-bindForm("node-invite-form",async f => {const data=await api("/api/v3/node-invites",{method:"POST",body:{label:field(f,"label").value.trim(),space_ids:[state.space]}});f.reset();showSecret("连接执行电脑",data.code,"在要连接的电脑上使用这个代码。",`在电脑终端运行 pa node pair --url ${location.origin}，按提示粘贴代码，然后运行 pa node run。有效期至 ${date(data.expires_at)}。`);});
-bindButton("channel-pair-button",async()=>{const data=await api("/api/v3/channel-binding",{method:"POST",body:{}});showSecret("绑定聊天账号",`/bind ${data.code}`,"复制命令，在 Telegram 或钉钉里私聊机器人发送。",`仅能使用一次，有效期至 ${date(data.expires_at)}。`);});
-bindButton("recovery-button",async()=>{const data=await api("/api/v3/recovery-code",{method:"POST",body:{}});showSecret("保存新的恢复码",data.code,"旧的恢复码已失效。");});
+bindForm("node-invite-form",async f => {
+  if (!state.me?.principal.is_admin) return false;
+  const data = await api("/api/v3/node-invites",{method:"POST",body:{label:field(f,"label").value.trim(),space_ids:[state.space]}});
+  f.reset();
+  $("node-invite-details").open = false;
+  focusControl($("node-invite-details").querySelector("summary"));
+  showSecret("连接执行电脑",data.code,"在这台电脑的终端运行命令，按提示粘贴代码。",`配对后运行 pa node run。代码有效期至 ${date(data.expires_at)}。`,{
+    command:{label:"配对命令",text:`pa node pair --url ${location.origin}`},
+  });
+});
+bindButton("channel-pair-button",async () => {
+  if (!canWrite()) return;
+  const data = await api("/api/v3/channel-binding",{method:"POST",body:{}});
+  showSecret("绑定聊天账号",`/bind ${data.code}`,"请在 Telegram 或钉钉里私聊机器人发送命令。",`仅能使用一次，有效期至 ${date(data.expires_at)}。`);
+});
+bindButton("recovery-button",async () => {
+  if (!state.me || !await ask("旧恢复码会立即失效。新恢复码只显示一次，请在关闭前保存。","生成新恢复码")) return;
+  const data = await api("/api/v3/recovery-code",{method:"POST",body:{}});
+  showSecret("保存新的恢复码",data.code,"旧恢复码已失效。请在关闭前保存新码。");
+});
 bindButton("retry-workspace",openWorkspace);
-bindButton("logout-button",async()=>{await api("/api/logout",{method:"POST",body:{}});showLogin();notice("已退出当前设备。");});
+bindButton("logout-button",async () => {
+  if (!state.me || !await ask("此设备将退出账号，未提交的内容会被清除。再次登录需要配对链接或恢复码。","退出当前设备")) return;
+  await api("/api/logout",{method:"POST",body:{}});
+  showLogin();
+  notice("已退出当前设备。");
+});
 $("space-select").addEventListener("change",event=>run(()=>switchSpace(event.target.value)));
+$("open-obsidian").addEventListener("click",() => run(openObsidian));
 
-for (const id of ["refresh-tasks","refresh-agents","refresh-knowledge","refresh-devices"]) $(id).addEventListener("click",()=>run(()=>refresh(true)));
-for (const view of ["collaboration","computer"]) $("task-view-"+view).addEventListener("click",()=>run(()=>selectTaskView(view)));
+for (const id of Object.keys(forms)) wireForm(id);
+for (const tab of Object.keys(WORKSPACE_TABS)) $("refresh-" + tab).addEventListener("click",() => run(() => refresh(true)));
+for (const view of ["collaboration","computer"]) {
+  const tab = $("task-view-" + view);
+  tab.addEventListener("click",() => run(() => selectTaskView(view)));
+  tab.addEventListener("keydown",switchTaskTab);
+}
+for (const [id,render] of [["members-search",renderMembers],["computer-search",renderComputerList]]) {
+  const search = input(id);
+  search.addEventListener("input",event => { if (!event.isComposing) render(); });
+  search.addEventListener("compositionend",() => render());
+}
+$("computer-filter").addEventListener("click",() => {
+  taskFilter = !taskFilter;
+  renderComputerList();
+});
+input("computer-search").addEventListener("keydown",computerListKey);
+$("tasks-list").addEventListener("keydown",computerListKey);
 $("secret-close").addEventListener("click",finishSecret);
-$("secret-dialog").addEventListener("close",()=>{forgetSecret();const next=afterSecret;afterSecret=null;next?.();});
-$("secret-copy").addEventListener("click",()=>run(async()=>{if(navigator.clipboard) {await navigator.clipboard.writeText(input("secret-value").value);$("secret-copy").textContent="已复制";$("secret-copy-command").textContent="复制命令";} else {input("secret-value").focus();input("secret-value").select();}}));
-$("secret-copy-command").addEventListener("click",()=>run(async()=>{if(navigator.clipboard) {await navigator.clipboard.writeText($("secret-command").textContent || "");$("secret-copy-command").textContent="已复制";$("secret-copy").textContent="复制";} else selectText($("secret-command"));}));
-document.addEventListener("visibilitychange",()=>{if(!document.hidden) run(refresh);});
-// The project page is kept fresh too, so someone who has just joined shows up in the list;
-// it is left alone while a member's role menu is open, which a redraw would close.
-// 项目页面也保持新鲜，这样刚加入的人会出现在列表里；成员的角色菜单打开时，不去动它，因为重绘会把它
-// 关掉。
-setInterval(()=>{if(!state.me || document.hidden || refreshing || !["tasks","agents","knowledge","devices","spaces"].includes(state.tab)) return;if(state.tab==="spaces" && $("members-list").contains(document.activeElement)) return;refreshing=true;run(async()=>{try{await refresh();}finally{refreshing=false;}});},8000);
-productShell=createProductShell({document,content:document.querySelector(".shell"),current:state.tab,resolve:scopedUrl,onNavigate:tab=>run(()=>selectTab(tab)),spaceControl:$("space-select")});
+$("secret-dialog").addEventListener("close",() => {
+  const dialog = /** @type {HTMLDialogElement} */ ($("secret-dialog"));
+  if (dialog.open) return;
+  forgetSecret();
+  const next = afterSecret;
+  afterSecret = null;
+  next?.();
+});
+$("secret-toggle").addEventListener("click",() => showSecretValue(input("secret-value").hidden));
+$("secret-copy").addEventListener("click",() => run(() => copySecret(false)));
+$("secret-copy-command").addEventListener("click",() => run(() => copySecret(true)));
+document.addEventListener("visibilitychange",() => {
+  if (document.hidden) maskPrivateFields();
+  else run(resumeWorkspace);
+});
+window.addEventListener("pageshow",event => { if (event.persisted) run(resumeWorkspace); });
+// Avoid replacing a member selector or a pending decision during a background refresh.
+// 后台刷新时保留正在选择的角色和等待确认的操作。
+setInterval(() => {
+  if (!state.me || document.hidden || refreshing || resuming || pendingDecision || document.querySelector("dialog[open]")) return;
+  if ($("panel-" + state.tab).getAttribute("aria-busy") === "true") return;
+  if (state.tab === "spaces" && $("members-list").contains(document.activeElement)) return;
+  if (state.tab === "tasks" && $("tasks-list").querySelector('[aria-busy="true"]')) return;
+  refreshing = true;
+  run(async () => {try {await refresh();} finally {refreshing = false;}});
+},8000);
+labelTaskNavigation();
+for (const element of document.querySelectorAll("[data-work-icon]")) element.prepend(icon(element.dataset.workIcon));
+$("login-mark").prepend(createAgentMark(document,"tile"));
+productShell = createProductShell({
+  document,content:document.querySelector(".shell"),current:state.tab,resolve:scopedUrl,
+  onNavigate:tab => run(() => selectTab(tab)),spaceControl:$("space-select"),
+  commands:workspaceCommands,enabled:false,
+});
 document.querySelector(".masthead").prepend(productShell.toggle);
+$("header-chat-link").before(productShell.commandButton);
 $("space-control-source").remove();
-$("notice").addEventListener("click",()=>notice(""));
+$("notice-close").addEventListener("click",() => notice(""));
+document.addEventListener("keydown",workspaceKey);
 window.addEventListener("popstate",()=>run(followLocation));
 window.addEventListener("hashchange",forwardPairingLink);
 window.addEventListener("beforeunload",event=>{if(hasDrafts()){event.preventDefault();event.returnValue="";}});

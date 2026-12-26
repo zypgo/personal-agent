@@ -21,6 +21,8 @@ const SHELL = [
   "/static/task-model.js",
   "/static/orchestration.css",
   "/static/vault.js",
+  "/static/obsidian.js",
+  "/static/obsidian.css",
   "/static/assistant.js",
   "/static/assistant.css",
   "/static/chat-layout.js",
@@ -42,6 +44,9 @@ const SHELL = [
   "/static/store.js",
   "/static/icon.svg",
   "/static/icon-192.png",
+  "/static/icon-512.png",
+  "/static/icon-maskable-512.png",
+  "/static/apple-touch-icon.png",
   "/manifest.webmanifest",
 ];
 // Only explicitly public shell paths may enter storage. A blacklist of /api/ misses encoded
@@ -77,24 +82,35 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   // 私有的、未知的和编码过的路径：只走网络
   if (!SHELL_PATHS.has(url.pathname)) return; // private, unknown and encoded paths: network only
-  event.respondWith(networkFirst(request));
+  const key = url.pathname + url.search;
+  const publicKey = SHELL.includes(key) ? key : null;
+  const network = fetch(request);
+  // A space, invitation or other query never becomes a cache key. Writing the public file
+  // is independent of returning it, including when the browser has no room left.
+  // 空间、邀请等查询参数不进入缓存。写入公开文件独立于返回响应，磁盘空间不足也不妨碍打开。
+  if (publicKey) event.waitUntil(network.then(fresh => remember(publicKey, fresh)).catch(() => {}));
+  event.respondWith(network.catch(() => offline(request, url, publicKey)));
 });
 
-async function networkFirst(request) {
+async function remember(key, fresh) {
+  if (!fresh.ok || fresh.redirected || /\b(private|no-store)\b/i.test(fresh.headers.get("Cache-Control"))) return;
+  const copy = fresh.clone();
   const cache = await caches.open(CACHE);
+  await cache.put(key, copy);
+}
+
+async function offline(request, url, key) {
+  const page = request.mode === "navigate" && (url.pathname === "/" || url.pathname === "/workspace");
+  // The workspace precaches the same public styles without the chat's version query.
+  // 工作台预存同一份公共样式，仅当前版本的聊天页可复用。
+  const sharedStyle = url.search === `?v=${VERSION}` && url.pathname.endsWith(".css") && SHELL.includes(url.pathname);
   try {
-    const fresh = await fetch(request);
-    if (fresh.ok) cache.put(request, fresh.clone());
-    return fresh;
-  } catch {
-    // The workbench precaches the same public CSS without the chat page's version query.
-    // 工作台已预存同一份公共样式。仅当前版本的聊天页可复用，不忽略其他查询参数。
-    const url = new URL(request.url);
-    const sharedStyle = url.search === `?v=${VERSION}` && url.pathname.endsWith(".css") && SHELL.includes(url.pathname);
+    const cache = await caches.open(CACHE);
     const kept =
-      (await cache.match(request)) ??
-      (sharedStyle ? await cache.match(url.pathname) : undefined) ??
-      (request.mode === "navigate" ? await cache.match("/") : undefined);
-    return kept ?? new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } });
-  }
+      (key ? await cache.match(key) : undefined) ??
+      (sharedStyle || (page && !key) ? await cache.match(url.pathname) : undefined) ??
+      (page && url.pathname !== "/" ? await cache.match("/") : undefined);
+    if (kept) return kept;
+  } catch { /* The browser can deny storage. / 浏览器可能禁用存储。 */ }
+  return new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } });
 }

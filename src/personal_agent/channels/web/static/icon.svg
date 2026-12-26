@@ -1,22 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="title">
-  <title id="title">栖序 QIXU</title>
+  <title id="title">栖序 Qixu</title>
   <defs>
-    <linearGradient id="background" x1="70" y1="12" x2="443" y2="502" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#304A40"/>
-      <stop offset=".57" stop-color="#1B322D"/>
-      <stop offset="1" stop-color="#132622"/>
+    <!-- Matching stops give the offline renderer solid fills. / 同色端点让离线绘制器输出纯色。 -->
+    <linearGradient id="tile" x1="0" y1="0" x2="512" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4549DA"/>
+      <stop offset="1" stop-color="#4549DA"/>
     </linearGradient>
-    <linearGradient id="orbit" x1="154" y1="144" x2="319" y2="376" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#FFF6DF"/>
-      <stop offset="1" stop-color="#E3DBAF"/>
-    </linearGradient>
-    <linearGradient id="leaf" x1="235" y1="241" x2="389" y2="364" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#D8DFB0"/>
-      <stop offset="1" stop-color="#ACC783"/>
+    <linearGradient id="ink" x1="0" y1="0" x2="512" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
     </linearGradient>
   </defs>
-  <rect x="12" y="12" width="488" height="488" rx="112" fill="url(#background)"/>
-  <rect x="13" y="13" width="486" height="486" rx="111" fill="none" stroke="#E8F3D6" stroke-opacity=".14" stroke-width="2"/>
-  <path fill="url(#orbit)" d="M354 258C379 216 361 164 317 139C264 109 184 125 143 181C99 242 116 319 170 355C203 378 245 385 279 370C287 366 285 359 277 361C242 370 207 355 183 332C145 295 145 238 175 198C203 161 254 149 295 166C330 181 348 217 343 251C342 260 349 266 354 258Z"/>
-  <path fill="url(#leaf)" d="M230 240C263 236 286 256 306 287C327 320 352 340 388 329C373 351 351 369 325 366C286 361 273 305 245 275C235 264 224 257 224 248C224 244 226 241 230 240Z"/>
+  <rect x="0" y="0" width="512" height="512" rx="118" fill="url(#tile)"/>
+  <path fill="url(#ink)" d="M379 275C388 206 337 151 268 151C203 151 152 200 152 265C152 330 200 372 252 376C274 378 277 404 259 409C170 435 84 359 84 257C84 161 157 88 254 88C356 88 435 172 422 262C420 277 415 286 406 292C394 300 377 291 379 275Z"/>
+  <path fill="url(#ink)" d="M207 238C270 208 314 230 346 292C372 342 395 352 435 344C409 397 348 412 305 373C267 340 263 275 207 238Z"/>
 </svg>

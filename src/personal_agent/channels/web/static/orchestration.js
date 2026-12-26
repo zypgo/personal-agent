@@ -5,7 +5,9 @@
 
 import {AGENT_KINDS,MEMBER_ROLES,TASK_TERMINAL,REVIEW_STATES,PLAN_STATES,statusLabel,threadOf,currentAttempt,toneOf,progressOf,whoOf,latestProgress,rejectImpact,
   taskLocale,taskText,swarmOf,failurePending,actionLabel,swarmLabel,seatName,canReuseSwarm,shortAgentName,duplicateConnections,stepConnection,deliveryOf,taskForRole,nextAction,planFacts,stepLabel,stepTone,decisionOpen,canAnswer,canReview,matchesAttempt,evidenceOf,reportLabel} from "./task-model.js";
-import {createTaskGlyph,createStepBar} from "./product-shell.js";
+import {isLong,labelMatcher,titleFromGoal} from "./task-model.js";
+import {MAX_CHARS,renderMarkdown} from "./md.js";
+import {createAgentAvatar,createProductIcon,createTaskGlyph,createStepBar} from "./product-shell.js";
 import {agoLabel,expiresIn} from "./format.js";
 // The words for states, tasks and agents live in task-model.js, which the chat reads as well; they are
 // exported from here too, because this is where the other pages have always found them.
@@ -86,11 +88,12 @@ export function arrangeThreads(tasks,filter="all") {
   return {shown,counts};
 }
 
-export function connectionStatus(agent, now=Date.now()/1000) {
-  if(agent.revoked_at || agent.state==="revoked")return "已撤销";
-  if(agent.availability==="offline")return "执行端离线";
-  if(agent.last_seen_at)return now-Number(agent.last_seen_at)<120 ? "刚有响应" : "等待下次响应";
-  return "等待首次连接";
+export function connectionStatus(agent, now=Date.now()/1000,locale="zh-CN") {
+  if(agent.revoked_at || agent.state==="revoked")return taskText("disconnected",locale);
+  if(agent.availability==="offline")return taskText("offline",locale);
+  const elapsed=now-Number(agent.last_seen_at);
+  if(agent.last_seen_at)return taskText(elapsed>=0 && elapsed<120 ? "recentResponse" : "lastContact",locale);
+  return taskText("firstContact",locale);
 }
 
 export function wakeStatus(wake) {
@@ -282,7 +285,7 @@ export function artifactPath(artifact) {
 
 // This summary only moves focus. Decisions remain in each step's existing guarded form.
 // 进度区域只负责定位。所有变更仍由步骤内原有的授权表单执行。
-export function swarmPanel(doc,task,locale,jump,reuse) {
+export function swarmPanel(doc,task,locale,jump,reuse,compact=null) {
   const swarm=swarmOf(task);
   if(!task.swarm)return null;
   const t=(key,...args)=>taskText(key,locale,...args);
@@ -293,7 +296,32 @@ export function swarmPanel(doc,task,locale,jump,reuse) {
   const selected=ids=>members.filter(seat=>Array.isArray(ids) && ids.includes(seat.id));
   const received=selected(swarm.received_step_ids),accepted=selected(swarm.accepted_step_ids);
   root.setAttribute("aria-label",swarmLabel(task,locale));
-  head.append(el("strong",`Swarm · ${t("memberCount",total)}`,"swarm-count"));
+  const count=el("strong",`Swarm · ${t("memberCount",total)}`,"swarm-count");
+  const progress=t("memberProgress",received.length,total,accepted.length);
+  const topology=compact ? el("div","","swarm-topology") : root;
+  if(compact) {
+    const toggle=el("button","","swarm-toggle"),faces=el("span","","swarm-faces");
+    toggle.type="button";toggle.name="team_details";
+    const team=swarm.synthesis ? [...members,swarm.synthesis] : members;
+    const participants=team.map(seat=>seatName(task,seat)).join(locale==="en" ? ", " : "、");
+    toggle.title=participants;
+    toggle.setAttribute("aria-label",[count.textContent,progress,participants].join(" · "));
+    for(const seat of team) {
+      const step=task.steps.find(item=>item.id===seat.id);
+      faces.append(createAgentAvatar(doc,step.agent_kind,"or-avatar"));
+    }
+    const words=el("span","","swarm-totals");
+    words.append(count,el("span",progress,"swarm-counts"));
+    toggle.append(faces,words,createProductIcon(doc,"chevronDown"));
+    const expand=open=>{
+      topology.hidden=!open;toggle.setAttribute("aria-expanded",String(open));
+    };
+    expand(compact.open);
+    toggle.addEventListener("click",()=>{
+      const open=topology.hidden;expand(open);compact.onChange(open);
+    });
+    head.append(toggle);
+  } else head.append(count);
   if(reuse) {
     const button=el("button",t("reuseSwarm"),"swarm-reuse");
     button.type="button";button.name="reuse_swarm";
@@ -301,12 +329,13 @@ export function swarmPanel(doc,task,locale,jump,reuse) {
     head.append(button);
   }
   root.append(head);
+  if(compact)root.append(topology);
   const gated=swarm.blocked_reason,blocked=selected(swarm.blocking_step_ids);
   const ended=TASK_TERMINAL.has(task.state) || TASK_TERMINAL.has(swarm.phase);
   const plan=swarm.phase==="awaiting_approval";
   const issue={agent_busy:"agentBusy",member_failed:failurePending(task) ? "claimsPaused" : "memberFailed",execution_risk:"seatAlert",cancel_requested:"cancelPending"};
   const problem=Object.hasOwn(issue,gated) ? t(issue[gated]) : "";
-  if(!plan)root.append(el("p",t("memberProgress",received.length,total,accepted.length),"swarm-counts"));
+  if(!plan && !compact)root.append(el("p",progress,"swarm-counts"));
   function item(seat,lead=false) {
     const step=task.steps.find(value=>value.id===seat.id);
     const button=el("button","","swarm-seat");
@@ -328,34 +357,35 @@ export function swarmPanel(doc,task,locale,jump,reuse) {
           && w.claimed_at==null && ["sent","uncertain"].includes(w.state)))));
     const next=action==="review_result" && evidence?.outcome==="failed" ? "handleFailure" : action;
     const info=[role,seat.pinned && t("pinned"),status].filter(Boolean);
-    button.append(el("strong",name,"swarm-name"),el("span",info.join(" · "),"swarm-status"));
+    button.append(createAgentAvatar(doc,step.agent_kind,"or-avatar"),el("strong",name,"swarm-name"),el("span",info.join(" · "),"swarm-status"));
     if(mine || evidence)button.append(el("span",mine ? t("nextForYou",t(next)) : t("view_evidence"),"swarm-link"));
     button.addEventListener("click",()=>jump(seat.id,mine ? action : ""));
     return button;
   }
   const group=el("div","","swarm-members");
   for(const seat of members)group.append(item(seat));
-  root.append(group);
+  topology.append(group);
   const waiting=blocked.map(seat=>seatName(task,seat)).join(locale==="en" ? ", " : "、");
   const next=(gated!=="agent_busy" && problem) || (!ended && !plan && blocked.length
     ? (waiting.length>48 ? t("pendingCount",blocked.length) : t("waitingOn",waiting)) : "");
-  if(next)root.append(el("p",next,problem ? "swarm-alert" : "swarm-blockers"));
+  if(next)(problem ? root : topology).append(el("p",next,problem ? "swarm-alert" : "swarm-blockers"));
   if(swarm.synthesis) {
     const gather=item(swarm.synthesis,true);gather.classList.add("swarm-gather");
-    root.append(gather);
-  } else root.append(el("p",t("noGatherer"),"swarm-owner"));
+    topology.append(gather);
+  } else topology.append(el("p",t("noGatherer"),"swarm-owner"));
   return root;
 }
 
-export function createOrchestrationUI({api,getContext,notice,showSecret,downloadArtifact,onOpenAgents,onOpenNote,composeRoot=null,onPlanCreated,document:doc=globalThis.document,confirm:confirmAction=globalThis.confirm,randomUUID=()=>globalThis.crypto.randomUUID()}) {
+export function createOrchestrationUI({api,getContext,notice,showSecret,downloadArtifact,onOpenAgents,onOpenTasks,onOpenNote,composeRoot=null,onPlanCreated,document:doc=globalThis.document,confirm:confirmAction=globalThis.confirm,randomUUID=()=>globalThis.crypto.randomUUID()}) {
   const get = id=>doc.getElementById(id);
   const locale=taskLocale(doc), t=(key,...args)=>taskText(key,locale,...args);
   const detail=()=>get("collaboration-detail");
   const formRoot=()=>composeRoot || get("collaboration-compose-content");
   let timeline=null, focusTarget=null, titleNode=null, writing=null, renderedContext="", previousDetail="";
-  let summaries=true, refreshRequired=false, unresolvedPlan=null;
-  const stepDrafts=new Map(),seatDrafts=new Map();
+  let summaries=true, refreshRequired=false, unresolvedPlan=null,reader=null;
+  const stepDrafts=new Map(),seatDrafts=new Map(),answers=new Map();
   const opened=new Map();
+  const searches=new Map(),managed=new Set();
   const motionBehavior = ()=>(doc.defaultView || globalThis).matchMedia?.("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth";
   const state = {filter:"all",agents:[],members:[],lastTasks:[],task:null,taskId:null,steps:[],generation:0,agentsRead:0,tasksRead:0,detailRead:0,agentFormBuilt:false,taskFormBuilt:false,taskAgentsSignature:"",connections:new Map(),openConnections:new Set(),progress:new Map(),occupancies:new Map(),openOccupancies:new Set()};
   const context = ()=>getContext() || {};
@@ -390,7 +420,6 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
   const actorName = id=>id===context().me?.principal?.id ? t("me") : state.members.find(member=>(member.principal_id || member.id)===id)?.display_name || t("member");
   const choicesSignature = ()=>JSON.stringify(state.agents.map(agent=>[agent.id,agent.name,agent.kind,agent.state,agent.revoked_at,agent.shared_environment,agent.wake_mode,agent.generation,agent.capabilities,agent.availability]));
   const snoozed = task=>Number(task.thread?.snoozed_until || 0)>Date.now()/1000;
-  const memberName = id=>id===context().me?.principal?.id ? "我" : state.members.find(member=>(member.principal_id || member.id)===id)?.display_name || "其他项目成员";
   const editing = root=>Boolean(root?.querySelector('form[data-dirty="1"],form[data-busy="1"]') || (root?.contains(doc.activeElement) && doc.activeElement?.closest("form")));
   const interrupted = ()=>new DOMException("Space changed","AbortError");
   async function request(path,options={}) {const before=key();const data=await api(path,options);if(before!==key())throw interrupted();return data;}
@@ -403,13 +432,16 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
   }
   // A detached form cannot post after a switch, and two controls cannot decide the same task at once.
   // 切换后旧表单不能再提交，同一任务的多个控件也不能同时作决定。
-  async function decide(task, path, body, message) {
+  async function decide(task, path, body, message,committed) {
     if (state.task!==task || state.taskId!==task.id || key()!==renderedContext || !canWrite() || writing) throw interrupted();
     if(refreshRequired){notice(t("refreshBefore"),true);return;}
-    const pending={};
+    const pending={},query=searches.get("tasks");
+    const position=state.filter==="needs" ? query?.visible?.indexOf(task.id) ?? -1 : -1;
+    const filterText=query?.control.value;
     writing=pending;
     try {
       await request(`/api/v4/tasks/${encodeURIComponent(task.id)}/${path}`,{method:"POST",body});
+      committed?.();
       timeline=null;
       notice(message);
       await loadTasks(state.task===task);
@@ -423,20 +455,29 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     } finally {
       if(writing===pending)writing=null;
     }
+    // Only an explicit "Needs you" queue advances. Read the next full record and
+    // focus its title so a second Enter cannot accept a different person's result.
+    // 仅在用户主动筛选待处理时前进。焦点停在标题，双击或连按回车不能操作下一单。
+    if(position>=0 && state.filter==="needs" && query===searches.get("tasks") && query.control.value===filterText
+      && state.task?.id===task.id && state.taskId===task.id && !query.visible.includes(task.id) && query.visible.length && !editing(detail())
+      && key()===renderedContext && threadOf(state.task).phase!=="needs_you") {
+      const id=query.visible[Math.min(position,query.visible.length-1)];
+      try {await openTask(id,{focusTitle:true});}catch(error){reportError(error);}
+    }
   }
   function action(button,handler,write=true) {
     button.type="button";
     button.addEventListener("click",async()=>{
-      if(button.disabled)return;
+      if(button.disabled || button.isConnected===false)return;
       const before=key();button.disabled=true;
       try{await handler();}catch(error){if(before===key()){reportError(error,write);if(error?.status===409 && state.taskId)await loadTask(true).catch(()=>{});}}
       finally{button.disabled=false;}
     });return button;
   }
   function bind(form,handler,after) {
-    form.addEventListener("input",()=>{if(!form.dataset.busy){form.dataset.dirty="1";delete form.dataset.requestId;}});
+    form.addEventListener("input",event=>{if(!form.dataset.busy && event?.target?.type!=="search"){form.dataset.dirty="1";delete form.dataset.requestId;}});
     form.addEventListener("submit",async event=>{
-      event.preventDefault();if(form.dataset.busy)return;
+      event.preventDefault();if(form.dataset.busy || form.isConnected===false)return;
       const before=key();form.dataset.busy="1";
       const controls=[...form.elements].filter(el=>"disabled" in el),disabled=controls.map(el=>el.disabled);
       controls.forEach(el=>el.disabled=true);
@@ -493,17 +534,60 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
   }
 
   function clear() {
+    dismissReader(false);
     state.generation++;state.agentsRead++;state.tasksRead++;state.detailRead++;
+    searches.clear();managed.clear();answers.clear();
     timeline=null;focusTarget=null;titleNode=null;writing=null;renderedContext="";previousDetail="";summaries=true;refreshRequired=false;unresolvedPlan=null;opened.clear();stepDrafts.clear();seatDrafts.clear();
     state.filter="all";state.agents=[];state.members=[];state.lastTasks=[];state.task=null;state.taskId=null;state.steps=[];state.agentFormBuilt=false;state.taskFormBuilt=false;state.taskAgentsSignature="";state.connections.clear();state.openConnections.clear();state.progress.clear();state.occupancies.clear();state.openOccupancies.clear();
     if(composeRoot){composeRoot.replaceChildren();return;}
     for(const id of ["agents-list","agent-create-content","collaboration-compose-content","collaboration-list","collaboration-detail","thread-filter"])get(id)?.replaceChildren();
     if(detail()){detail().hidden=true;detail().onkeydown=null;}
     if(get("agent-create"))get("agent-create").open=false;
-    if(get("agent-create-summary"))get("agent-create-summary").textContent="连接 Agent";
+    agentFormCaption();
     if(get("collaboration-compose"))get("collaboration-compose").open=false;
   }
 
+  // Keep the same input mounted during filtering and refresh, including IME composition.
+  // 输入法组词与队列刷新期间，检索框不参与列表重绘。
+  function searchBox(hint,onChange,first,close) {
+    const wrap=node("label","","or-search"),control=input("",{type:"search",placeholder:hint,maxLength:120});
+    control.autocomplete="off";control.spellcheck=false;
+    control.setAttribute("aria-label",hint);
+    wrap.append(createProductIcon(doc,"search"),control);
+    control.addEventListener("input",()=>onChange(control.value));
+    control.addEventListener("keydown",event=>{
+      if(event.isComposing || event.defaultPrevented)return;
+      if(event.key==="Escape" && (control.value || close)) {
+        event.preventDefault();event.stopPropagation();
+        if(control.value){control.value="";onChange("");}
+        else close();
+      } else if(["ArrowDown","Enter"].includes(event.key)) {
+        event.preventDefault();first()?.focus?.();
+      }
+    });
+    return {wrap,control};
+  }
+  function searchView(kind,root,refresh) {
+    if(searches.has(kind))return searches.get(kind);
+    const items=node("div","",kind==="tasks" ? "or-filters" : "or-directory");
+    const result=node("span","","sr-only");
+    result.setAttribute("role","status");
+    const view=searchBox(t(kind==="tasks" ? "findTasks" : "findAgents"),()=>{
+      if(searches.get(kind)===view)view.refresh();
+    },()=>view.first);
+    root.replaceChildren(view.wrap,items,result);
+    Object.assign(view,{items,result,first:null,refresh});
+    searches.set(kind,view);
+    return view;
+  }
+  function focusSearch(kind) {
+    const view=searches.get(kind);
+    if(!view || view.wrap.hidden || view.control.isConnected===false || view.control.closest?.("[hidden]"))return false;
+    view.control.focus?.();view.control.select?.();return true;
+  }
+  function matchesAgent(matches,agent) {
+    return matches(shortAgentName(agent.name,agent.id),agent.id,AGENT_KINDS[agent.kind],actorName(agent.owner_id));
+  }
   async function loadAgents() {
     const serial=++state.agentsRead;
     const [agents,members]=await Promise.all([request("/api/v4/agents"),request("/api/v3/members")]);
@@ -513,25 +597,62 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     if(!state.agentFormBuilt)renderAgentForm();
   }
   function renderAgents() {
-    const list=get("agents-list");list.replaceChildren();
+    const view=searchView("agents",get("agents-list"),filterAgents);
+    const list=view.items;
+    list.replaceChildren();view.wrap.hidden=!state.agents.length;
+    const duplicates=duplicateConnections(state.agents),rows=[],scope=key();
     get("agent-create").hidden=!canWrite();
     for(const agent of state.agents) {
-      const card=node("article","","card or-agent-card");
-      const head=node("div","","or-card-heading"),copy=node("div");
-      copy.append(node("p",AGENT_KINDS[agent.kind] || "Agent","eyebrow"),node("h2",agent.name));
-      const availability=connectionStatus(agent);
-      head.append(copy,node("span",availability,"badge"));card.append(head);
-      const sharing=owns(agent) ? (agent.allowed_actor_ids?.length ? `已授权 ${agent.allowed_actor_ids.length} 位成员使用` : "仅自己使用") : "已授权给你使用";
-      card.append(node("p",`所有者：${memberName(agent.owner_id)} · ${sharing}`,"muted"));
-      card.append(node("p",wakeDescription(agent),"or-connection-note"));
-      if(agent.last_seen_at)card.append(node("p",`最近响应 ${when(agent.last_seen_at)}`,"hint"));
-      if(owns(agent) && !agent.revoked_at && agent.state !== "revoked")card.append(connectionGuide(agent));
-      if(canWrite() && owns(agent))card.append(occupancyGuide(agent));
+      const card=node("article","","or-agent-card");
+      const head=node("div","","or-agent-head"),copy=node("div","","or-agent-copy");
+      const name=shortAgentName(agent.name,agent.id);
+      const identity=[AGENT_KINDS[agent.kind] || t("connection"),actorName(agent.owner_id),duplicates.has(agent.id) && agent.id];
+      copy.append(node("h2",name),node("p",identity.filter(Boolean).join(" · "),"hint"));
+      const availability=connectionStatus(agent,Date.now()/1000,locale);
+      const presence=node("span",availability,"or-presence");
+      presence.dataset.unavailable=String(!usable(agent));
+      head.append(createAgentAvatar(doc,agent.kind,"or-avatar"),copy,presence);card.append(head);
+      let primary=null;
+      if(onOpenTasks && canWrite()) {
+        primary=action(node("button",t("assign"),"ghost or-assign"),async()=>{
+          if(scope!==key() || !canWrite() || !list.contains(card) || !usable(agent))return;
+          const selected={id:agent.id,owner:agent.owner_id,generation:agent.generation};
+          if(await onOpenTasks()===false || scope!==key() || !canWrite())return;
+          const current=agentById(selected.id);
+          if(!usable(current) || current.owner_id!==selected.owner || current.generation!==selected.generation) {
+            notice(t("pinned_agent_unavailable"),true);return;
+          }
+          startAssignment("single","",current);
+        },false);
+        primary.disabled=!usable(agent);
+        primary.setAttribute("aria-label",t("assignTo",duplicates.has(agent.id) ? `${name} · ${agent.id}` : name));
+        head.append(primary);
+      }
+      const body=node("div","","or-agent-body");
+      if(owns(agent)) {
+        const manage=node("button","","ghost or-manage");manage.type="button";
+        manage.setAttribute("aria-label",t("manageConnection")+" · "+name);manage.title=t("manageConnection");
+        manage.append(createProductIcon(doc,"chevronDown"));
+        const expand=open=>{
+          body.hidden=!open;manage.setAttribute("aria-expanded",String(open));
+          if(open)managed.add(agent.id);else managed.delete(agent.id);
+        };
+        expand(managed.has(agent.id));
+        manage.addEventListener("click",()=>{if(scope===key() && list.contains(card))expand(body.hidden);});
+        head.append(manage);
+        if(!primary || primary.disabled)primary=manage;
+      }
+      card.append(body);rows.push({agent,card,primary});
+      const sharing=owns(agent) ? (agent.allowed_actor_ids?.length ? t("allowedMembers",agent.allowed_actor_ids.length) : t("selfOnly")) : t("sharedToYou");
+      body.append(node("p",[sharing,agent.last_seen_at && `最近响应 ${when(agent.last_seen_at)}`].filter(Boolean).join(" · "),"muted"));
+      body.append(node("p",wakeDescription(agent),"or-connection-note"));
+      if(owns(agent) && !agent.revoked_at && agent.state !== "revoked")body.append(connectionGuide(agent));
+      if(canWrite() && owns(agent))body.append(occupancyGuide(agent));
       if(canWrite() && owns(agent) && !agent.revoked_at && agent.state !== "revoked") {
         const actions=node("div","","actions");
-        if(isAdmin() || !Object.keys(agent.secret_env || {}).length)actions.append(action(node("button","编辑连接","ghost"),async()=>{
+        if(isAdmin() || !Object.keys(agent.secret_env || {}).length)actions.append(action(node("button",t("clickToEdit"),"ghost"),async()=>{
           const data=await request(`/api/v4/agents/${encodeURIComponent(agent.id)}`);renderAgentForm(data.agent || agent);get("agent-create").open=true;get("agent-create").scrollIntoView?.({behavior:motionBehavior(),block:"start"});
-        }));else card.append(node("p","此连接含实例环境配置，修改需要实例管理员权限。","hint"));
+        }));else body.append(node("p","此连接含实例环境配置，修改需要实例管理员权限。","hint"));
         actions.append(action(node("button","重新生成连接凭据","ghost"),async()=>{
           if(!confirmAction(`重新生成 ${agent.name} 的连接凭据？原凭据会马上失效。`))return;
           const data=await request(`/api/v4/agents/${encodeURIComponent(agent.id)}/token`,{method:"POST",body:{}});
@@ -540,10 +661,24 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
         actions.append(action(node("button","撤销连接","ghost danger"),async()=>{
           if(!confirmAction(`撤销 ${agent.name}？它以后不能再领任务。`))return;
           await request(`/api/v4/agents/${encodeURIComponent(agent.id)}/revoke`,{method:"POST",body:{}});notice("已撤销。");await loadAgents();
-        }));card.append(actions);
+        }));body.append(actions);
       }
       list.append(card);
     }
+    function filterAgents() {
+      const matches=labelMatcher(view.control.value);
+      let count=0;
+      view.first=null;
+      for(const {card,agent,primary} of rows) {
+        card.hidden=!matchesAgent(matches,agent);
+        if(card.hidden)continue;
+        count++;
+        if(primary && !primary.disabled)view.first ||= primary;
+      }
+      view.result.className=count || !rows.length ? "sr-only" : "empty";
+      view.result.textContent=!rows.length ? "" : count ? t("resultCount",count) : t("noResults");
+    }
+    view.refresh=filterAgents;filterAgents();
     if(!state.agents.length) {
       const empty=node("section","","empty");empty.append(node("h3","还没有连接助手"),node("p","把你已有的 Grok、Muse 或其他 Agent 连进来，就可以把任务分给它们做。"));
       if(canWrite()) empty.append(action(node("button","连接第一个助手","primary"),async()=>{get("agent-create").open=true;get("agent-create-content").querySelector("input")?.focus?.();}));
@@ -645,28 +780,50 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     });
     if(details.open)render();return details;
   }
+  function agentFormCaption(editAgent=null) {
+    const summary=get("agent-create-summary");
+    if(!summary)return;
+    const caption=editAgent ? `${t("clickToEdit")} · ${editAgent.name}` : t("connect");
+    summary.lang=locale;
+    summary.setAttribute("aria-label",caption);
+    if(!editAgent && caption!==t("connectCompact")) {
+      summary.replaceChildren(node("span",caption,"or-connect-full"),node("span",t("connectCompact"),"or-connect-short"));
+    } else summary.textContent=caption;
+  }
   function renderAgentForm(editAgent=null) {
     state.agentFormBuilt=true;const root=get("agent-create-content");root.replaceChildren();
-    get("agent-create-summary").textContent=editAgent ? `编辑连接 · ${editAgent.name}` : "连接 Agent";
+    agentFormCaption(editAgent);
     if(!canWrite())return;
-    const form=node("form");form.id="agent-create-form";
+    const form=node("form");form.id="agent-create-form";form.lang=locale;
     const kind=select("kind",Object.entries(AGENT_KINDS));
     const name=input("name",{required:true,maxLength:100,placeholder:"例如：我的 Grok 研究助手"});
-    form.append(label("Agent 名称",name),label("运行在哪里",kind),node("p",`所有者：${context().me?.principal?.display_name || "我"}`,"hint"));
-    const mode=select("wake_mode",[["manual","手动领取"]]);const modeLabel=label("任务如何到达 Agent",mode),guidance=node("p","","or-connection-note");
-    form.append(modeLabel,guidance);
+    const profile=node("div","","or-route-filters");
+    profile.append(label(t("assistantName"),name),label(t("assistantKind"),kind));
+    const mode=select("wake_mode",[["manual","手动领取"]]);const modeLabel=label(t("pickupMode"),mode),guidance=node("p","","or-connection-note");
+    form.append(profile,modeLabel,guidance);
     const shared=check("shared_environment","使用助手原有的运行环境",true);
     form.append(shared.el);
-    const sharing=node("fieldset","","or-fieldset");sharing.append(node("legend","允许谁使用"));
-    let members=0;
+    const sharing=node("details","","or-options"),caption=node("summary"),summary=node("span","","or-setting-value");
+    const grants=[];
+    const updateSharing=()=>{
+      const total=grants.filter(control=>control.checked).length;
+      summary.textContent=total ? t("allowedMembers",total) : t("selfOnly");
+      summary.dataset.shared=String(total>0);
+    };
+    caption.append(node("span",t("canUse")),summary);sharing.append(caption);
     for(const member of state.members) {
       const id=member.principal_id || member.id;
       if(id===context().me?.principal?.id || member.role==="viewer")continue;
-      const choice=check("allowed_actor_ids",member.display_name || "项目成员",editAgent?.allowed_actor_ids?.includes(id));choice.control.value=id;sharing.append(choice.el);members++;
+      const choice=check("allowed_actor_ids",member.display_name || t("member"),editAgent?.allowed_actor_ids?.includes(id));
+      choice.control.value=id;sharing.append(choice.el);grants.push(choice.control);
+      choice.control.addEventListener("change",updateSharing);
     }
-    if(!members)sharing.append(node("p","当前空间没有其他可授权成员。","hint"));
+    updateSharing();
+    if(grants.length)sharing.open=grants.some(control=>control.checked);
     const declarations=agentDeclarations(doc,editAgent?.capabilities);
-    form.append(sharing,declarations.element);
+    form.append(node("p",t("owner",context().me?.principal?.display_name || t("me")),"hint"));
+    if(grants.length)form.append(sharing);
+    form.append(declarations.element);
     let envDetails=null;
     if(isAdmin()) {
       envDetails=node("details","","or-disclosure");envDetails.append(node("summary","已配置 Grok Routine？填写服务器环境变量名"));
@@ -717,6 +874,23 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     }
     return request("/api/v4/tasks");
   }
+  // Answers are memory-only. A task ID and a question ID alone can outlive an attempt.
+  // 答复只留在当前界面的内存里，不能带到同一问题的新执行或新授权。
+  function questionKey(task,question) {
+    if(!task || !question?.id || !canManageTask(task) || !canAnswer(task,question))return "";
+    const step=task.steps?.find(item=>item.id===question.step_id);
+    return JSON.stringify([key(),task.id,task.revision,task.plan_hash,question.id,question.step_id,question.attempt_id,
+      step?.agent_id,step?.agent_owner_id,step?.generation,step?.agent_generation,step && currentAttempt(step)?.id]);
+  }
+  function pruneAnswers(tasks) {
+    if(!answers.size)return;
+    const allowed=new Set(tasks.flatMap(task=>(task.questions || []).map(question=>questionKey(task,question))));
+    for(const id of answers.keys())if(!allowed.has(id))answers.delete(id);
+  }
+  function wouldLoseEdits(root) {
+    return [...root.querySelectorAll('form[data-dirty="1"],form[data-busy="1"]')].some(form=>
+      form.dataset.busy || !form.dataset.answerSaved);
+  }
   // Keep drafts across ordinary progress, but drop an obsolete decision with its old attempt.
   // 普通进展不会抹掉草稿，旧执行或权限失效时撤下对应操作。
   function lostDecision(task,listed) {
@@ -732,8 +906,8 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
         || step.agent_generation!==current.agent_generation || step.agent_owner_id!==current.agent_owner_id
         || currentAttempt(step)?.id!==(currentAttempt(current)?.id || current.current_attempt))return true;
     }
-    return task.questions?.some(q=>canAnswer(task,q) && !listed.questions?.some(item=>item.id===q.id && item.state==="open"
-      && item.can_answer===true && item.attempt_id===q.attempt_id))
+    return task.questions?.some(q=>canAnswer(task,q) && !listed.questions?.some(item=>item.id===q.id
+      && questionKey(task,q) && questionKey(task,q)===questionKey(listed,item)))
       || task.wakes?.some(w=>w.can_confirm_stopped && !listed.wakes?.some(item=>item.id===w.id && item.can_confirm_stopped));
   }
   async function loadTasks(force=false) {
@@ -744,19 +918,21 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const previous=state.lastTasks.find(task=>task.id===state.taskId);
     const currentList=(tasks.tasks || []).filter(task=>!task.space_id || task.space_id===context().space)
       .map(task=>taskForRole(task,context().me?.role));
+    pruneAnswers(currentList);
     renderTaskList(currentList);
     get("collaboration-compose").hidden=!canWrite();
     updateForm();
     if(!state.taskId)return;
     const current=state.lastTasks.find(task=>task.id===state.taskId);
     if(!current){closeTask(false);return;}
-    const stale=lostDecision(state.task,current);
+    const stale=lostDecision(state.task,current) || Boolean(reader && reader.binding!==readingKey(current,reader.stepId));
     if(stale) {
+      dismissReader(false);
       renderedContext="";
       if(!writing && editing(detail()))notice(t("decisionChanged"),true);
     }
     if(!force && !stale && !refreshRequired) {
-      if(editing(detail()))return;
+      if(editing(detail()) || reader)return;
       // A summary is enough for an unchanged, settled task. Never substitute it for a detail.
       // 已结束任务的摘要没变时保留详情，摘要本身不替代详情。
       if(previousDetail && deliveryOf(current) && TASK_TERMINAL.has(current.state)
@@ -768,15 +944,28 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     if(!state.taskFormBuilt)renderTaskForm();
     else if(state.taskAgentsSignature!==choicesSignature() && !formRoot().querySelector("form")?.dataset.busy) {
       const form=formRoot().querySelector("form");
-      const draft=form ? {kind:field(form,"task_kind").value,maxCost:field(form,"max_cost").value,recent:field(form,"require_recent").checked,title:field(form,"title").value,prompt:field(form,"prompt").value,acceptance:field(form,"acceptance").value,mode:field(form,"mode").value,timeout_s:field(form,"timeout_s").value,visibility:field(form,"space_visibility")?.checked,reuse:form.dataset.reuse,dirty:form.dataset.dirty,requestId:form.dataset.requestId} : null;
+      const active=form?.contains(doc.activeElement) ? doc.activeElement : null;
+      const draft=form ? {
+        kind:field(form,"task_kind").value,maxCost:field(form,"max_cost").value,recent:field(form,"require_recent").checked,
+        title:field(form,"title").value,manualTitle:form.dataset.manualTitle,prompt:field(form,"prompt").value,
+        acceptance:field(form,"acceptance").value,mode:field(form,"mode").value,timeout_s:field(form,"timeout_s").value,
+        visibility:field(form,"space_visibility")?.checked,expanded:form.querySelector(".or-options")?.open,
+        reuse:form.dataset.reuse,dirty:form.dataset.dirty,requestId:form.dataset.requestId,
+      } : null;
       const count=state.steps.length;
       state.steps=state.steps.filter(step=>state.agents.some(agent=>agent.id===step.agent_id && !agent.revoked_at && agent.state!=="revoked"));
       if(draft && state.steps.length!==count)delete draft.requestId;
       renderTaskForm(draft);
+      if(active?.name) {
+        const fresh=field(activeForm(),active.name);
+        fresh?.focus?.({preventScroll:true});
+        if(active.selectionStart!=null)fresh?.setSelectionRange?.(active.selectionStart,active.selectionEnd);
+      }
     }
   }
   function renderFilter(counts,total) {
     const bar=get("thread-filter");
+    const view=searchView("tasks",bar,()=>renderTaskList(state.lastTasks));
     const focused=bar.contains(doc.activeElement) ? doc.activeElement?.dataset?.filter : null;
     bar.hidden=!total;
     const buttons=[];
@@ -790,19 +979,35 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       button.addEventListener("click",()=>{state.filter=id;renderTaskList(state.lastTasks);});
       buttons.push(button);
     }
-    bar.replaceChildren(...buttons);
+    view.items.replaceChildren(...buttons);
     if(focused)buttons.find(button=>button.dataset.filter===focused)?.focus?.({preventScroll:true});
+    return view;
   }
   function renderTaskList(tasks) {
     state.lastTasks=tasks;
     let view=arrangeThreads(tasks,state.filter);
     if(state.filter!=="all" && !view.counts[state.filter]){state.filter="all";view=arrangeThreads(tasks,"all");}
-    renderFilter(view.counts,tasks.length);
+    const search=renderFilter(view.counts,tasks.length),query=search.control.value.trim();
+    const matches=labelMatcher(query);
+    const shown=query ? view.shown.filter(task=>matches(task.title,taskLabel(task),swarmLabel(task,locale),
+      ...(task.steps || []).flatMap(step=>[step.agent_name,agentById(step.agent_id)?.name,AGENT_KINDS[step.agent_kind]]))) : view.shown;
+    search.visible=shown.map(task=>task.id);
+    search.result.textContent=query ? t("resultCount",shown.length) : "";
+    search.first=null;
     const root=get("collaboration-list");
+    const previousTop=root.scrollTop;
     const focusedTask=root.contains(doc.activeElement) ? doc.activeElement?.closest("button")?.dataset.taskId : null;
     root.replaceChildren();
-    for(const task of view.shown) {
+    const rows=[];
+    let lastGroup=0;
+    const grouped=state.filter==="all" && new Set(shown.map(task=>PHASE_RANK[threadOf(task).phase] ?? 1)).size>1;
+    for(const task of shown) {
       const thread=threadOf(task,locale),tone=toneOf(task,thread),progress=progressOf(task),who=whoOf(task,"agent",locale),stamp=task.updated_at || task.created_at;
+      const group=PHASE_RANK[thread.phase] ?? 1;
+      if(grouped && lastGroup!==group) {
+        root.append(node("h3",t(["needs","inProgress","finished"][group]),"or-group-heading"));
+        lastGroup=group;
+      }
       const button=node("button","","task-card");button.dataset.taskId=task.id;button.dataset.tone=tone;button.classList.toggle("selected",state.taskId===task.id);
       // A row says what the chat's task panel says, in the same words: where the task stands, who has it, how long ago.
       // 一行说的，和聊天里的任务面板说的一样，用的也是同样的话：任务处在哪、谁在做、多久以前。
@@ -824,21 +1029,33 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       const intent=nextAction(task);
       if(intent)button.append(node("span",actionLabel(task,locale),"or-intent"));
       action(button,()=>openTask(task.id),false);
+      const position=rows.length;
+      button.addEventListener("keydown",event=>{
+        if(event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey)return;
+        const delta=event.key==="ArrowDown" ? 1 : event.key==="ArrowUp" ? -1 : 0;
+        if(!delta)return;
+        event.preventDefault();
+        (rows[position+delta] || (position===0 && delta<0 ? search.control : button)).focus?.();
+      });
+      rows.push(button);search.first ||= button;
       root.append(button);
       if(focusedTask===task.id) button.focus?.({preventScroll:true});
     }
-    if(tasks.length && !view.shown.length)root.append(node("p","任务都收起来了，在「已收起」里能找回。","empty"));
+    if(tasks.length && !shown.length)root.append(node("p",query ? t("noResults") : "任务都收起来了，在「已收起」里能找回。","empty"));
     if(!tasks.length) {
       const empty=node("section","","empty");empty.append(node("h3","还没有协作任务"),node("p","写清楚目标，选好让谁来做。你确认计划之后，进度和结果会显示在这里。"));
       if(canWrite()) {
         const available=state.agents.some(agent=>!agent.revoked_at && agent.state!=="revoked");
         empty.append(action(node("button",available ? "交办第一项任务" : "先连接一个助手","primary"),async()=>{
           if(!available){await onOpenAgents?.();return;}
-          get("collaboration-compose").open=true;get("collaboration-compose-content").querySelector("input")?.focus?.();
+          showComposer();
         }));
       }
       root.append(empty);
     }
+    if(previousTop && query===search.previous)root.scrollTop=previousTop;
+    else root.scrollTop=0;
+    search.previous=query;
   }
   // The draft owns the current seats. Their display positions can change when a member
   // leaves. Never transfer instructions to a different seat or silently unpin a missing agent.
@@ -867,26 +1084,46 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     });
   }
 
-  function routingEditor({form,manual,visibility,submit,draft,settings,brief}) {
+  function routingEditor({form,manual,visibility,submit,draft,settings,optionsLabel,timeout,brief}) {
     const scope=key(),live=()=>scope===key() && canWrite() && formRoot().contains(form);
     const flow=select("task_kind",["manual","single","swarm",...Object.keys(ASSIGNMENTS)].map(id=>[id,t(id)]));
     const limit=select("max_cost",["any",...COST_TIERS].map(id=>[id,t(id)]));
     const recent=check("require_recent",t("requireRecent"),draft?.recent);
     if(draft){flow.value=draft.kind;limit.value=draft.maxCost;}
-    const panel=node("div","","or-routing"),filters=node("div","","or-route-filters"),buttons=node("div","","actions");
+    const panel=node("div","","or-routing"),filters=node("div","","or-route-filters");
+    const footer=node("div","","or-plan-end"),buttons=node("div","","or-plan-actions");
     const slots=node("div","","or-slots"),issues=node("p","","or-route-warning");
     issues.setAttribute("role","status");
     const status=node("p","","or-preview-status"),steps=node("div","","or-route-steps");
     status.setAttribute("role","status");status.tabIndex=-1;
     const preview=node("button",t("preview"),"primary"),choose=node("button",t("manual"),"ghost");
     preview.type=choose.type="button";preview.name="preview";
-    buttons.append(preview,choose);filters.append(label(t("maxCost"),limit),recent.el);
-    panel.append(filters,issues,buttons,status,steps);
-    form.append(slots,...settings,manual,panel);
+    buttons.append(preview,submit);filters.append(label(t("maxCost"),limit),recent.el);
+    settings.append(filters);
+    panel.append(issues,status,steps,choose);
+    footer.append(node("p",t("planOnly"),"hint"),buttons);
+    // Keep the whole checkbox label tappable above the wrapping notice. If it cannot fit, show the control.
+    // 按审批底栏实际位置露出整个复选框标签。标签过高时优先保证控件和焦点环可见。
+    if(composeRoot)form.addEventListener("focusin",({target})=>{
+      if(footer.contains(target))return;
+      doc.defaultView?.requestAnimationFrame?.(()=>{
+        if(doc.activeElement!==target || !live())return;
+        const body=composeRoot.closest(".sheet-body");
+        if(!body)return;
+        const pane=body.getBoundingClientRect(),bar=footer.getBoundingClientRect();
+        const top=pane.top+8,bottom=Math.min(pane.bottom,bar.top)-8;
+        const hit=target.type==="checkbox" ? target.closest("label")?.getBoundingClientRect() : null;
+        const box=hit && hit.height<=bottom-top ? hit : target.getBoundingClientRect();
+        if(box.height>bottom-top)return;
+        if(box.bottom>bottom)body.scrollTop+=Math.ceil(box.bottom-bottom);
+        else if(box.top<top)body.scrollTop-=Math.ceil(top-box.top);
+      });
+    });
+    form.append(slots,manual,settings,panel);
     const preset=()=>Object.hasOwn(ASSIGNMENTS,flow.value);
-    const options=agentOptions(),allowed=new Set(options.map(([id])=>id)),ambiguous=duplicateConnections(state.agents.filter(usable));
+    const options=agentOptions(),allowed=new Set(options.map(([id])=>id)),ambiguous=duplicateConnections(state.agents);
     const automatic=()=>flow.value!=="manual";
-    let serial=0,selection=null,edits=[],rows=[],loading=false;
+    let serial=0,selection=null,edits=[],rows=[],loading=false,closePicker=null;
     function policy() {
       const body={task_kind:flow.value,max_cost:limit.value,require_recent:recent.control.checked,visibility:visibility()};
       const seats=rows.map(({id,role,connection,seat})=>({id,role:role?.value || seat.role,agent_id:connection.value}));
@@ -910,10 +1147,18 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     function sync() {
       const issue=invalid();
       submit.disabled=automatic() && (!selection || Boolean(issue));
+      submit.hidden=Boolean(unresolvedPlan?.mismatch || (automatic() && !selection && !unresolvedPlan));
+      preview.hidden=!automatic() || Boolean(unresolvedPlan?.mismatch);
       preview.disabled=loading || Boolean(issue);
       preview.className=selection ? "ghost" : "primary";
       preview.textContent=t(selection || status.textContent ? "retryPreview" : "preview");
-      choose.hidden=!status.textContent && !selection;
+      choose.hidden=!status.textContent || Boolean(selection) || loading;
+      filters.hidden=!automatic();
+      const duration=Number(timeout.value);
+      optionsLabel.textContent=[t(visibility()),duration<604800 ? t("hours",duration/3600) : t("days",7),
+        automatic() && t("costSummary",t(limit.value)),automatic() && recent.control.checked && t("requireRecent")].filter(Boolean).join(" · ");
+      optionsLabel.dataset.shared=String(visibility()==="space");
+      form.dataset.kind=flow.value;
       issues.hidden=!issue || (flow.value==="single" && !rows[0]?.connection.value && options.length>0);
       issues.textContent=issue;
     }
@@ -935,7 +1180,115 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       if(preset())return t(`specialty_${id}`);
       return id==="synthesis" ? t("gatherer") : t("seat",index+1);
     }
+    function chooseConnection(connection,agent) {
+      if(!live() || form.dataset.busy || !slots.contains(connection) || !allowed.has(agent.id) || !usable(agent))return;
+      if(connection.value!==agent.id) {
+        connection.value=agent.id;
+        connection.dispatchEvent(new Event("change",{bubbles:true}));
+      }
+      closePicker?.(false);
+      (flow.value==="single" ? preview : connection).focus?.({preventScroll:true});
+    }
+    function candidate(agent,showId) {
+      const option=node("button","","or-picker-option"),copy=node("span","","or-picker-copy");
+      option.type="button";option.value=agent.id;
+      const name=shortAgentName(agent.name,agent.id);
+      const provider=Object.hasOwn(AGENT_KINDS,agent.kind) ? AGENT_KINDS[agent.kind] : "";
+      const info=[provider!==name && provider,actorName(agent.owner_id),showId && agent.id!==name && agent.id];
+      copy.append(node("strong",name),node("span",info.filter(Boolean).join(" · "),"hint"));
+      option.append(createAgentAvatar(doc,agent.kind,"or-avatar"),copy);
+      return option;
+    }
+    // Offer a direct choice on first open, without inventing a default or contacting the worker.
+    // 首屏只展示真实可选的连接，不替用户做选择，也不请求执行端。
+    function suggestSingle(container,connection) {
+      for(const agent of state.agents.filter(usable).slice(0,4)) {
+        const option=candidate(agent,ambiguous.has(agent.id));
+        option.name="choose_single";
+        const elapsed=Date.now()/1000-Number(agent.last_seen_at);
+        const recent=elapsed>=0 && elapsed<120;
+        const status=node("span",t(recent ? "recentContact" : "no_recent_contact"),"or-picker-note");
+        if(recent)status.dataset.recent="true";
+        option.append(status);
+        option.addEventListener("click",()=>{
+          if(container.contains(option) && !connection.value)chooseConnection(connection,agent);
+        });
+        container.append(option);
+      }
+    }
+    // Retain the native select for touch, assistive technology and type-ahead.
+    // The optional search uses exactly the same connection IDs and eligibility checks.
+    // 原生选择与展开搜索共用连接编号和校验规则，搜索本身不修改草稿或预览。
+    function pickerFor(row,connection,title,id) {
+      const trigger=node("button","","or-picker-trigger ghost"),panel=node("div","","or-picker");
+      trigger.type="button";trigger.name=`pick_${id}`;
+      trigger.title=t("pickAssistant",title);trigger.setAttribute("aria-label",trigger.title);
+      trigger.append(createProductIcon(doc,"search"));trigger.setAttribute("aria-expanded","false");
+      panel.id=`or-choices-${id}`;panel.hidden=true;
+      panel.setAttribute("role","group");panel.setAttribute("aria-label",trigger.title);
+      trigger.setAttribute("aria-controls",panel.id);row.append(panel);
+      const active=()=>live() && slots.contains(panel) && !form.dataset.busy;
+      const used=agent=>rows.some(item=>item.connection!==connection && item.connection.value===agent.id);
+      function close(focus=true) {
+        panel.hidden=true;panel.replaceChildren();trigger.setAttribute("aria-expanded","false");
+        closePicker=null;
+        if(focus)trigger.focus?.();
+      }
+      trigger.addEventListener("click",()=>{
+        if(!active())return;
+        if(!panel.hidden){close();return;}
+        closePicker?.(false);closePicker=close;
+        const header=node("div","","or-picker-header"),cancel=node("button","","ghost or-picker-dismiss");
+        const results=node("div","","or-picker-results"),count=node("span","","sr-only");
+        cancel.type="button";cancel.append(createProductIcon(doc,"close"));
+        cancel.setAttribute("aria-label",t("closePicker"));cancel.addEventListener("click",()=>close());
+        count.setAttribute("role","status");
+        let buttons=[];
+        const search=searchBox(t("findAgents"),filter,()=>buttons[0],close);
+        header.append(search.wrap,cancel);panel.append(header,results,count);panel.hidden=false;
+        trigger.setAttribute("aria-expanded","true");
+        function filter(value) {
+          const matches=labelMatcher(value);
+          let total=0;
+          results.replaceChildren();buttons=[];
+          for(const agent of state.agents) {
+            if(!matchesAgent(matches,agent))continue;
+            total++;
+            const option=candidate(agent,true);
+            const why=agent.revoked_at || agent.state==="revoked" ? "revoked" : agent.availability==="offline" ? "offline"
+              : !allowed.has(agent.id) ? "pinned_agent_unavailable" : used(agent) ? "assignedElsewhere" : "";
+            const selected=connection.value===agent.id;
+            option.disabled=Boolean(why);
+            option.setAttribute("aria-pressed",String(selected));
+            if(why || selected)option.append(node("span",t(why || "pinned"),"or-picker-note"));
+            if(!why) {
+              buttons.push(option);
+              option.addEventListener("click",()=>{
+                if(!active() || !results.contains(option) || panel.hidden || used(agent) || !usable(agent))return;
+                chooseConnection(connection,agent);
+              });
+            }
+            results.append(option);
+          }
+          count.className=total ? "sr-only" : "empty";
+          count.textContent=total ? t("resultCount",total) : t("noResults");
+        }
+        results.addEventListener("keydown",event=>{
+          if(!["ArrowDown","ArrowUp"].includes(event.key) || event.isComposing)return;
+          event.preventDefault();
+          const index=buttons.indexOf(doc.activeElement)+(event.key==="ArrowDown" ? 1 : -1);
+          (index<0 ? search.control : buttons[Math.min(index,buttons.length-1)])?.focus?.();
+        });
+        filter("");search.control.focus?.();
+      });
+      panel.addEventListener("keydown",event=>{
+        if(event.key!=="Escape" || event.defaultPrevented || event.isComposing)return;
+        event.preventDefault();event.stopPropagation();close();
+      });
+      return trigger;
+    }
     function paintSeats() {
+      closePicker?.(false);
       brief.textContent=t(flow.value==="single" ? "soloBrief" : "brief");
       slots.replaceChildren();rows=[];
       slots.hidden=!automatic();
@@ -958,6 +1311,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
         const title=caption(id,index),lead=swarm && id==="synthesis";
         const row=node("fieldset","",lead?"or-seat or-gather":"or-seat"),legend=node("legend",title);
         row.dataset.seat=id;
+        if(!preset())legend.className="sr-only";
         row.append(legend);
         const controls=node("div","","or-seat-controls");
         const missing=seat.agent_id && seat.agent_id!=="auto" && !allowed.has(seat.agent_id);
@@ -969,9 +1323,21 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
         const identity=node("span","","or-seat-identity");
         identity.id=`seat-info-${id}`;identity.setAttribute("aria-live","polite");
         connection.setAttribute("aria-describedby",identity.id);
+        const portrait=node("span","","or-seat-mark");
+        const suggestions=kind==="single" && options.length ? node("div","","or-suggestions") : null;
+        const intro=suggestions && node("strong",t("selectConnection"),"or-pick-label");
         function identify() {
           const value=connection.value;
+          if(suggestions) {
+            suggestions.replaceChildren();suggestions.hidden=intro.hidden=Boolean(value);
+            connection.hidden=portrait.hidden=!value;
+            if(!value)suggestSingle(suggestions,connection);
+          }
           const gone=Boolean(value && value!=="auto" && !allowed.has(value));
+          const agent=agentById(value);
+          if(agent && !gone)portrait.replaceChildren(createAgentAvatar(doc,agent.kind,"or-avatar"));
+          else portrait.replaceChildren(lead || !swarm ? createProductIcon(doc,lead ? "users" : "single") : node("span",index+1));
+          portrait.setAttribute("aria-hidden","true");
           identity.hidden=!gone && !ambiguous.has(value);
           identity.textContent=identity.hidden ? "" : [gone && t("pinned_agent_unavailable"),value].filter(Boolean).join(" · ");
           connection.setAttribute("aria-invalid",String(gone));
@@ -979,10 +1345,11 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
         connection.addEventListener("change",()=>{
           if(!live() || !slots.contains(connection))return;
           seat.agent_id=connection.value;seat.name=shortAgentName(agentById(connection.value)?.name);
-          identify();changed();
+          closePicker?.(false);identify();changed();
         });
         identify();
-        controls.append(connection);
+        if(intro)controls.append(intro);
+        controls.append(portrait,connection);
         let role=null;
         if(!lead && !preset()) {
           role=select(`role_${id}`,MEMBER_ROLES.map(value=>[value,t(`specialty_${value}`)]));
@@ -993,29 +1360,43 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
           });
           controls.append(role);
         }
+        row.append(controls,identity);
+        controls.append(pickerFor(row,connection,title,id));
+        if(suggestions)row.append(suggestions);
+        const edit=node("div","","or-seat-edit");
         const remove=swarm && !lead && draft.members.length>2;
+        if(!preset()) {
+          row.append(edit);
+        }
         if(remove) {
-          const button=node("button","×","or-remove ghost");button.type="button";button.name=`remove_member_${index+1}`;
+          const button=node("button","","or-remove ghost");button.type="button";button.name=`remove_member_${index+1}`;
+          button.append(createProductIcon(doc,"close"));
           button.setAttribute("aria-label",t("removeSeat",index+1));button.title=t("removeMember");
           button.addEventListener("click",()=>{
             if(!live() || !slots.contains(button) || draft.members.length<=2)return;
             if((seat.agent_id!=="auto" || seat.role!=="general" || seat.instruction!==t(seat.hint)) && !confirmAction(t("removeEdited")))return;
             draft.members.splice(index,1);rebuild(Math.min(index,draft.members.length-1));
           });
-          controls.append(button);
+          edit.append(button);
         }
-        row.append(controls,identity);
         const ref={seat,id,connection,role};
         if(!preset()) {
           const description=t(lead?"gatherBrief":swarm?"memberBrief":"singleBrief");
           const instruction=textarea(`route_${id}`,description,2,3500);
           instruction.value=seat.instruction;instruction.setAttribute("aria-label",`${title} · ${description}`);
+          const fold=node("details","","or-instruction"),summary=node("summary"),snippet=node("span",seat.instruction || description);
+          summary.append(snippet,createProductIcon(doc,"edit"));
+          summary.setAttribute("aria-label",`${title} · ${description}`);
+          fold.append(summary,instruction);
+          fold.open=Boolean(seat.expanded);
+          fold.addEventListener("toggle",()=>{if(live() && slots.contains(fold))seat.expanded=fold.open;});
           instruction.addEventListener("input",()=>{
             if(!live() || !slots.contains(instruction))return;
             seat.instruction=instruction.value;delete form.dataset.requestId;
+            snippet.textContent=instruction.value.trim() || description;
           });
           ref.instruction=instruction;
-          row.append(instruction);
+          edit.append(fold);
         }
         rows.push(ref);
         (lead ? group : list).append(row);
@@ -1035,7 +1416,8 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
           if(!live() || !slots.contains(self.control))return;
           draft.self=self.control.checked;paintSeats();changed();field(form,"self_synthesis")?.focus?.();
         });
-        group.append(self.el);
+        const handoff=node("div","","or-handoff");
+        handoff.append(node("strong",t("gatherer")),self.el);group.append(handoff);
         if(!draft.self)renderSeat(draft.lead,"synthesis",draft.members.length);
       }
       if(!options.length) {
@@ -1044,6 +1426,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       }
     }
     flow.addEventListener("change",()=>{if(live()){paintSeats();changed();}});
+    timeout.addEventListener("change",sync);
     for(const control of [limit,recent.control])control.addEventListener("change",changed);
     choose.addEventListener("click",()=>{flow.value="manual";paintSeats();changed();field(form,"mode").focus?.();});
     const reasons=items=>Array.isArray(items) ? [...new Set(items.filter(id=>ROUTE_REASONS.has(id)))].map(id=>t(id)) : [];
@@ -1067,7 +1450,9 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       const kind=Object.hasOwn(AGENT_KINDS,step.agent_kind) ? AGENT_KINDS[step.agent_kind] : "";
       const details=[kind!==step.agent_name && kind,step.pinned && t("pinned"),cost,step.contact==="recent" ? t("recentContact") : t("no_recent_contact"),mode,
         step.shared_environment && t("routeShared")];
-      row.append(heading,node("p",details.filter(Boolean).join(" · "),"or-route-facts"));
+      const recipient=node("div","","or-recipient");
+      recipient.append(createAgentAvatar(doc,step.agent_kind,"or-avatar"),heading);
+      row.append(recipient,node("p",details.filter(Boolean).join(" · "),"or-route-facts"));
       if(step.warnings?.includes("alternate_provider"))row.append(node("p",[t("alternate_provider"),...reasons(step.fallback_reasons)].join(" · "),"or-route-warning"));
       if(step.warnings?.includes("specialty_unconfirmed"))row.append(node("p",t("specialty_unconfirmed"),"or-route-warning"));
       if(preset()) {
@@ -1087,6 +1472,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     }
     preview.addEventListener("click",async()=>{
       if(!live() || !automatic() || preview.disabled || invalid() || form.dataset.busy)return;
+      closePicker?.(false);
       delete form.dataset.requestId;
       invalidate(t("preparing"));loading=true;preview.disabled=true;panel.setAttribute("aria-busy","true");
       const turn=serial,body=policy();
@@ -1116,7 +1502,10 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     });
     function propose(fields,requestId) {
       if(!live())throw interrupted();
-      if(!automatic())return buildCollaborationTask(fields,requestId);
+      if(!automatic()) {
+        if(fields.steps.some(step=>!usable(agentById(step.agent_id))))throw new Error(t("pinned_agent_unavailable"));
+        return buildCollaborationTask(fields,requestId);
+      }
       const conditions=policy();
       if(!selection)throw new Error(invalid() || status.textContent || t("preview"));
       if(invalid() || !matchesPreview(selection,conditions,state.agents)){invalidate(t("previewChanged"));throw new Error(t("previewChanged"));}
@@ -1133,7 +1522,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       return body;
     }
     paintSeats();invalidate(draft?.dirty && automatic() ? t("previewChanged") : "");
-    return {propose,changed,sync,flow,generations:()=>selection?.steps.map(step=>step.agent_generation),
+    return {propose,changed,sync,flow,footer,generations:()=>selection?.steps.map(step=>step.agent_generation),
       stale(reason="previewChanged"){invalidate(t(reason));status.focus?.();}};
   }
 
@@ -1144,12 +1533,12 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     return Boolean(form && (form.dataset.dirty || form.dataset.busy || unresolvedPlan || state.steps.length ||
       ["title","prompt","acceptance"].some(name=>field(form,name)?.value?.trim())));
   };
-  const initialDraft=(kind,prompt="")=>({kind,prompt,title:Array.from(prompt.trim().split(/\r?\n/)[0]).slice(0,60).join(""),
+  const initialDraft=(kind,prompt="")=>({kind,prompt,title:titleFromGoal(prompt),
     maxCost:"any",recent:false,acceptance:"",mode:"parallel",timeout_s:"3600",visibility:false});
   function showComposer() {
     if(!composeRoot)get("collaboration-compose").open=true;
     const form=activeForm();
-    const target=unresolvedPlan ? field(form,"lookup") : field(form,"title");
+    const target=unresolvedPlan ? field(form,"lookup") : field(form,"prompt");
     target?.focus?.({preventScroll:true});target?.scrollIntoView?.({block:"center",behavior:motionBehavior()});
   }
   function reuseTeam(task) {
@@ -1168,27 +1557,44 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     renderTaskForm({...initialDraft("swarm"),reuse:"1"});
     showComposer();return true;
   }
+  function startAssignment(kind,text,agent=null) {
+    if(!canWrite() || activeForm()?.dataset.busy)return false;
+    if(!activeForm() || !hasDraft())renderTaskForm(initialDraft(kind,text));
+    else {
+      updateForm();
+      const form=activeForm(),choice=field(form,"task_kind");
+      if(unresolvedPlan) {
+        notice(t("resolveFirst"),false);
+        if(!composeRoot)showComposer();
+        return true;
+      }
+      if(agent && (choice.value!==kind || (field(form,"seat_single")?.value && field(form,"seat_single").value!==agent.id))
+        && !confirmAction(t("replaceSelection")))return false;
+      if(choice.value!==kind) {
+        choice.value=kind;
+        choice.dispatchEvent(new Event("change",{bubbles:true}));
+      }
+      if(field(form,"prompt").value!==text)notice(t("draftKept"),false);
+    }
+    if(agent) {
+      const seat=field(activeForm(),"seat_single");
+      if(!seat || !usable(agent))return false;
+      seat.value=agent.id;seat.dispatchEvent(new Event("change",{bubbles:true}));
+    }
+    if(!composeRoot)showComposer();
+    return Boolean(activeForm());
+  }
   // Chat opens the very same form in a sheet. No text in a URL, browser storage or a poll.
   // 聊天在面板里复用同一表单。草稿不进地址、浏览器存储或轮询请求。
   async function openComposer(kind,text="",team=null) {
-    if(!composeRoot || !canWrite() || !["single","swarm"].includes(kind) || activeForm()?.dataset.busy)return false;
+    if(!canWrite() || !["single","swarm"].includes(kind) || activeForm()?.dataset.busy)return false;
     if(team && !eligibleToReuse(team))return false;
     const serial=++state.agentsRead;
     const [agents,members]=await Promise.all([request("/api/v4/agents"),request("/api/v3/members")]);
     if(serial!==state.agentsRead || !canWrite())return false;
     state.agents=agents.agents || [];state.members=members.members || [];
-    if(team) {
-      if(!reuseTeam(team) && activeForm())updateForm();
-    } else if(!activeForm() || !hasDraft())renderTaskForm(initialDraft(kind,text));
-    else {
-      updateForm();
-      const form=activeForm(),choice=field(form,"task_kind");
-      if(!unresolvedPlan && choice.value!==kind) {
-        choice.value=kind;
-        choice.dispatchEvent(new Event("change",{bubbles:true}));
-      }
-      if(unresolvedPlan || field(form,"prompt").value!==text)notice(t(unresolvedPlan ? "resolveFirst" : "draftKept"),false);
-    }
+    if(!team)return startAssignment(kind,text);
+    if(!reuseTeam(team) && activeForm())updateForm();
     return Boolean(activeForm());
   }
   function discardComposer() {
@@ -1203,24 +1609,47 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const summary=!composeRoot && get("collaboration-compose").querySelector("summary > span");
     if(summary)summary.textContent=t("compose");
     const form=node("form");form.id="collaboration-task-form";form.lang=locale;
-    const title=input("title",{required:true,maxLength:200});
-    const prompt=textarea("prompt","",composeRoot ? 2 : 3,12000);prompt.required=true;
+    const title=input("title",{placeholder:t("titleFromGoal"),maxLength:200});
+    const prompt=textarea("prompt","",2,12000);prompt.required=true;
+    prompt.addEventListener("input",()=>{if(!form.dataset.manualTitle)title.value=titleFromGoal(prompt.value);});
+    title.addEventListener("input",()=>{
+      if(title.value.trim())form.dataset.manualTitle="1";else delete form.dataset.manualTitle;
+    });
     const acceptance=textarea("acceptance","",2,4000);
     const visibility=check("space_visibility",t("share"));
     const timeout=select("timeout_s",[["3600",t("hours",1)],["21600",t("hours",6)],["86400",t("hours",24)],["604800",t("days",7)]]);
     const mode=select("mode",[["parallel",t("parallel")],["sequential",t("sequence")],["research_then_synthesis",t("synthesis")]]);
     const manual=node("div","","or-manual"),choices=node("div","","or-agent-choices"),steps=node("div","","or-selected-steps");
-    const choicesSection=node("fieldset","","or-fieldset");choicesSection.append(node("legend",t("participants")),choices);
+    const choicesSection=node("fieldset","","or-fieldset");choicesSection.append(node("legend",t("participants")));
     const available=state.agents.filter(agent=>!agent.revoked_at && agent.state!=="revoked");
+    const duplicates=duplicateConnections(available),entries=[];
+    if(available.length>4) {
+      const empty=node("p",t("noResults"),"hint");empty.hidden=true;empty.setAttribute("role","status");
+      const filter=searchBox(t("findAgents"),value=>{
+        const matches=labelMatcher(value);
+        for(const {agent,selected} of entries)selected.el.hidden=!matchesAgent(matches,agent);
+        empty.hidden=entries.some(({selected})=>!selected.el.hidden);
+      },()=>entries.find(({selected})=>!selected.el.hidden && !selected.control.disabled)?.selected.control);
+      choicesSection.append(filter.wrap,empty);
+    }
+    choicesSection.append(choices);
     if(!available.length) {
       choices.append(node("p",t("no_authorized_agent"),"hint"));
-      choices.append(action(node("button",t("connect"),"ghost"),async()=>onOpenAgents?.()));
+      if(onOpenAgents)choices.append(action(node("button",t("connect"),"ghost"),async()=>onOpenAgents()));
     }
     for(const agent of available) {
-      const selected=check("selected_agent",agent.name,state.steps.some(step=>step.agent_id===agent.id));selected.control.value=agent.id;
-      const meta=node("span",[AGENT_KINDS[agent.kind] || "Agent",t("owner",actorName(agent.owner_id))].join(" · "),"hint");selected.el.append(meta);
+      const selected=check("selected_agent","",state.steps.some(step=>step.agent_id===agent.id));selected.control.value=agent.id;
+      const disabled=!usable(agent);
+      selected.control.disabled=disabled && !selected.control.checked;
+      const copy=node("span","","or-member-name"),name=shortAgentName(agent.name,agent.id);
+      const info=[AGENT_KINDS[agent.kind] || t("connection"),actorName(agent.owner_id),duplicates.has(agent.id) && agent.id,
+        disabled && t(agent.availability==="offline" ? "offline" : "pinned_agent_unavailable")];
+      copy.append(node("strong",name),node("span",info.filter(Boolean).join(" · "),"hint"));
+      selected.el.append(createAgentAvatar(doc,agent.kind,"or-avatar"),copy);
+      entries.push({agent,selected});
       selected.control.addEventListener("change",()=>{
         if(!root.contains(form))return;
+        if(disabled){selected.control.checked=false;selected.control.disabled=true;}
         if(selected.control.checked && state.steps.length>=16){selected.control.checked=false;notice(t("tooMany"),true);return;}
         if(selected.control.checked)state.steps.push({agent_id:agent.id,instruction:""});else state.steps=state.steps.filter(step=>step.agent_id!==agent.id);
         delete form.dataset.requestId;form.dataset.dirty="1";renderSelectedSteps();
@@ -1244,6 +1673,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     mode.addEventListener("change",()=>{delete form.dataset.requestId;renderSelectedSteps();});
     if(draft) {
       title.value=draft.title;prompt.value=draft.prompt;acceptance.value=draft.acceptance;mode.value=draft.mode;
+      if(draft.manualTitle)form.dataset.manualTitle="1";
       timeout.value=draft.timeout_s;visibility.control.checked=Boolean(draft.visibility);
       if(draft.dirty || draft.reuse)form.dataset.dirty="1";
       if(draft.reuse)form.dataset.reuse="1";
@@ -1252,16 +1682,22 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     renderSelectedSteps();
     const submit=node("button",t("createPlan"),"primary");submit.type="submit";
     manual.append(label(t("mode"),mode),choicesSection,steps);
-    const start=node("div","","or-route-filters");
-    const brief=node("span"),goal=node("label");
+    const start=node("div","","or-composer-top");
+    const brief=node("span"),goal=node("label","","or-goal");
     goal.append(brief,prompt);
-    form.append(start,goal);
-    const settings=node("div","","or-route-filters");settings.append(label(t("limit"),timeout));
-    if(context().me?.spaces?.find(space=>space.id===context().space)?.kind==="project")settings.append(visibility.el);
+    form.append(start);
+    const settings=node("details","","or-options"),caption=node("summary"),optionsLabel=node("span","","or-setting-value");
+    const limits=node("div","","or-route-filters");
+    caption.append(node("span",t("taskOptions")),optionsLabel);
+    limits.append(label(t("limit"),timeout));
+    if(context().me?.spaces?.find(space=>space.id===context().space)?.kind==="project")limits.append(visibility.el);
+    settings.open=Boolean(draft?.expanded);
+    settings.append(caption,label(t("title"),title),label(t("criteria"),acceptance),limits);
     if(draft?.reuse)form.append(node("p",t("reviewScope"),"or-preview-status"));
     const scope=()=>visibility.control.checked?"space":"private";
-    const editor=routingEditor({form,manual,visibility:scope,submit,draft,brief,settings:[label(t("criteria"),acceptance),settings]});
-    start.append(label(t("flow"),editor.flow),label(t("title"),title));
+    const editor=routingEditor({form,manual,visibility:scope,submit,draft,brief,settings,optionsLabel,timeout});
+    editor.flow.setAttribute("aria-label",t("flow"));
+    start.append(goal,editor.flow);
     visibility.control.addEventListener("change",editor.changed);
     // Keep one unresolved request outside the live form. Re-previewing and rebuilding the
     // recipient list can replace controls, but cannot turn a lost reply into a second plan.
@@ -1270,12 +1706,11 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const warning=node("p",t("unconfirmedPlan"),"or-attention");
     warning.setAttribute("role","alert");
     const lookup=node("button",t("findPlan"),"ghost");lookup.type="button";lookup.name="lookup";
-    form.append(node("p",t("planOnly"),"hint"),warning,lookup,submit);
+    form.append(warning,lookup,editor.footer);
     function sync() {
       const pending=uncertain();
       editor.sync();warning.hidden=lookup.hidden=!pending;
       warning.textContent=t(pending?.mismatch ? "assignmentMismatch" : "unconfirmedPlan");
-      submit.hidden=Boolean(pending?.mismatch);
       submit.textContent=t(pending ? "checkPlan" : "createPlan");
     }
     sync();
@@ -1292,7 +1727,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       titleNode?.focus?.({preventScroll:true});titleNode?.scrollIntoView?.({block:"start",behavior:motionBehavior()});
     }
     function proposal(id) {
-      return editor.propose({title:title.value,prompt:prompt.value,acceptance:acceptance.value,mode:mode.value,
+      return editor.propose({title:title.value.trim() || titleFromGoal(prompt.value),prompt:prompt.value,acceptance:acceptance.value,mode:mode.value,
         steps:state.steps,visibility:scope(),timeout_s:timeout.value,locale},id);
     }
     // A successful HTTP status alone does not identify a plan. Cross-check both direct
@@ -1365,10 +1800,10 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
   }
   // A link from chat only selects a row already returned for this principal and space.
   // 对话链接只能定位当前用户、当前空间列表里已有的任务。
-  async function openTask(id,{timeline:showHistory=false}={}) {
+  async function openTask(id,{timeline:showHistory=false,focusTitle=false}={}) {
     const listed=state.lastTasks.find(task=>task.id===id);
     if(!listed || writing)return false;
-    if(editing(detail()) && (state.taskId===id || !confirmAction("切换任务会丢弃尚未提交的内容，继续吗？")))return false;
+    if((state.taskId===id && editing(detail())) || (wouldLoseEdits(detail()) && !confirmAction("切换任务会丢弃尚未提交的内容，继续吗？")))return false;
     if(state.taskId!==id) {
       closeTask(false);
       if(listed.thread?.archived)state.filter="archived";
@@ -1383,14 +1818,38 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       throw error;
     }
     renderTaskList(state.lastTasks);
-    const target=(showHistory && detail().querySelector(".or-timeline > summary")) || focusTarget || titleNode;
-    target?.focus?.({preventScroll:true});
-    target?.scrollIntoView?.({behavior:motionBehavior(),block:target===titleNode ? "start" : "center"});
+    const target=focusTitle ? titleNode : (showHistory && detail().querySelector(".or-timeline > summary")) || focusTarget || titleNode;
+    focusDetail(target,true);
     return true;
+  }
+  function focusDetail(target,opening=false) {
+    if(!target)return;
+    target.focus?.({preventScroll:true});
+    const root=detail(),window=doc.defaultView;
+    if(!root.getBoundingClientRect || !window)return;
+    const pane=root.getBoundingClientRect(),area=target.getBoundingClientRect();
+    const heading=titleNode.parentElement.getBoundingClientRect();
+    const behavior=motionBehavior();
+    if(window.matchMedia?.("(min-width: 761px)").matches) {
+      // scrollIntoView also scrolls the page and can hide the queue and its search.
+      // 桌面只滚详情，保留左侧队列和顶部搜索、新建入口。
+      if(pane.top>window.innerHeight*0.6 || pane.top<0)root.scrollIntoView({block:"start",behavior});
+      const top=area.top-pane.top;
+      if(target===titleNode)root.scrollTop=0;
+      else if(top<heading.height || top+Math.min(area.height,88)>pane.height-12) {
+        const step=target.closest?.(".or-step")?.getBoundingClientRect();
+        const offset=step && area.top-step.top<pane.height/2 ? step.top-pane.top : top;
+        root.scrollTo({top:root.scrollTop+offset-heading.height-4,behavior});
+      }
+      return;
+    }
+    if(opening && area.top-pane.top<window.innerHeight-164)root.scrollIntoView({block:"start",behavior});
+    else target.scrollIntoView?.({block:"center",behavior});
   }
   function closeTask(restore=true) {
     const root=detail(), id=state.taskId;
-    if(restore && (writing || (root.querySelector('form[data-dirty="1"],form[data-busy="1"]') && !confirmAction("关闭详情会放弃尚未提交的内容。继续吗？"))))return;
+    if(restore && (writing || (wouldLoseEdits(root) && !confirmAction("关闭详情会放弃尚未提交的内容。继续吗？"))))return;
+    dismissReader(false);
     state.detailRead++;state.taskId=null;state.task=null;
     timeline=null;focusTarget=null;titleNode=null;renderedContext="";previousDetail="";opened.clear();
     root.onkeydown=null;root.replaceChildren();root.hidden=true;
@@ -1438,6 +1897,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     if(element.tagName!=="SUMMARY")element.tabIndex=-1;
   }
   function renderTask(task) {
+    dismissReader(false);
     const root=detail(),same=state.task?.id===task.id,held=same && root.contains(doc.activeElement);
     if(!same){if(state.task)opened.clear();timeline=null;root.scrollTop=0;}
     task=taskForRole(task,context().me?.role);
@@ -1463,14 +1923,18 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     root.append(heading,meta);
     const steps=task.steps || [],accepted=steps.filter(step=>step.state==="accepted").length;
     const facts=planFacts(task,locale),count=t("progress",accepted,steps.length);
+    const deciding=Boolean(info?.needs_you && ["review_result","answer","verify_execution","verify_wake"].includes(nextAction(task)));
+    const compact=deciding ? {open:opened.get("roster") || false,onChange:open=>{
+      if(state.task===task && key()===renderedContext)opened.set("roster",open);
+    }} : null;
     const jumpTargets=new Map();
     const team=swarmPanel(doc,task,locale,id=>{
       if(state.task!==task || key()!==renderedContext)return;
       const dest=jumpTargets.get(id);
       if(!dest)return;
       if(dest.tagName==="SUMMARY")dest.parentElement.open=true;
-      dest.focus?.({preventScroll:true});dest.scrollIntoView?.({block:"center",behavior:motionBehavior()});
-    },eligibleToReuse(task) ? ()=>reuseTeam(task) : null);
+      focusDetail(dest);
+    },eligibleToReuse(task) ? ()=>reuseTeam(task) : null,compact);
     if(team)root.append(team);
     else if(!info || steps.length>1) {
       root.append(node("p",[facts.order,count].filter(Boolean).join(" · "),"or-count"));
@@ -1480,17 +1944,21 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     if(["cancel_requested","cancelling"].includes(task.state))root.append(node("p","取消请求已发出，仍在等待执行端确认停止。","or-attention"));
     if(!info && ["waiting_claim","queued","approved"].includes(task.state))root.append(node("p","等待领取。手动模式需要你在对应 Agent 里启动领取。","hint"));
     if(PLAN_STATES.has(task.state))target(task,"approve",null,titleNode);
-    if(info)renderTimeline(root,task);
+    const timelineFirst=nextAction(task)==="view_timeline";
+    if(info && timelineFirst)renderTimeline(root,task);
     for(const question of task.questions || [])if(question.state==="open") {
       const section=renderQuestion(root,task,question);
       if(canAnswer(task,question) && !jumpTargets.has(question.step_id))jumpTargets.set(question.step_id,section);
     }
-    for(const [index,step] of steps.entries()) {
+    const ordered=[...steps.entries()];
+    if(deciding && info.step_id)ordered.sort(([,a],[,b])=>Number(b.id===info.step_id)-Number(a.id===info.step_id));
+    for(const [index,step] of ordered) {
       const target=renderStep(root,task,step,index);
       if(!jumpTargets.has(step.id))jumpTargets.set(step.id,target);
     }
     for(const question of task.questions || [])if(question.state!=="open")renderQuestion(root,task,question);
     if(PLAN_STATES.has(task.state) && decisionOpen(task))renderPlanReview(root,task);
+    if(info && !timelineFirst)renderTimeline(root,task);
     if(canManageTask(task) && !TASK_TERMINAL.has(task.state) && !["cancel_requested","cancelling"].includes(task.state)
       && task.desired_state!=="cancel" && !thread.archived) {
       const actions=node("div","","actions");actions.append(action(node("button",t("cancel"),"ghost danger"),async()=>{
@@ -1596,16 +2064,17 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const waitingAgent=step.state==="waiting_input" && !(task.questions || []).some(question=>question.step_id===step.id && question.state==="open");
     const label=step.delivery_stage ? stepLabel(step,task,locale) : waitingAgent ? "等待 Agent 继续" : stepLabel(step,task);
     const single=task.steps?.length===1 && deliveryOf(task);
+    const active=Boolean(deliveryOf(task) && task.delivery.step_id===step.id);
     const name=deliveryOf(task) && step.agent_name ? stepConnection(task,step) : stepAgentName(step);
     head.append(node("h3",single ? name : `${index+1}. ${name}`));
-    if(!single || step.delivery_stage!==single.stage)head.append(badge(step.delivery_stage || (waitingDependency ? "blocked" : step.state),label));
+    if(!(single || active) || step.delivery_stage!==task.delivery.stage)head.append(badge(step.delivery_stage || (waitingDependency ? "blocked" : step.state),label));
     section.append(head);
     const agent=agentForStep(step);
     if(agent) {
       const kind=AGENT_KINDS[agent.kind] || "Agent";
       const owner=agent.owner_id && t("owner",actorName(agent.owner_id));
       const facts=[agent.name!==kind && !(single && kind.endsWith(agent.name)) && kind,owner].filter(Boolean);
-      if(facts.length)section.append(node("p",facts.join(" · "),"hint"));
+      if(facts.length)(active ? head : section).append(node("p",facts.join(" · "),"hint"));
     }
     if(task.swarm?.blocked_reason!=="agent_busy" && !waitingDependency && ["waiting_claim","queued","ready"].includes(step.state) && !TASK_TERMINAL.has(task.state)) {
       if(!task.delivery && agent)section.append(node("p",wakeDescription(agent),"hint"));
@@ -1644,11 +2113,164 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     head.tabIndex=-1;
     return checkRun || checkWake || report || (deliveryOf(task)?.step_id===step.id && focusTarget) || head;
   }
+  // The reader has no mutation controls. Keep it through progress on other seats,
+  // close it if the exact source, execution generation, principal or task changes.
+  // 阅读窗口不带审批和验收操作，只有同一任务和执行代次可以跨普通进展继续阅读。
+  function readingKey(task,stepId) {
+    const step=task.steps?.find(item=>item.id===stepId);
+    if(!step)return "";
+    return JSON.stringify([key(),task.id,task.revision,task.plan_hash,step.id,step.agent_id,
+      step.agent_owner_id,step.agent_generation,step.generation,currentAttempt(step)?.id || step.current_attempt]);
+  }
+  function dismissReader(restore=true) {
+    if(!reader)return;
+    const {dialog,opener}=reader;reader=null;
+    if(dialog.open)dialog.close();
+    dialog.remove();
+    if(restore && detail().contains(opener))opener.focus({preventScroll:true});
+  }
+  function resultBody(pane,task,step,text,heading) {
+    const current=()=>state.task===task && key()===renderedContext && detail().contains(pane);
+    const long=isLong(text);
+    const formatted=text.length<=MAX_CHARS && Boolean(doc.createDocumentFragment && doc.createTextNode);
+    const excerpt=long ? Array.from(text.slice(0,640)).slice(0,320).join("").split("\n",7).join("\n").trimEnd()+"…" : text;
+    const body=node("div","","or-result or-prose"),tools=node("div","","or-result-tools");
+    body.dir="auto";body.tabIndex=0;body.setAttribute("aria-label",heading);
+    function draw(target,source,raw) {
+      target.replaceChildren();
+      if(raw)target.append(node("pre",source,"or-original"));
+      else {
+        target.append(renderMarkdown(doc,source));
+        for(const table of target.querySelectorAll(".table-wrap"))table.tabIndex=0;
+        for(const block of target.querySelectorAll(".code")) {
+          const button=block.querySelector("[data-copy]"),code=block.querySelector("pre code");
+          if(!button || !code)continue;
+          button.textContent=t("copy");button.setAttribute("aria-live","polite");
+          action(button,async()=>{
+            if(!current() || !target.contains(code))return;
+            const clipboard=(doc.defaultView || globalThis).navigator?.clipboard;
+            if(clipboard?.writeText) {
+              try {await clipboard.writeText(code.textContent);button.textContent=t("copied");return;}
+              catch {if(!current() || !target.contains(code))return;}
+            }
+            button.textContent=t(selectText(code) ? "selectedText" : "copyFailed");
+          },false);
+        }
+      }
+      target.scrollTop=0;
+    }
+    function copyAction(active,showSource) {
+      const copy=node("button",t(long ? "copyFull" : "copy"),"ghost");
+      copy.setAttribute("aria-live","polite");
+      return action(copy,async()=>{
+        if(!active())return;
+        const clipboard=(doc.defaultView || globalThis).navigator?.clipboard;
+        if(clipboard?.writeText) {
+          try {await clipboard.writeText(text);if(active())copy.textContent=t("copied");return;}
+          catch {if(!active())return;}
+        }
+        copy.textContent=t(selectText(showSource()) ? "selectedText" : "copyFailed");
+      },false);
+    }
+    function read(opener) {
+      if(!current() || reader)return;
+      const dialog=node("dialog","","or-reader");
+      if(!dialog.showModal || !doc.body) {
+        draw(body,text,!formatted);body.focus?.();return;
+      }
+      const active=()=>reader?.dialog===dialog && current();
+      dialog.lang=locale;
+      const bar=node("div","","or-reader-bar"),byline=node("div","","or-reader-author");
+      const source=node("button",t("original"),"ghost"),close=node("button","","ghost or-reader-close");
+      const content=node("div","","or-reading"),page=node("article","","or-prose"),title=node("h2",task.title || t("task"));
+      const index=node("details","","or-contents"),toc=node("nav"),summary=node("summary",t("contents"));
+      const report=node("div","","or-report");
+      title.id="or-reader-title";title.tabIndex=-1;
+      dialog.setAttribute("aria-labelledby",title.id);
+      byline.append(createAgentAvatar(doc,step.agent_kind,"or-avatar"),node("span",stepConnection(task,step)));
+      page.append(title,report);content.append(index,page);content.tabIndex=0;
+      toc.setAttribute("aria-label",t("contents"));
+      index.append(summary,toc);
+      let raw=!formatted,headings=[],links=[],selected=-1;
+      function markSection() {
+        if(!active() || index.hidden || !headings.length)return;
+        const line=content.getBoundingClientRect().top+72;
+        let low=0,high=headings.length;
+        while(low<high) {
+          const middle=(low+high)>>1;
+          if(headings[middle].getBoundingClientRect().top<=line)low=middle+1;
+          else high=middle;
+        }
+        const end=content.scrollTop>0 && content.scrollHeight-content.scrollTop-content.clientHeight<2;
+        const focused=end ? headings.length-1 : Math.max(0,low-1);
+        if(focused===selected)return;
+        links[selected]?.setAttribute("aria-current","false");selected=focused;
+        links[selected]?.setAttribute("aria-current","location");
+      }
+      content.addEventListener("scroll",markSection,{passive:true});
+      function render(showRaw) {
+        raw=showRaw;
+        draw(report,text,raw);
+        source.textContent=t(raw ? "formatted" : "original");
+        toc.replaceChildren();content.scrollTop=0;
+        headings=[...report.querySelectorAll("h1,h2,h3,h4,h5,h6")].filter(item=>item.textContent.trim());
+        links=[];selected=-1;
+        index.hidden=raw || headings.length<2;
+        if(!index.hidden) {
+          index.open=doc.defaultView?.matchMedia?.("(min-width: 960px)").matches || false;
+          for(const item of headings) {
+            item.tabIndex=-1;
+            const link=node("button","","or-jump"),number=node("span",String(links.length+1).padStart(2,"0"));
+            number.setAttribute("aria-hidden","true");
+            link.append(number,node("span",item.textContent));links.push(link);
+            link.type="button";
+            link.addEventListener("click",()=>{
+              if(!active() || !report.contains(item))return;
+              if(!doc.defaultView.matchMedia("(min-width: 960px)").matches)index.open=false;
+              item.focus({preventScroll:true});item.scrollIntoView({block:"start",behavior:motionBehavior()});
+            });
+            toc.append(link);
+          }
+          markSection();
+        }
+        return report;
+      }
+      source.hidden=!formatted;
+      close.setAttribute("aria-label",t("closeReading"));close.title=t("closeReading");
+      close.append(createProductIcon(doc,"close"));
+      bar.append(byline,action(source,()=>{if(active())render(!raw);},false),
+        copyAction(active,()=>render(true)),action(close,()=>dismissReader(),false));
+      dialog.append(bar,content);
+      dialog.addEventListener("cancel",event=>{event.preventDefault();if(active())dismissReader();});
+      dialog.addEventListener("close",()=>{if(active())dismissReader();});
+      render(raw);
+      doc.body.append(dialog);
+      reader={dialog,opener,stepId:step.id,binding:readingKey(task,step.id)};
+      dialog.showModal();title.focus({preventScroll:true});markSection();
+    }
+    let raw=!formatted;
+    draw(body,excerpt,raw);
+    const original=node("button",t("original"),"ghost");
+    function inlineSource(showRaw) {
+      raw=showRaw;draw(body,text,raw);
+      original.textContent=t(raw ? "formatted" : "original");
+      body.focus?.();return body;
+    }
+    if(long) {
+      const full=node("button",t("full"),"ghost or-read");
+      full.setAttribute("aria-haspopup","dialog");
+      tools.append(action(full,()=>read(full),false));
+    } else if(formatted && body.textContent!==text) {
+      tools.append(action(original,()=>{if(current())inlineSource(!raw);},false));
+    }
+    tools.append(copyAction(current,()=>inlineSource(true)));
+    pane.append(body,tools);
+  }
   function renderResult(section,task,step,attempt,result,receipt) {
     const allow=action=>canManageTask(task) && canReview(task,step,action,attempt) && (action!=="accept" || canAcceptTask(task));
     const reviewing=allow("accept") || allow("reject"), info=deliveryOf(task);
     const heading=info ? t(reviewing ? "reported" : "evidence") : "提交的成果";
-    const pane=fold(`result:${step.id}:${attempt?.id}`,heading,!info || reviewing || info.step_id===step.id || task.steps.length===1);
+    const pane=fold(`result:${step.id}:${attempt?.id}`,heading,!info || (reviewing && !info.step_id) || info.step_id===step.id || task.steps.length===1);
     pane.classList.add("or-evidence");
     target(task,reviewing ? "review_result" : "view_evidence",step,pane.children[0]);
     if(info) {
@@ -1657,9 +2279,8 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       pane.append(node("p",facts.filter(Boolean).join(" · "),"or-receipt"));
     }
     const text=typeof result==="string" ? result : result?.text || result?.summary;
-    if(text) {
-      const body=node("pre",text,"or-result");body.tabIndex=0;body.dir="auto";body.setAttribute("aria-label",heading);pane.append(body);
-    } else if(!result?.artifacts?.length)pane.append(node("p",t("unavailable"),"hint"));
+    if(typeof text==="string" && text)resultBody(pane,task,step,text,heading);
+    else if(!result?.artifacts?.length)pane.append(node("p",t("unavailable"),"hint"));
     if(!info && result?.outcome==="failed")pane.append(node("p","执行端报告没有完成。","or-attention"));
     if(Array.isArray(result?.artifacts) && result.artifacts.length) {
       const files=node("div","","or-files");
@@ -1755,16 +2376,28 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     } else if(allowed()) {
       target(task,"answer",step,section);
       const form=node("form"),answer=question.choices?.length ? select("answer",[["",t("pick")],...question.choices.map(choice=>[String(choice),String(choice)])]) : textarea("answer","",3,8000);
+      const binding=questionKey(task,question),draft=answers.get(binding);
+      const prompt=JSON.stringify([question.text || question.question,question.choices]);
+      if(draft?.prompt===prompt) {
+        answer.value=draft.value;form.dataset.dirty=form.dataset.answerSaved="1";
+      } else answers.delete(binding);
+      answer.addEventListener("input",()=>{
+        if(!binding || binding!==questionKey(task,question) || renderedContext!==key() || !root.contains(form))return;
+        if(answer.value)answers.set(binding,{prompt,value:answer.value});
+        else answers.delete(binding);
+        form.dataset.answerSaved="1";
+      });
       answer.required=true;
       const submit=node("button",t("send"),"primary");submit.type="submit";form.append(label(t("answerLabel"),answer),submit);
       answer.addEventListener("keydown",event=>{
         if(event.key==="Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing){event.preventDefault();form.requestSubmit?.();}
       });
       bind(form,async()=>{
-        if(!allowed())return;
+        if(!binding || binding!==questionKey(task,question) || !root.contains(form))return;
         if(!answer.value.trim())throw new Error("请填写回答。");
         if(question.choices?.length && !question.choices.includes(answer.value))throw new Error("请选择当前问题提供的选项。");
-        await decide(task,`questions/${encodeURIComponent(question.id)}/answer`,{answer:question.choices?.length ? answer.value : answer.value.trim()},t("answerSent"));
+        await decide(task,`questions/${encodeURIComponent(question.id)}/answer`,{answer:question.choices?.length ? answer.value : answer.value.trim()},
+          t("answerSent"),()=>answers.delete(binding));
       });
       section.append(form);
     }
@@ -1792,5 +2425,5 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     if(force && !refreshRequired && editing(get("collaboration-detail"))){notice("已保留尚未提交的内容；提交后会刷新任务详情。");await loadTasks(false);}
     else await loadTasks(force);
   }
-  return {loadAgents,loadTasks,refreshTasks,openTask,openComposer,discardComposer,hasDraft,clear,renderTask,renderAgents,get selectedTaskId(){return state.taskId;}};
+  return {loadAgents,loadTasks,refreshTasks,openTask,openComposer,focusSearch,discardComposer,hasDraft,clear,renderTask,renderAgents,get selectedTaskId(){return state.taskId;}};
 }

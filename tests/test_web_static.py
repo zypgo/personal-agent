@@ -22,8 +22,10 @@ import pytest
 
 from personal_agent.channels.web.api import STATIC_DIR, load_assets, page_title
 from personal_agent.channels.web.security import CSP
+from web_fake import Web
 
 ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = sorted(path.name for path in STATIC_DIR.glob("*.js"))
 HOSTILE = "\"><script>alert(1)</script>&'\\ \u00e9\u4e2d {{version}} \n"
 
 
@@ -115,28 +117,21 @@ def palette(tokens: str) -> dict[str, tuple[tuple[int, int, int], tuple[int, int
     每个颜色令牌，写成（浅色，深色），读自页面实际加载的样式表。
     """
     colours: dict[str, tuple[tuple[int, int, int], tuple[int, int, int]]] = {}
+    hex_colour = r"(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?)"
     for name, light, dark in re.findall(
-        r"--([\w-]+): light-dark\((#[0-9a-fA-F]{3,6}), (#[0-9a-fA-F]{3,6})\);", tokens
+        rf"--([\w-]+)\s*:\s*light-dark\(\s*{hex_colour}\s*,\s*{hex_colour}\s*\)", tokens
     ):
         colours[name] = (rgb(light), rgb(dark))
     return colours
 
 
 # 文字颜色，以及它被设在什么上面：普通文字需要 4.5 比 1
-READABLE_TEXT = [  # text colour, what it is set on: ordinary text needs 4.5 to 1
-    ("ink", "canvas"),
-    ("ink", "surface"),
-    ("ink", "surface-2"),
-    ("ink", "accent-soft"),
-    ("ink-2", "canvas"),
-    ("ink-2", "surface"),
-    ("ink-2", "surface-2"),
-    ("ink-2", "accent-soft"),
-    ("accent", "canvas"),
-    ("accent", "surface"),
-    ("accent", "surface-2"),
-    ("accent", "accent-soft"),
+SURFACES = ("canvas", "surface", "surface-2", "surface-3", "sidebar", "hover", "accent-soft")
+READABLE_TEXT = [
+    (text, ground) for text in ("ink", "ink-2", "ink-3", "accent") for ground in SURFACES
+] + [
     ("accent-ink", "accent"),
+    ("accent-ink", "accent-strong"),
     ("danger", "surface"),
     ("danger", "surface-2"),
     ("danger", "danger-soft"),
@@ -152,10 +147,9 @@ def test_the_palette_is_readable_in_both_themes(assets, theme):
     for text, ground in READABLE_TEXT:
         ratio = contrast(colours[text][theme], colours[ground][theme])
         assert ratio >= 4.5, f"{text} on {ground} is {ratio:.2f} to 1"
-    # 占位符、时间戳
-    for ground in ("canvas", "surface", "surface-2", "accent-soft"):  # placeholders, timestamps
-        ratio = contrast(colours["ink-3"][theme], colours[ground][theme])
-        assert ratio >= 4.0, f"ink-3 on {ground} is {ratio:.2f} to 1"
+    for ground in SURFACES:
+        ratio = contrast(colours["focus"][theme], colours[ground][theme])
+        assert ratio >= 3.0, f"focus on {ground} is {ratio:.2f} to 1"
     # 叶子永远不是文字，但它必须被看到
     for ground in ("canvas", "surface"):  # the leaf is never text, but it has to be seen
         ratio = contrast(colours["leaf"][theme], colours[ground][theme])
@@ -164,7 +158,7 @@ def test_the_palette_is_readable_in_both_themes(assets, theme):
 
 def test_the_icon_tile_keeps_its_mark_readable(assets):
     tokens = stylesheet(assets, "tokens.css")
-    tile = dict(re.findall(r"^  --(tile-[\w-]+): (#[0-9a-fA-F]{6});", tokens, re.M))
+    tile = dict(re.findall(r"--(tile-[\w-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", tokens))
     # 在两个主题里都是深色，所以一项检查就够了
     for ground in ("tile-from", "tile-via", "tile-to"):  # dark in both themes, so one check does
         for mark in ("tile-ink", "tile-leaf"):
@@ -176,16 +170,14 @@ def test_a_browser_without_light_dark_gets_exactly_the_light_theme(assets):
     tokens = stylesheet(assets, "tokens.css")
     colours = palette(tokens)
     plain = dict(
-        re.findall(
-            r"^  --([\w-]+): (#[0-9a-fA-F]{3,6});", tokens[: tokens.index("@supports")], re.M
-        )
+        re.findall(r"--([\w-]+)\s*:\s*(#[0-9a-fA-F]{3,6})\s*;", tokens[: tokens.index("@supports")])
     )
     assert plain, "the fallback palette is missing"
+    assert colours.keys() <= plain.keys(), colours.keys() - plain.keys()
     for name, (light, _dark) in colours.items():
-        if name in plain:
-            assert rgb(plain[name]) == light, (
-                f"--{name} falls back to a colour the light theme does not use"
-            )
+        assert rgb(plain[name]) == light, (
+            f"--{name} falls back to a colour the light theme does not use"
+        )
 
 
 def styles_of(assets) -> dict[str, str]:
@@ -255,7 +247,7 @@ def rules_of(text: str) -> list[tuple[str, str]]:
             depth += {"{": 1, "}": -1}.get(text[end], 0)
             end += 1
         body = text[start + 1 : end - 1]
-        if selector.startswith(("@media", "@supports")):
+        if selector.startswith(("@media", "@supports", "@container", "@layer")):
             found.extend(rules_of(body))
         elif not selector.startswith("@"):
             found.append((selector, body))
@@ -322,11 +314,23 @@ def test_motion_is_never_forced_on_people_who_asked_for_less(assets):
         if not name.endswith(".css"):
             continue
         text = asset.body.decode()
+        assert not re.search(r"animation(?:-iteration-count)?\s*:[^;{}]*\binfinite\b", text), name
         for match in re.finditer(r"@view-transition", text):
             before = text[: match.start()]
             assert "(prefers-reduced-motion: no-preference)" in before[before.rindex("@media") :], (
                 f"{name}: cross-page transitions are only for people who welcome motion"
             )
+
+
+def test_both_pages_share_keyboard_focus_touch_targets_and_safe_areas(assets):
+    tokens = styles_of(assets)["tokens.css"]
+    assert re.search(r":focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus\)", tokens)
+    assert "(forced-colors: active)" in tokens and "(prefers-contrast: more)" in tokens
+    for edge in ("left", "right", "top", "bottom"):
+        assert f"env(safe-area-inset-{edge}" in tokens
+    assert re.search(r"--control-h:\s*max\(44px,\s*[\d.]+rem\)", tokens)
+    durations = dict(re.findall(r"--t-(fast|base|slow):\s*(\d+)ms", tokens))
+    assert 120 <= int(durations["fast"]) <= int(durations["base"]) <= int(durations["slow"]) <= 220
 
 
 def test_the_narrow_drawer_keeps_horizontal_drags_for_itself(assets):
@@ -372,8 +376,11 @@ def test_the_page_is_made_of_exactly_the_expected_files(assets):
         "markdown-parser.js",
         "md.js",
         "media.js",
+        "obsidian.css",
+        "obsidian.js",
         "orchestration.css",
         "orchestration.js",
+        "pairing-swifts.webp",
         "product-shell.css",
         "product-shell.js",
         "query.js",
@@ -390,15 +397,41 @@ def test_the_page_is_made_of_exactly_the_expected_files(assets):
     ]
 
 
-def test_every_file_the_page_asks_for_is_served(assets):
+@pytest.mark.parametrize("name", ["index.html", "workbench.html"])
+def test_every_file_the_page_asks_for_is_served(assets, name):
     found, _ = assets
-    page = page_of(assets)
+    page = Page(found[name].body.decode())
     wanted = [a["href"] for a in page.named("link") if a.get("href")]
     wanted += [a["src"] for a in page.named("script") if a.get("src")]
     assert len(wanted) >= 5
     for url in wanted:
-        assert url.startswith("/"), f"{url} is not on this origin"
+        assert url.startswith("/") and not url.startswith("//"), f"{url} is not on this origin"
         assert url_to_name(url) in found, f"{url} is not served"
+
+
+@pytest.mark.parametrize("name", ["index.html", "workbench.html"])
+def test_both_entry_points_share_the_theme_and_allow_phone_zoom(assets, name):
+    page = Page(assets[0][name].body.decode())
+    fields = page.named("meta")
+    [viewport] = [item["content"] for item in fields if item.get("name") == "viewport"]
+    options = dict(part.strip().split("=", 1) for part in viewport.split(","))
+    assert options["width"] == "device-width" and options["viewport-fit"] == "cover"
+    assert float(options["initial-scale"]) == 1
+    assert options.get("user-scalable", "yes").lower() in {"yes", "1"}
+    assert "maximum-scale" not in options
+    [scheme] = [item["content"] for item in fields if item.get("name") == "color-scheme"]
+    assert set(scheme.split()) == {"light", "dark"}
+    canvas = palette(stylesheet(assets, "tokens.css"))["canvas"]
+    for theme, expected in zip(("light", "dark"), canvas, strict=True):
+        [colour] = [
+            item["content"]
+            for item in fields
+            if item.get("name") == "theme-color"
+            and re.fullmatch(rf"\(prefers-color-scheme:\s*{theme}\)", item.get("media", ""))
+        ]
+        assert rgb(colour) == expected
+    ids = [attrs["id"] for _, attrs in page.tags if "id" in attrs]
+    assert all(ids) and len(ids) == len(set(ids))
 
 
 def test_every_script_the_page_imports_is_served(assets):
@@ -413,34 +446,77 @@ def test_every_script_the_page_imports_is_served(assets):
     assert imports >= 5
 
 
+def shell_urls(assets) -> list[str]:
+    source = assets[0]["sw.js"].body.decode()
+    shell = re.search(r"const SHELL = \[(.*?)\];", source, re.S).group(1)
+    return re.findall(r"""["'`]([^"'`]+)["'`]""", shell)
+
+
 def test_the_service_worker_keeps_only_files_that_exist(assets):
     found, _ = assets
-    source = found["sw.js"].body.decode()
-    shell = re.search(r"const SHELL = \[(.*?)\];", source, re.S).group(1)
-    urls = re.findall(r"""["`]([^"`]+)["`]""", shell)
+    urls = shell_urls(assets)
     assert "/" in urls and len(urls) >= 8
+    assert len(urls) == len(set(urls))
     for url in urls:
+        assert "#" not in url and ("?" not in url or url.split("?", 1)[1] == "v=${VERSION}")
         assert url_to_name(url.replace("${VERSION}", "x")) in found, url
 
 
 def test_the_service_worker_keeps_every_script_the_page_needs_to_start(assets):
     found, _ = assets
-    kept = {
-        url_to_name(u.replace("${VERSION}", "x"))
-        for u in re.findall(r"""["`](/[^"`]*)["`]""", found["sw.js"].body.decode())
-    }
+    kept = {url_to_name(url) for url in shell_urls(assets)}
     needed = {name for name in found if name.endswith(".js") and name != "sw.js"}
     assert needed <= kept
+
+
+def test_offline_shell_includes_both_pages_their_styles_and_every_installed_icon(assets):
+    found, _ = assets
+    cached = {url_to_name(url) for url in shell_urls(assets)}
+    needed = {"index.html", "workbench.html", "manifest.webmanifest"}
+    for name in ("index.html", "workbench.html"):
+        page = Page(found[name].body.decode())
+        needed.update(url_to_name(tag["href"]) for tag in page.named("link") if "href" in tag)
+    manifest = json.loads(found["manifest.webmanifest"].body)
+    needed.update(url_to_name(icon["src"]) for icon in manifest["icons"])
+    assert None not in cached and None not in needed
+    assert needed <= cached, needed - cached
+
+
+def test_note_tools_only_cache_public_assets_and_use_the_same_origin_api(assets):
+    found, _ = assets
+    cached = {url_to_name(url) for url in shell_urls(assets)}
+    assert {"obsidian.js", "obsidian.css"} <= cached
+    source = COMMENTS.sub(" ", found["obsidian.js"].body.decode())
+    assert "/api/v3/obsidian" in source
+    assert not re.search(r"\b(?:fetch|EventSource|WebSocket|sendBeacon|setInterval)\s*\(", source)
+    # The expandable setup guide may name three deployment settings. Never accept their
+    # values, a key/value mapping, or a way to collect credentials in the browser.
+    # 展开的接入说明可列出三个部署变量名。网页不接收变量值、键值映射或凭据。
+    prefix = "PA_OBSIDIAN_REMOTE_"
+    names = re.findall(r"""(["'])(PA_OBSIDIAN_REMOTE_(?:URL|TOKEN|FOLDER))\1(?!\s*[:+=])""", source)
+    assert len(names) == source.upper().count(prefix)
+    if names:
+        assert sorted(name for _, name in names) == [
+            prefix + key for key in ("FOLDER", "TOKEN", "URL")
+        ]
+    assert not re.search(r"\bAuthorization\b|\bBearer\s", source, re.I)
+    assert not re.search(r"/api/v3/obsidian[^\s\"`']*\?", source)
+    assert "obsidian.js" in found["workbench.js"].body.decode()
+    assert "obsidian.css" in found["workbench.html"].body.decode()
 
 
 def test_the_manifest_is_valid_and_its_icons_are_real_pictures_of_the_size_it_claims(assets):
     found, _ = assets
     manifest = json.loads(found["manifest.webmanifest"].body)
     assert manifest["display"] == "standalone" and manifest["start_url"] == "/"
+    assert manifest["id"] == manifest["scope"] == "/"
+    light = palette(stylesheet(assets, "tokens.css"))["canvas"][0]
+    assert rgb(manifest["theme_color"]) == rgb(manifest["background_color"]) == light
     assert manifest["name"] == manifest["short_name"] == "栖序"
     purposes = {(i["sizes"], i.get("purpose")) for i in manifest["icons"]}
     assert {("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")} <= purposes
     for icon in manifest["icons"]:
+        assert icon["type"] == "image/png"
         body = found[url_to_name(icon["src"])].body
         assert body[:8] == b"\x89PNG\r\n\x1a\n"
         width, height = struct.unpack(">II", body[16:24])
@@ -449,9 +525,71 @@ def test_the_manifest_is_valid_and_its_icons_are_real_pictures_of_the_size_it_cl
 
 def test_the_home_screen_icon_for_ios_is_a_180_pixel_picture(assets):
     found, _ = assets
-    link = next(a for a in page_of(assets).named("link") if a.get("rel") == "apple-touch-icon")
+    page = page_of(assets)
+    metadata = {tag.get("name"): tag.get("content") for tag in page.named("meta")}
+    assert metadata["apple-mobile-web-app-capable"] == metadata["mobile-web-app-capable"] == "yes"
+    assert metadata["apple-mobile-web-app-title"] == "栖序"
+    assert [tag.get("href") for tag in page.named("link") if tag.get("rel") == "manifest"] == [
+        "/manifest.webmanifest"
+    ]
+    link = next(a for a in page.named("link") if a.get("rel") == "apple-touch-icon")
     body = found[url_to_name(link["href"])].body
     assert body[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack(">II", body[16:24]) == (180, 180)
+
+
+def png_chunks(body: bytes) -> list[tuple[bytes, bytes]]:
+    assert body[:8] == b"\x89PNG\r\n\x1a\n"
+    offset = 8
+    chunks = []
+    while offset < len(body):
+        length, kind = struct.unpack_from(">I4s", body, offset)
+        end = offset + 8 + length
+        assert kind in {b"IHDR", b"IDAT", b"IEND"}, "unexpected PNG metadata or extension"
+        assert zlib.crc32(body[offset + 4 : end]) == struct.unpack_from(">I", body, end)[0]
+        chunks.append((kind, body[offset + 8 : end]))
+        offset = end + 4
+    assert chunks[0][0] == b"IHDR" and chunks[-1] == (b"IEND", b"")
+    assert len(chunks) >= 3 and all(kind == b"IDAT" for kind, _ in chunks[1:-1])
+    return chunks
+
+
+def test_pairing_art_is_a_small_transparent_image_loaded_only_on_demand(assets, make_app):
+    found, _ = assets
+    name = "pairing-swifts.webp"
+    art = found[name]
+    assert art.content_type == "image/webp" and len(art.body) <= 120 * 1024
+    client = Web(make_app()).client
+    response = client.get(f"/static/{name}")
+    assert response.status_code == 200 and response.content == art.body
+    assert response.headers["content-type"] == art.content_type
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert client.get(f"/static/{name}", headers={"If-None-Match": art.etag}).status_code == 304
+    # A single still frame with transparency, no EXIF, profile, XMP or trailing data.
+    # 单张透明静帧，不携带 EXIF、颜色配置、XMP 或尾部数据。
+    body = response.content
+    assert struct.unpack_from("<4sI4s", body) == (b"RIFF", len(body) - 8, b"WEBP")
+    offset = 12
+    chunks = []
+    while offset < len(body):
+        kind, size = struct.unpack_from("<4sI", body, offset)
+        assert size > 0
+        chunks.append((kind, body[offset + 8 : offset + 8 + size]))
+        offset += 8 + size + (size % 2)
+    assert offset == len(body)
+    assert [kind for kind, _ in chunks] == [b"VP8X", b"ALPH", b"VP8 "]
+    header, frame = chunks[0][1], chunks[-1][1]
+    assert len(header) == 10 and header[:4] == b"\x10\0\0\0"
+    assert all(int.from_bytes(header[i : i + 3], "little") + 1 == 720 for i in (4, 7))
+    assert frame[3:6] == b"\x9d\x01\x2a" and struct.unpack_from("<HH", frame, 6) == (720, 720)
+    assert name not in {url_to_name(url) for url in shell_urls(assets)}
+    for path, asset in found.items():
+        if path.endswith((".html", ".css", ".webmanifest")):
+            assert name not in asset.body.decode(), f"{path} loads the pairing art for everyone"
+    for path in ("app.js", "workbench.js"):
+        assert f"/static/{name}" in found[path].body.decode()
+    page = Page(found["workbench.html"].body.decode())
+    [image] = [item for item in page.named("img") if item.get("id") == "login-swifts"]
+    assert image.get("alt") == "" and "src" not in image
 
 
 def test_the_png_icons_are_what_the_script_draws_from_the_svg():
@@ -465,13 +603,7 @@ def test_the_png_icons_are_what_the_script_draws_from_the_svg():
     spec.loader.exec_module(drawing)
 
     def pixels(body: bytes) -> bytes:
-        data, offset = b"", 8
-        while offset < len(body):
-            (length,) = struct.unpack(">I", body[offset : offset + 4])
-            if body[offset + 4 : offset + 8] == b"IDAT":
-                data += body[offset + 8 : offset + 8 + length]
-            offset += 12 + length
-        return zlib.decompress(data)
+        return zlib.decompress(b"".join(data for kind, data in png_chunks(body) if kind == b"IDAT"))
 
     for name, size, bleed in drawing.ICONS:
         drawn = drawing.render(STATIC_DIR / "icon.svg", size, bleed=bleed)
@@ -503,13 +635,20 @@ def test_served_types_match_the_files(assets):
 
 # ---- the page obeys its own security policy ------------------------------------------------------------
 # ---- 页面遵守它自己的安全策略 ----
-def test_the_page_has_no_inline_script_style_or_event_handler_for_the_policy_to_forbid(assets):
-    page = page_of(assets)
+@pytest.mark.parametrize("name", ["index.html", "workbench.html"])
+def test_the_page_has_no_inline_script_style_or_event_handler_for_the_policy_to_forbid(
+    assets, name
+):
+    page = Page(assets[0][name].body.decode())
     scripts = page.named("script")
     assert [s.get("type") for s in scripts] == ["module"] and all(s.get("src") for s in scripts)
     assert not page.script_text.strip()
     assert not page.named("style") and not page.named("iframe") and not page.named("object")
-    assert not page.named("embed") and not page.named("form") and not page.named("base")
+    assert not page.named("embed") and not page.named("base")
+    if name == "index.html":
+        assert not page.named("form")
+    else:
+        assert not any(form.get("action") for form in page.named("form"))
     for tag, attrs in page.tags:
         for name, value in attrs.items():
             assert not name.startswith("on"), f"<{tag} {name}>"
@@ -563,25 +702,7 @@ FORBIDDEN_CODE = [
 ]
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "api.js",
-        "app.js",
-        "assistant.js",
-        "format.js",
-        "md.js",
-        "markdown-parser.js",
-        "media.js",
-        "product-shell.js",
-        "query.js",
-        "sheet.js",
-        "store.js",
-        "sw.js",
-        "task-model.js",
-        "workbench.js",
-    ],
-)
+@pytest.mark.parametrize("name", SCRIPTS)
 def test_the_scripts_never_turn_text_into_markup_or_code(assets, name):
     code = COMMENTS.sub(" ", assets[0][name].body.decode())
     if name == "markdown-parser.js":
@@ -607,19 +728,26 @@ def test_bundled_adapters_are_complete_browser_modules(assets):
 
 
 def test_the_page_keeps_nothing_secret_where_a_script_could_read_it(assets):
-    # The session lives in an HttpOnly cookie. The only thing the page stores is the colour theme.
-    # 会话存在一个 HttpOnly 的 cookie 里。页面存储的唯一东西，是颜色主题。
-    code = "".join(
-        COMMENTS.sub(" ", a.body.decode()) for n, a in assets[0].items() if n.endswith(".js")
+    # Only appearance and panel state may survive a session. Check optional chaining and
+    # named constants as well so that adding a new key cannot silently bypass this check.
+    # 只有外观和面板状态可以跨会话保留。可选链和具名常量也要查，以免新键被漏掉。
+    allowed = {
+        "app.js": {"pa-theme"},
+        "product-shell.js": {"pa-theme", "pa-navigation"},
+        "chat-layout.js": {"pa-tasks-panel"},
+    }
+    access = re.compile(
+        r"""\blocalStorage\??\.(?:set|get|remove)Item\(\s*["']([^"']+)["']\s*[,)]"""
     )
-    keys = set(
-        re.findall(
-            r"""(?:localStorage|sessionStorage)\.(?:set|get|remove)Item\(\s*["']([^"']+)["']""",
-            code,
-        )
-    )
-    assert keys == {"pa-theme"}
-    assert "document.cookie" not in code and "indexedDB" not in code
+    for name in SCRIPTS:
+        code = COMMENTS.sub(" ", assets[0][name].body.decode())
+        assert not re.search(r"document\.cookie|\b(?:indexedDB|sessionStorage)\b", code), name
+        if name == "chat-layout.js":
+            [key] = re.findall(r"""\bconst STORE_KEY\s*=\s*["']([^"']+)["']""", code)
+            code = re.sub(r"\bSTORE_KEY\b", json.dumps(key), code)
+        keys = access.findall(code)
+        assert len(keys) == len(re.findall(r"\blocalStorage\b", code)), name
+        assert set(keys) == allowed.get(name, set()), name
 
 
 # ---- the agent's name cannot break out of the page or its manifest ----------------------------------------
@@ -733,22 +861,7 @@ needs_node = pytest.mark.skipif(
 
 
 @needs_node
-@pytest.mark.parametrize(
-    "name",
-    [
-        "api.js",
-        "app.js",
-        "assistant.js",
-        "format.js",
-        "md.js",
-        "media.js",
-        "product-shell.js",
-        "sheet.js",
-        "store.js",
-        "sw.js",
-        "task-model.js",
-    ],
-)
+@pytest.mark.parametrize("name", SCRIPTS)
 def test_every_script_parses(name):
     result = subprocess.run(
         ["node", "--check", str(STATIC_DIR / name)], capture_output=True, text=True, check=False

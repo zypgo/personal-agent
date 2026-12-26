@@ -323,7 +323,12 @@ def build_app(
     if os.environ.get("PA_CONTROL_ONLY") == "1":
         cfg = cfg.model_copy(update={"tools": cfg.tools.model_copy(update={"shell": False})})
     register_secret_envs(
-        [cfg.model.api_key_env, cfg.media.transcribe_api_key_env or cfg.model.api_key_env]
+        [
+            cfg.model.api_key_env,
+            cfg.media.transcribe_api_key_env or cfg.model.api_key_env,
+            "PA_OBSIDIAN_REMOTE_URL",
+            "PA_OBSIDIAN_REMOTE_TOKEN",
+        ]
     )
     clock = clock or SystemClock()
     database = db or open_database(paths.db_file)
@@ -476,4 +481,9 @@ def build_app(
 
         app.collaboration = SpaceManager(app)
         app.budget.instance_guard = app.collaboration.check_instance_budget
+        # Child spaces, background workers and ordinary installations need no remote tool.
+        if os.environ.get("PA_OBSIDIAN_REMOTE_AGENT") == "ask":
+            from personal_agent.obsidian.cloud_tool import register_remote
+
+            register_remote(app)
     return app

@@ -5,7 +5,9 @@ import { runInNewContext } from "node:vm";
 import { FakeElement, FakeText, elements, toHtml } from "./fake_dom.mjs";
 import { createChatAssignments } from "../../src/personal_agent/channels/web/static/assistant.js";
 import { Store } from "../../src/personal_agent/channels/web/static/store.js";
-import { parsePairing } from "../../src/personal_agent/channels/web/static/format.js";
+import { recentQuestions } from "../../src/personal_agent/channels/web/static/chat-layout.js";
+import { applyProductTheme, createProductIcon } from "../../src/personal_agent/channels/web/static/product-shell.js";
+import { commandHints, expiresIn, parsePairing } from "../../src/personal_agent/channels/web/static/format.js";
 
 // The chat page when the conversation is shared: what a person is told when their access changes,
 // what a visitor can do, and how what other people said is shown. The real page script runs here,
@@ -34,6 +36,9 @@ class Element extends FakeElement {
   querySelector(selector) { return elements(this).find(item => item.tagName === selector.toUpperCase()) || null; }
   querySelectorAll(selector) { return selector === "button" ? elements(this).filter(item => item.tagName === "BUTTON") : []; }
   focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  get id() { return this.getAttribute("id") || ""; }
+  set id(value) { this.setAttribute("id", value); }
+  removeAttribute(key) { this.attrs.delete(key); }
   get isConnected() { return this.root === true || Boolean(this.parentElement?.isConnected); }
 }
 
@@ -73,11 +78,11 @@ function chat({ search = "", hash = "", respond = async () => ({}), whoami = asy
   const context = {
     document, window, location, history, navigator: {}, URL, URLSearchParams, FormData, AbortController, Store,
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
-    createChatAssignments, onAccessLost() {}, invalidateRequests() {}, setRequestContext() {}, scopedURL: path => path,
+    createChatAssignments, createProductIcon, applyProductTheme, recentQuestions, toolLabel: name => name, onAccessLost() {}, invalidateRequests() {}, setRequestContext() {}, scopedURL: path => path,
     whoAmI: async (...args) => { asked.push(args); return await whoami(...args); },
     api: async (path, options) => { calls.push({ path, options }); return await respond(path, options); },
     createAgentMark: () => new Element("span"), renderMarkdown: (_doc, text) => Object.assign(new Element("p"), { textContent: text }),
-    clockTime: () => "12:00", commandHints: () => [], canRecord: () => false, newClientId: () => "client-a", parsePairing,
+    clockTime: () => "12:00", commandHints, expiresIn, canRecord: () => false, newClientId: () => "client-a", parsePairing,
     pageTitle: (agent, unread = 0) => (unread ? `(${unread}) ` : "") + agent, matchMedia: () => ({ matches: false }), localStorage: { getItem() { return null; } },
     record: async () => null, audioDuration: async () => 1, shrinkImage: async file => file,
     toasts, contexts, streams, shown,
@@ -85,10 +90,16 @@ function chat({ search = "", hash = "", respond = async () => ({}), whoami = asy
   runInNewContext(source + `
     toast = (message, options = {}) => toasts.push({ message, error: Boolean(options.error) });
     renderLog = () => {};
+    const moveToBottom = scrollToBottom;
     scrollToBottom = () => {};
     showChat = async notice => shown.push({notice, principal:session.principal_id});
     globalThis.page = {
       lostAccess, recheckAccess, showLeft, start, welcomeJoin, applyRole, loadAssistantSpaces, loadPeople, turnNode, turnSignature, speakerOf, sameGroup, avatarFor, onTurn, deliver, submit, decide, addFiles,
+      writeTurn, approvalNode, pauseFollowing, onScroll, renderFollowing, goLatest, loadEarlier,
+      restoreScroll() { scrollToBottom = moveToBottom; },
+      working(value) { store.setWorking(value); },
+      get turnCount() { return store.order.length; },
+      addTurns: rows => store.addTurns(rows),
       get ui() { return ui; }, get live() { return live; }, get pending() { return store.pending; }, get unread() { return unread; },
       attach() {
         session = { agent: "产品研究", principal_id: "me", features: { images: true, voice: true, max_images: 2, max_image_bytes: 8000000, max_voice_bytes: 10000000, voice_seconds: 60 } };
@@ -482,4 +493,255 @@ test("while the page is in the background, what others say counts as unread and 
   c.page.onTurn(said(2, "me")); assert.equal(c.page.unread, 1);
   c.page.onTurn(reply(3)); assert.equal(c.page.unread, 2);
   assert.equal(c.document.title, "(2) 产品研究");
+});
+
+test("a suffix slash offers only local delegation, keeps the goal and never queues a chat message", async () => {
+  const c = chat({ respond: async path => path === "/api/v3/me" ? account("member") : { members } });
+  const { composer } = c.page.attach();
+  await c.page.loadAssistantSpaces();
+  const { input, hints } = composer, opened = [];
+  composer.assignments.open = (kind, opener) => opened.push([kind, input.value, opener === input]);
+  input.value = "请核对表格 /"; await input.fire("input");
+  assert.equal(hints.hidden, false);
+  assert.deepEqual(hints.children.map(node => node.textContent), ["/single指定助手", "/swarmSwarm 并行协作"]);
+  assert.equal(input.getAttribute("aria-activedescendant"), "hint-0");
+  await input.fire("keydown", { key: "ArrowDown" });
+  assert.equal(input.getAttribute("aria-activedescendant"), "hint-1");
+  await input.fire("keydown", { key: "Enter", keyCode: 229 });
+  await input.fire("keydown", { key: "Enter", isComposing: true });
+  assert.equal(opened.length, 0);
+  await input.fire("keydown", { key: "Enter" });
+  assert.deepEqual(opened, [["swarm", "请核对表格", true]]);
+  assert.equal(hints.hidden, true);
+  assert.equal(input.value, "请核对表格");
+  input.value = "整理资料 /si";
+  await input.fire("input");
+  await hints.children[0].fire("click");
+  assert.deepEqual(opened[1], ["single", "整理资料", true]);
+  for (const text of ["/single 复核\n摘要", "复核\n摘要 /single", "/SWARM 复核\n摘要"]) {
+    input.value = text; await c.page.submit();
+    assert.equal(input.value, "复核\n摘要");
+  }
+  assert.equal(opened.length, 5);
+  assert.equal(c.calls.filter(call => call.path === "/api/messages").length, 0);
+  assert.equal(c.page.pending.length, 0);
+});
+
+test("a stale or dismissed choice never opens a delegation editor", async () => {
+  const c = chat({ respond: async () => account("owner", [PERSONAL], PERSONAL.id) });
+  const { composer } = c.page.attach(), { input, hints } = composer;
+  input.value = "/swarm 讨论提纲";
+  await c.page.submit();
+  assert.equal(c.page.pending.length, 0);
+  assert.equal(input.value, "/swarm 讨论提纲");
+  assert.match(c.toasts.at(-1).message, /权限/);
+  await c.page.loadAssistantSpaces();
+  let opened = 0;
+  composer.assignments.open = () => { opened++; };
+  input.value = "讨论提纲 /"; await input.fire("input");
+  const stale = hints.children[0];
+  await input.fire("keydown", { key: "Escape" });
+  assert.equal(hints.hidden, true);
+  await stale.fire("click");
+  assert.equal(input.value, "讨论提纲 /");
+  await input.fire("input");
+  const before = hints.children[0];
+  c.page.applyRole("viewer");
+  await before.fire("click");
+  assert.equal(opened, 0);
+  assert.equal(c.calls.filter(call => call.path === "/api/messages").length, 0);
+});
+
+test("quoting and reusing text preserve the pending draft and attachments without sending", () => {
+  const c = chat(), view = c.page.attach();
+  const { input, files } = view.composer;
+  const node = c.document.createElement("button");
+  const log = c.document.createElement("div");
+  log.append(node); view.log = log;
+  node.closest = () => null;
+  const mine = said(1, "me", "明天要带什么？");
+  const source = reply(2, "提纲\n录音笔");
+  const file = { name: "draft.png" }; files.push(file);
+  input.value = "已有草稿";
+  c.page.writeTurn(node, source, true);
+  assert.equal(input.value, "已有草稿\n> 提纲\n> 录音笔\n\n");
+  c.page.writeTurn(node, mine, false);
+  assert.ok(input.value.endsWith("\n明天要带什么？"));
+  const before = input.value;
+  for (const turn of [source, said(3, "bob"), said(4, ""), said(5, "me", "/approve 9"),
+    said(6, "me", "转发", { meta: { principal_id: "me", forwarded: true } })]) c.page.writeTurn(node, turn, false);
+  assert.equal(input.value, before);
+  const fragment = c.document.createElement("span");
+  node.closest = () => ({ querySelector: () => fragment });
+  c.document.getSelection = () => ({ anchorNode: fragment, focusNode: fragment, toString: () => "录音笔" });
+  c.page.writeTurn(node, source, true);
+  assert.equal(input.value, before + "\n> 录音笔\n\n");
+  c.page.applyRole("viewer");
+  c.page.writeTurn(node, mine, true);
+  c.page.applyRole("member");
+  node.remove();
+  c.page.writeTurn(node, mine, true);
+  assert.equal(input.value, before + "\n> 录音笔\n\n");
+  assert.equal(files[0], file);
+  assert.equal(c.calls.length, 0);
+});
+
+test("a request without a receipt waits for an explicit retry using its original client id", async () => {
+  let finish;
+  const c = chat({ respond: async (path, request) => {
+    assert.equal(path, "/api/messages");
+    assert.equal(request.form.get("client_id"), "client-a");
+    if (!finish && c.calls.length === 1) throw refused(503);
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const { composer } = c.page.attach();
+  composer.input.value = "原消息";
+  await c.page.submit();
+  const entry = c.page.pending[0];
+  assert.equal(entry.unknown, true);
+  assert.match(entry.error, /结果未知/);
+  assert.equal(c.calls.length, 1);
+  composer.input.value = "另一份草稿";
+  const retry = c.page.deliver(entry);
+  await c.page.deliver(entry);
+  assert.equal(c.calls.length, 2);
+  assert.equal(c.calls[1].options.form.get("text"), "原消息");
+  finish({ status: "duplicate", turn: null });
+  await retry;
+  assert.equal(c.page.pending.length, 0);
+  assert.equal(composer.input.value, "另一份草稿");
+});
+
+test("a pending operation is actionable only for the owner and never after a role change", async () => {
+  const c = chat(), view = c.page.attach();
+  const snapshot = { id: 12, tool: "write", summary: "会议记录", status: "pending", expires_at: Date.now() / 1000 + 600 };
+  c.page.applyRole("owner");
+  const original = c.page.approvalNode(snapshot);
+  assert.equal(original.querySelectorAll("button").length, 2);
+  for (const role of ["member", "viewer"]) {
+    c.page.applyRole(role);
+    const now = c.page.approvalNode(snapshot);
+    assert.equal(now.querySelectorAll("button").length, 0);
+    assert.match(now.textContent, /项目负责人/);
+    await c.page.decide(snapshot, "approve", original);
+  }
+  assert.equal(view.composer.readOnly, true);
+  assert.equal(c.calls.length, 0);
+});
+
+test("an unverified workspace never enables writing or publishes another account in the menu", async () => {
+  for (const result of [null, {}, account("unknown"), { ...account("owner"), space_id: "different" },
+    { ...account("owner"), principal: { id: "other", display_name: "Private Other" } }]) {
+    const c = chat({ search: "?space=space-p", respond: async () => result });
+    const view = c.page.attach();
+    await c.page.loadAssistantSpaces();
+    assert.ok(!c.page.ui || view.composer.readOnly);
+    assert.equal(c.contexts.length, 0);
+    assert.ok(view.composer.assignments.element.hidden);
+    assert.doesNotMatch(c.document.title, /产品研究|Private Other/);
+  }
+});
+
+test("an old recent-question callback loses access immediately on 403 and never follows a new identity", async () => {
+  let finish;
+  const c = chat({ respond: async () => account("owner", [PERSONAL], PERSONAL.id),
+    whoami: () => new Promise(resolve => { finish = resolve; }) });
+  const view = c.page.attach();
+  c.page.addTurns([said(7, "me", "需要核对什么？")]);
+  view.shell.setRecent = list => { view.recent = list; };
+  await c.page.loadAssistantSpaces();
+  assert.equal(view.recent.length, 1);
+  const jump = view.recent[0].run;
+  c.page.lostAccess(403);
+  assert.equal(view.recent.length, 0);
+  assert.equal(view.composer.readOnly, true);
+  assert.equal(c.document.title, "栖序");
+  jump();
+  finish({ principal: { id: "different" } });
+  await settle();
+  assert.equal(c.page.ui, null);
+  assert.equal(view.recent.length, 0);
+  jump();
+  assert.equal(c.document.title, "栖序");
+});
+
+test("a paused reply stays put and only resuming moves to the new end", () => {
+  const c = chat(), view = c.page.attach(), label = c.document.createElement("span");
+  let focused = 0, moved = 0;
+  view.jump = { dataset: {}, querySelector() { return label; } };
+  view.pause = {};
+  view.layout = { show(page) { assert.equal(page, "chat"); } };
+  view.search = { close() {} };
+  Object.assign(view.log, {
+    scrollHeight: 900, scrollTop: 500, clientHeight: 400,
+    focus() { focused++; },
+    scrollTo({ top }) { this.scrollTop = top - this.clientHeight; moved++; },
+  });
+  c.page.restoreScroll();
+  c.page.working(true); c.page.renderFollowing();
+  assert.equal(view.pause.hidden, false);
+  c.page.pauseFollowing();
+  assert.equal(view.pause.hidden, true);
+  assert.equal(view.jump.hidden, false);
+  c.page.onScroll();
+  c.page.onTurn(reply(1, "第一条回复"));
+  c.page.onTurn(reply(2, "第二条回复"));
+  assert.equal(moved, 0);
+  assert.equal(label.textContent, "2 条新消息");
+  view.log.scrollHeight = 1100;
+  c.document.activeElement = view.jump;
+  c.page.goLatest(false);
+  assert.equal(view.jump.hidden, true);
+  assert.equal(view.log.scrollTop, 700);
+  assert.equal(moved, 1);
+  assert.equal(focused, 1);
+  view.log.scrollTop = 500; c.page.onScroll();
+  assert.equal(label.textContent, "回到最新");
+  assert.equal(view.jump.hidden, false);
+  view.log.scrollTop = 695; c.page.onScroll();
+  assert.equal(view.jump.hidden, true);
+});
+
+test("loading earlier turns compensates for their height once and ignores an obsolete permission epoch", async () => {
+  let finish;
+  const c = chat({ respond: async () => new Promise(resolve => { finish = resolve; }) });
+  const view = c.page.attach();
+  view.loadMore = c.document.createElement("button");
+  c.page.addTurns([said(10, "me")]);
+  Object.defineProperty(view.log, "scrollHeight", { get: () => c.page.turnCount * 90 });
+  view.log.scrollTop = 20;
+  const read = c.page.loadEarlier();
+  await c.page.loadEarlier();
+  assert.equal(c.calls.length, 1);
+  assert.equal(c.calls[0].path, "/api/history?limit=40&before=10");
+  finish({ turns: [said(8, "me"), reply(9)], more: true });
+  await read;
+  assert.equal(view.log.scrollTop, 200);
+  assert.equal(view.loadMore.disabled, false);
+  const late = c.page.loadEarlier();
+  view.accessEpoch = 2;
+  finish({ turns: [said(7, "me")], more: false });
+  await late;
+  assert.equal(c.page.turnCount, 3);
+  assert.equal(view.log.scrollTop, 200);
+  assert.equal(view.loadMore.disabled, false);
+});
+
+test("a member can chat but does not get owner-only approval commands", async () => {
+  const c = chat(), { composer } = c.page.attach();
+  c.page.applyRole("member");
+  composer.input.value = "/";
+  await composer.input.fire("input");
+  assert.doesNotMatch(composer.hints.textContent, /\/approve(?!s)|\/deny/);
+  assert.match(composer.hints.textContent, /\/status/);
+  composer.input.value = "/approve 12";
+  await c.page.submit();
+  assert.equal(c.calls.length, 0);
+  assert.equal(composer.input.value, "/approve 12");
+  assert.match(c.toasts.at(-1).message, /项目负责人/);
+  c.page.applyRole("owner");
+  composer.input.value = "/";
+  await composer.input.fire("input");
+  assert.match(composer.hints.textContent, /\/approve/);
+  assert.match(composer.hints.textContent, /\/deny/);
 });

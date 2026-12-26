@@ -18,10 +18,10 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.18.0" src="https://img.shields.io/badge/version-0.18.0-2c5545">
-  <img alt="Python 3.11 以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
-  <img alt="MIT 授權" src="https://img.shields.io/badge/license-MIT-2c5545">
-  <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
+  <img alt="版本 0.19.0" src="https://img.shields.io/badge/version-0.19.0-4549da">
+  <img alt="Python 3.11 以上" src="https://img.shields.io/badge/python-3.11%2B-4549da">
+  <img alt="MIT 授權" src="https://img.shields.io/badge/license-MIT-4549da">
+  <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-4549da">
 </p>
 
 <p align="center">
@@ -75,16 +75,16 @@
 
 | 頁面 | 用來做什麼 |
 | --- | --- |
-| **對話** | 首頁，選單第一項。像平常說話一樣提需求；要你決定的事，在卡片裡點頭、回答或驗收。任務在對話旁邊。 |
-| **任務** | 看助理協作和電腦上的任務；每個任務一條線，等你的排在最前面，完成 24 小時後自動收起，也可以先別提醒；核准計畫、追蹤進度、查看檔案和成果。 |
-| **知識庫** | 搜尋、新增、編輯筆記，查看歷史版本。和 Obsidian 使用同一個資料夾，見[知識庫](docs/KNOWLEDGE_BASE.md)。 |
-| **助理與連線** | 接入和管理 Grok、Muse、你自己的 Agent，設定它們怎麼執行。 |
+| **對話** | 開啟後就能提問、指定助手或安排 Swarm 分工。需要你決定的事會顯示在對話中。 |
+| **任務** | 依任務或助手搜尋，追蹤進度，查看檔案和成果。助手任務預設在結束 24 小時後自動收起。 |
+| **知識庫** | 在[目前空間的知識庫](docs/KNOWLEDGE_BASE.md)搜尋、編輯筆記，查看歷史版本。服務擁有者也能在個人空間選擇 Obsidian 來源。 |
+| **助手與連線** | 依名稱或連線編號搜尋，點「交辦」開啟草稿。可以管理 Grok、Muse、Codex、Cursor 和自建助理的接單方式。 |
 | **專案與成員** | 建立專案、邀請成員、設定權限。 |
 | **裝置與帳號** | 管理執行任務的電腦、已登入的裝置、聊天帳號和復原方式。 |
 
-電腦上的選單可以收合，手機上從左邊拉出來。換頁面時，目前所在的空間不變。以前工作台裡的功能都在這些頁面裡，舊的 `/workspace` 網址也還能用。
+按 **⌘K** 或 **Ctrl+K** 開啟「搜尋指令」，在手機上也能從選單開啟。這裡只列出目前頁面可用的操作。換頁後仍在原本的空間，舊的 `/workspace` 網址仍可使用。
 
-**任務在對話旁邊。** 對話裡只留要你決定的事：確認計畫、回答問題、驗收成果、核准執行。任務本身放在旁邊：螢幕夠寬時，是固定在右側、可以收合的面板；手機和窄視窗，則是頂端的第二個分頁，「對話｜任務」。等你的事排在最前面，點「去處理」就回到對話裡那張卡片。任務的成果可以只是一段文字，以 Markdown 排好，點一下就能複製。
+**追蹤任務。** 在對話右側開啟任務面板，窄螢幕則點「任務」分頁。等你處理的事排在前面。點開一項就能核對計畫、回答問題或驗收成果。Swarm 會分別顯示已交回和已驗收的進度。
 
 知識庫、任務、連線這些事，都可以先在聊天裡說。
 
@@ -172,7 +172,7 @@ uv run pa web connect --via tailscale   # 設好私有 HTTPS，並印出一次�
 - [使用指南](docs/PERSONAL_AGENT.md)：打開後怎麼用，卡片怎麼處理。
 - [命令列常用功能](docs/CLI.md)：背景執行、技能和 MCP、Telegram、網頁、Webhook、記憶和做夢、知識庫、launchd、評測、資料庫大小。
 - [知識庫：和 Obsidian 一起用](docs/KNOWLEDGE_BASE.md)：多個助理共用一個資料夾的筆記。
-- [連接 Obsidian](docs/OBSIDIAN.md)：用 Obsidian 官方的命令列和技能，讓栖序用上你的儲存庫。改動要等你點頭。
+- [在 Railway 或桌面使用 Obsidian](docs/OBSIDIAN.md)。Railway 可直接使用持久儲存空間裡的 Markdown 筆記，也能按需存取遠端授權的共用子目錄。遠端預設未設定，連接後預設唯讀。兩個來源不會自動同步。桌面仍可使用官方 CLI。
 - [連接 MCP 伺服器](docs/MCP.md)：跟上 2026-07-28 版協定，支援什麼、OAuth 登入（在瀏覽器裡、在沒有瀏覽器的機器上把位址貼回來、或者 agent 以自己的身分），以及伺服器在執行當中問你的問題。
 - [手機和瀏覽器連線](docs/MOBILE.md)：區域網路、Tailscale、配對和排錯。
 - [釘釘](docs/DINGTALK.md) · [模型、語音和搜尋服務](docs/PROVIDERS.md) · [把檔案傳給你](docs/ARTIFACTS.md)
@@ -189,7 +189,7 @@ uv run pa web connect --via tailscale   # 設好私有 HTTPS，並印出一次�
 
 **設計和調查**
 - [架構設計](docs/ARCHITECTURE.md)：每項功能做到什麼程度，也寫在這裡。
-- [介面設計與互動](docs/DESIGN.md)
+- [產品流程與驗收](docs/PRODUCT_DESIGN.md) · [介面元件與樣式](docs/DESIGN.md)
 - [Anthropic 指南提煉](docs/research/anthropic-guidance.md) · [同類開源專案比較](docs/research/reference-analysis.md) · [參考專案複核](docs/REFERENCE_REVIEW.md)
 - [V3 設計](docs/V3.md) · [0.2.0 設計](docs/V0_2.md)
 

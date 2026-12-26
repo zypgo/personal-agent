@@ -68,6 +68,8 @@ const COPY = {
   unavailable: ["正文暂不可用", "內文暫不可用", "Report unavailable", "本文を表示できません"],
   all: ["全部", "全部", "All", "すべて"],
   needs: ["等你处理", "等你處理", "Needs you", "要対応"],
+  inProgress: ["进行中", "進行中", "In progress", "進行中"],
+  finished: ["已结束", "已結束", "Finished", "終了済み"],
   archived: ["已收起", "已收起", "Archived", "アーカイブ"],
   active: ["进行中", "進行中", "In progress", "進行中"],
   done: ["已结束", "已結束", "Finished", "終了"],
@@ -95,6 +97,16 @@ const COPY = {
   copyFailed: ["复制失败", "複製失敗", "Copy failed", "コピーできませんでした"],
   expand: ["展开", "展開", "Expand", "展開"],
   full: ["展开全文", "展開全文", "Show full text", "全文を表示"],
+  original: ["查看原文", "查看原文", "View source", "原文を表示"],
+  formatted: ["排版阅读", "排版閱讀", "Formatted view", "整形表示"],
+  contents: ["目录", "目錄", "Contents", "目次"],
+  closeReading: ["关闭阅读", "關閉閱讀", "Close reader", "閲覧を終了"],
+  firstContact: ["等待首次连接", "等待首次連線", "No contact yet", "初回接続待ち"],
+  lastContact: ["等待下次响应", "等待下次回應", "Awaiting contact", "応答待ち"],
+  recentResponse: ["刚有响应", "剛有回應", "Recently active", "直近に応答"],
+  disconnected: ["已撤销", "已撤銷", "Revoked", "取消済み"],
+  copyFull: ["复制全文", "複製全文", "Copy full text", "全文をコピー"],
+  selectedText: ["已选中全文，可手动复制。", "已選取全文，可手動複製。", "Full text selected. Copy it manually.", "全文を選択しました。手動でコピーしてください。"],
   fold: ["收起", "收合", "Collapse", "折りたたむ"],
   submittedFile: ["已提交成果文件。", "已提交成果檔案。", "Files submitted.", "成果ファイルを受領しました。"],
   noText: ["助手没有写说明。", "助手未撰寫說明。", "No description provided.", "説明はありません。"],
@@ -192,6 +204,29 @@ const COPY = {
   otherSkills: ["其他能力标识，每行一项", "其他能力識別碼，每行一項", "Other capability IDs, one per line", "その他の能力 ID（1 行に 1 件）"],
   invalidSkills: ["能力标识最多 32 项，费用请从上方选择。", "能力識別碼最多 32 項，費用請從上方選擇。", "Check the IDs (up to 32). Set the cost above.", "能力 ID は 32 件までです。費用は上の欄で選択してください。"],
   compose: ["交办新任务", "交辦新任務", "New task", "タスクを依頼"],
+  findTasks: ["搜索任务或助手", "搜尋任務或助手", "Search tasks or assistants", "タスク・担当を検索"],
+  findAgents: ["搜索助手或连接编号", "搜尋助手或連線編號", "Find an assistant or connection ID", "担当・接続 ID を検索"],
+  noResults: ["没有匹配项", "沒有符合項目", "No results", "該当なし"],
+  resultCount: ["{0} 项匹配", "{0} 項符合", "Results: {0}", "検索結果 {0} 件"],
+  assignTo: ["交办给 {0}", "交辦給 {0}", "Assign to {0}", "{0} に依頼"],
+  assign: ["交办", "交辦", "Assign", "依頼"],
+  manageConnection: ["管理连接", "管理連線", "Manage connection", "接続を管理"],
+  replaceSelection: ["将替换当前指定的助手，保留目标和要求。继续吗？", "將替換目前指定的助手，保留目標和要求。繼續嗎？", "Replace the chosen assistant and keep the brief and instructions?", "目標と指示を残して担当を切り替えますか？"],
+  pickAssistant: ["为{0}选择助手", "為{0}選擇助手", "Select assistant for {0}", "{0} の担当を指定"],
+  closePicker: ["收起助手列表", "收起助手清單", "Close assistant list", "担当一覧を閉じる"],
+  assignedElsewhere: ["已在其他席位", "已在其他席位", "Already on this team", "別の担当に指定済み"],
+  selectConnection: ["选择助手", "選擇助手", "Select assistant", "担当を選択"],
+  taskOptions: ["任务设置", "任務設定", "Task settings", "タスク設定"],
+  costSummary: ["费用{0}", "費用{0}", "Cost: {0}", "費用 {0}"],
+  titleFromGoal: ["默认使用目标首行", "預設使用目標首行", "Defaults to the first line", "既定は目標の 1 行目"],
+  assistantName: ["助手名称", "助手名稱", "Assistant name", "担当名"],
+  assistantKind: ["助手类型", "助手類型", "Assistant type", "種類"],
+  pickupMode: ["领取方式", "領取方式", "Pickup method", "受領方法"],
+  canUse: ["允许谁使用", "允許誰使用", "Who can use this connection", "接続の利用者"],
+  allowedMembers: ["已授权 {0} 位成员使用", "已授權 {0} 位成員使用", "Shared with {0} members", "{0} 人に許可済み"],
+  selfOnly: ["仅自己使用", "僅自己使用", "Only you", "自分のみ"],
+  sharedToYou: ["已授权给你使用", "已授權給你使用", "Shared with you", "あなたと共有中"],
+  clickToEdit: ["编辑连接", "編輯連線", "Edit connection", "接続を編集する"],
   title: ["任务名称", "任務名稱", "Task name", "タスク名"],
   soloBrief: ["任务目标与资料", "任務目標與資料", "Task goal and context", "タスクの目標と資料"],
   brief: ["发给每位助手的目标与资料", "傳給每位助手的目標與資料", "Brief shared with each assistant", "各担当に渡す目標と資料"],
@@ -262,6 +297,7 @@ const COPY = {
   mode: ["协作方式", "協作方式", "Step order", "実行順序"],
   participants: ["选择助手（最多 16 位）", "選擇助手（最多 16 位）", "Choose up to 16 assistants", "担当を選択（16 件まで）"],
   connect: ["连接助手", "連接助手", "Connect an assistant", "アシスタントを接続"],
+  connectCompact: ["连接助手", "連接助手", "Connect an assistant", "接続"],
   moveUp: ["上移", "上移", "Move up", "上へ"],
   handoff: ["验收后将把{0}的成果交给这一步。", "驗收後會將{0}的成果交給這一步。", "Receives the accepted result from {0}.", "{0} の検収済み成果を受け取ります。"],
   handoffAll: ["全部前序验收通过后，接收并汇总各步成果。", "全部前序驗收通過後，接收並彙整各步成果。", "Combines all preceding results after acceptance.", "前の全手順の検収後、成果をまとめます。"],
@@ -332,6 +368,23 @@ const COPY = {
 export function taskText(key, locale = "zh-CN", ...values) {
   if (!Object.hasOwn(COPY, key)) return "";
   return COPY[key][Math.max(0, LANGUAGES.indexOf(locale))].replace(/\{(\d+)\}/g, (_, index) => values[index] ?? "");
+}
+
+// Search only the labels explicitly provided by the current view. Never index a task,
+// an agent object, or a draft wholesale (they can contain private text or credentials).
+// 仅搜索调用方列出的可见标签，不索引整条任务、连接或草稿。
+export function labelMatcher(query) {
+  const normalize = text => text.normalize("NFKC").replace(/\p{Cf}/gu, "").toUpperCase().toLowerCase();
+  const words = normalize(query).trim().split(/\s+/u).filter(Boolean);
+  if (!words.length) return () => true;
+  return (...labels) => {
+    const text = normalize(labels.filter(label => typeof label === "string").join(" "));
+    return words.every(word => text.includes(word));
+  };
+}
+
+export function titleFromGoal(prompt) {
+  return Array.from(prompt.trim().split(/[\r\n]/u, 1)[0].trim()).slice(0, 60).join("");
 }
 
 const NEED = Object.freeze({ approve: "approve", answer: "answer", review_result: "accept", verify_execution: "check", verify_wake: "check" });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deliveryTask, reviewCard, statusCard, swarmTask } from "./delivery-fixtures.mjs";
 import { FakeElement, FakeText, elements, find, toHtml } from "./fake_dom.mjs";
-import { createAssistantCards, createAssistantWelcome, greeting, nativeCardRequest, workspaceRequest } from "../../src/personal_agent/channels/web/static/assistant.js";
+import { createAssistantCards, createAssistantWelcome, createChatAssignments, greeting, nativeCardRequest, workspaceRequest } from "../../src/personal_agent/channels/web/static/assistant.js";
 
 class Element extends FakeElement {
   constructor(tag) { super(tag); this.value = ""; this.disabled = false; this.checked = false; this.hidden = false; this.dataset = {}; }
@@ -19,10 +19,29 @@ class Element extends FakeElement {
   }
   focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }
   contains(other) { return other === this || elements(this).includes(other); }
+  dispatchEvent(event) { this.listeners.get(event.type)?.(event); }
+  querySelector(selector) {
+    if (selector === ".or-suggestions button") {
+      const group = elements(this).find(item => item.className === "or-suggestions");
+      return group && find(group, "button")[0];
+    }
+    return this.querySelectorAll(selector)[0] || null;
+  }
+  querySelectorAll(selector) {
+    if (selector.includes("data-dirty")) return find(this, "form").filter(item => item.dataset.dirty === "1" || item.dataset.busy === "1");
+    return selector === "form" ? find(this, "form") : [];
+  }
+  closest(selector) {
+    for (let node = this; node; node = node.parentElement) {
+      if (node.tagName === selector.toUpperCase() || (selector.includes("[hidden]") && node.hidden) || (selector.includes("[inert]") && node.inert)) return node;
+    }
+    return null;
+  }
   get classList() {
     const names = () => this.className.split(" ").filter(Boolean);
     return {
       add: name => { if (!names().includes(name)) this.className = [...names(), name].join(" "); },
+      toggle: (name, show) => show ? this.classList.add(name) : this.classList.remove(name),
       remove: name => { this.className = names().filter(item => item !== name).join(" "); },
       contains: name => names().includes(name),
     };
@@ -805,6 +824,45 @@ test("leaving the reason box, by Esc or by the way back, puts focus on the butto
   assert.equal(posted(s).length, 0, "and nothing was sent");
 });
 
+test("a retry restores the same unfinished rejection, never a hidden approval or a different attempt", async () => {
+  let offline = false;
+  const model = deliveryTask("awaiting_acceptance");
+  const s = setup({ cards: [reviewCard(model), statusCard(model)],
+    respond: path => offline && path === "/api/assistant/cards" ? Promise.reject(new Error("offline")) : undefined });
+  await s.ui.refresh();
+  const first = cardOf(s, "agent_result"), detail = button(first, "查看证据");
+  await click(button(first, "不通过…"));
+  field(first, "reason").value = "缺少第二条来源";
+  offline = true; await s.ui.refresh();
+  assert.equal(s.ui.element.dataset.waiting, "false");
+  assert.equal(detail.disabled, true);
+  await click(detail);
+  assert.deepEqual(s.shown, []);
+  const elsewhere = s.document.createElement("textarea");
+  elsewhere.focus();
+  offline = false; await s.ui.refresh();
+  const recovered = cardOf(s, "agent_result");
+  assert.notEqual(recovered, first);
+  assert.equal(s.document.activeElement, elsewhere);
+  assert.equal(recovered.dataset.stage, "reject");
+  assert.equal(field(recovered, "reason").value, "缺少第二条来源");
+  assert.equal(button(recovered, "查看证据").disabled, false);
+  await click(button(recovered, "验收通过"));
+  await submit(find(first, "form")[0]);
+  press(recovered, "Escape");
+  assert.equal(s.document.activeElement, button(recovered, "不通过…"));
+  assert.equal(recovered.dataset.stage, "main");
+  offline = true; await s.ui.refresh();
+  offline = false; await s.ui.refresh();
+  assert.equal(cardOf(s, "agent_result").dataset.stage, "main");
+  const next = resultCard({ id: s.state.cards[0].id });
+  next.data.attempt.id = "another-attempt";
+  s.state.cards = [next]; await s.ui.refresh();
+  assert.equal(field(cardOf(s, "agent_result"), "reason").value, "");
+  assert.deepEqual(posted(s), []);
+  s.ui.destroy();
+});
+
 test("what turning a result down does is said in the words of that step", async () => {
   const optional = resultCard(); optional.data.step.required = false;
   const solo = setup({ cards: [optional] }); await solo.ui.refresh();
@@ -1021,6 +1079,47 @@ test("chat opens the requested Swarm receipt and removes reuse when the current 
   assert.ok(s.calls.every(call => call.method === "GET"));
 });
 
+test("an open Swarm detail keeps evidence offline and rebinds navigation and reuse on recovery", async () => {
+  const task = swarmTask(), reused = [];
+  const account = { principal: { id: "alice" }, role: "member", space_id: "space-a" };
+  let offline = false;
+  const s = setup({
+    respond(path) {
+      if (path !== "/api/assistant/cards") return;
+      if (offline) throw new Error("offline");
+      return { ...account, cards: [statusCard(task), reviewCard(task), planCard()] };
+    },
+    onReuseSwarm: (task, opener) => reused.push([task.id, opener]),
+  });
+  const seat = () => find(detail(s), "button").find(item => item.dataset.stepId === "member_1");
+  await s.ui.refresh();
+  await click(button(cardOf(s, "agent_result"), "查看证据"));
+  const old = button(detail(s), "复用阵容");
+  assert.ok(old);
+  offline = true; await s.ui.refresh();
+  assert.equal(button(detail(s), "复用阵容"), undefined);
+  assert.equal(inClass(detail(s), "task-needs"), undefined);
+  assert.ok(part(section(s, "needs"), "task-go").find(item => item.tagName === "BUTTON").disabled);
+  assert.ok(find(section(s, "needs"), "button").find(item => item.dataset.card === "plan-a").disabled);
+  await click(old); assert.deepEqual(reused, []);
+  assert.doesNotMatch(seat().textContent, /去验收/);
+  await click(seat());
+  assert.equal(s.document.activeElement.className, "tl-receipt");
+  offline = false; await s.ui.refresh();
+  const current = button(detail(s), "复用阵容");
+  assert.notEqual(current, old);
+  assert.equal(find(section(s, "needs"), "button").find(item => item.dataset.card === "plan-a").disabled, false);
+  await click(old); await click(current);
+  assert.deepEqual(reused, [[task.id, current]]);
+  await click(seat());
+  assert.equal(s.document.activeElement.className, "tl-receipt");
+  press(s.ui.tasks.element, "Escape");
+  assert.equal(s.document.activeElement, button(cardOf(s, "agent_result"), "查看证据"));
+  assert.equal(s.shown.at(-1), "chat");
+  assert.deepEqual(posted(s), []);
+  s.ui.destroy();
+});
+
 test("the chat team opens a member's own question while leaving the parallel review untouched", async () => {
   const task = swarmTask(), step = task.steps[1];
   step.delivery_stage = step.state = step.attempt.state = "waiting_input";
@@ -1064,4 +1163,413 @@ test("a failure pauses other seats without a stale accept action or a loss of ev
   await click(openTask(s, task.title));
   assert.match(detail(s).textContent, /已暂停领取新任务/); assert.match(detail(s).textContent, /执行端报告失败/);
   assert.ok(s.calls.every(call => call.method === "GET"));
+});
+
+// The welcome, composer and inbox share one page. Only an explicit action submits a decision.
+// 欢迎、输入和待办共用一页，只有明确操作才提交决定。
+const showing = s => find(s.ui.element, "article").filter(item => !item.hidden);
+const inClass = (root, name) => elements(root).find(item => item.className?.split(" ").includes(name));
+const navigation = (s, label) => find(s.ui.element, "button").find(item => item.getAttribute("aria-label") === label);
+const freeQuestion = (id, taskId) => {
+  const item = question({ id, title: taskId });
+  item.data.task.id = taskId;
+  item.data.question.id = id;
+  delete item.data.question.choices;
+  return item;
+};
+
+test("welcome places the Q beside the brand and routes each authorized action once across all four locales", async () => {
+  for (const language of ["zh-CN", "zh-TW", "ja", "en"]) {
+    const document = documentFixture(), compose = document.createElement("footer");
+    document.defaultView = { navigator: { language } };
+    const drafts = [], opened = [];
+    const welcome = createAssistantWelcome({ document, onPrompt: text => drafts.push(text), onAssign: (...args) => opened.push(args) });
+    const group = inClass(welcome, "assistant-shortcuts");
+    assert.ok(inClass(welcome, "product-mark"));
+    assert.equal(inClass(welcome, "assistant-brand").textContent, "栖序");
+    assert.equal(group.lang, language);
+    assert.equal(find(welcome, "p").length, 0);
+    assert.ok(group.getAttribute("aria-label"));
+    compose.append(group);
+    assert.deepEqual(group.children.map(item => item.dataset.kind), ["organize", "collect", "remind"]);
+    welcome.setAvailable(true);
+    const [single, swarm, note, reminder] = group.children;
+    assert.deepEqual(group.children.map(item => item.dataset.kind), ["single", "swarm", "collect", "remind"]);
+    assert.ok(group.children.every(item => item.type === "button" && item.textContent && !item.disabled));
+    await click(single); await click(swarm);
+    assert.deepEqual(opened, [["single", single], ["swarm", swarm]]);
+    assert.equal(drafts.length, 0);
+    await click(note); await click(reminder);
+    assert.ok(drafts[0] && drafts[1] && drafts[0] !== drafts[1]);
+    welcome.setAvailable(true, false, true);
+    assert.equal(group.children[0], single);
+    assert.ok(group.children.every(item => item.disabled));
+    await click(single); await click(reminder);
+    welcome.setAvailable(false, true);
+    assert.equal(group.hidden, true);
+    await click(swarm); await click(note);
+    welcome.setAvailable(false);
+    assert.equal(group.hidden, false);
+    await click(single);
+    assert.equal(opened.length, 2, "a detached assignment button cannot start an assignment");
+    assert.equal(drafts.length, 2);
+    assert.equal(group.children[1], note, "a reused button still writes to the live composer");
+    await click(note);
+    assert.equal(drafts[2], drafts[0]);
+  }
+});
+
+test("the queue keeps one item visible, preserves focused text on reorder and refuses background submissions", async () => {
+  const a = freeQuestion("question-one", "first"), b = freeQuestion("question-two", "second");
+  const s = setup({ cards: [a, b] });
+  assert.equal(s.ui.element.hidden, true);
+  await s.ui.refresh();
+  const first = showing(s)[0], box = field(first, "answer"), pager = inClass(s.ui.element, "assistant-pager");
+  assert.equal(showing(s).length, 1);
+  assert.equal(inClass(s.ui.element, "assistant-position").textContent, "1 / 2");
+  box.value = "第一项的草稿"; box.focus(); box.listeners.get("input")();
+  for (const extra of [{ keyCode: 229 }, { isComposing: true }, { defaultPrevented: true }, { repeat: true }]) {
+    press(box, "Enter", { metaKey: true, ...extra });
+  }
+  s.state.cards = [planCard(), b, a];
+  await s.ui.refresh();
+  assert.equal(showing(s)[0], first);
+  assert.equal(s.document.activeElement, box);
+  assert.equal(inClass(s.ui.element, "assistant-position").textContent, "3 / 3");
+  assert.equal(press(pager, "Home", { keyCode: 229 }).defaultPrevented, undefined);
+  assert.equal(press(pager, "Home", { shiftKey: true }).defaultPrevented, undefined);
+  assert.equal(showing(s)[0], first);
+  assert.equal(press(pager, "Home").defaultPrevented, true);
+  const approve = button(showing(s)[0], "批准并派发");
+  assert.ok(approve);
+  assert.ok(first.hidden && first.inert);
+  await submit(find(first, "form")[0]); press(box, "Enter", { ctrlKey: true });
+  await click(navigation(s, "下一条"));
+  const second = showing(s)[0], other = field(second, "answer");
+  assert.equal(other.value, "");
+  other.value = "第二项的草稿"; other.listeners.get("input")();
+  await click(approve);
+  assert.equal(posted(s).length, 0);
+  assert.equal(press(second, "ArrowRight").defaultPrevented, true);
+  assert.equal(showing(s)[0], first);
+  assert.equal(field(first, "answer").value, "第一项的草稿");
+  assert.equal(press(pager, "ArrowRight").defaultPrevented, true);
+  assert.equal(showing(s)[0].dataset.kind, "agent_plan");
+  await click(navigation(s, "上一条"));
+  assert.equal(showing(s)[0], first);
+  press(pager, "ArrowLeft");
+  assert.equal(showing(s)[0], second);
+  assert.equal(field(second, "answer").value, "第二项的草稿");
+  await submit(find(second, "form")[0]);
+  assert.deepEqual(posted(s).map(({ path, json }) => [path, json]), [
+    ["/api/v4/tasks/second/questions/question-two/answer", { answer: "第二项的草稿" }],
+  ]);
+});
+
+test("new work takes priority over a passive update, but a person can still inspect that update", async () => {
+  const quiet = proposal(); quiet.status = "uncertain"; quiet.actions = [];
+  const s = setup({ cards: [quiet] });
+  await s.ui.refresh();
+  assert.equal(s.changes.at(-1)[0], 0);
+  assert.equal(inClass(s.ui.element, "card-kind").textContent, "等待确认");
+  assert.match(showing(s)[0].getAttribute("aria-label"), /等待确认/);
+  s.state.cards = [quiet, planCard()];
+  await s.ui.refresh();
+  assert.equal(showing(s)[0].dataset.kind, "agent_plan");
+  assert.equal(s.changes.at(-1)[0], 1);
+  await click(navigation(s, "下一条"));
+  await s.ui.refresh();
+  assert.equal(showing(s)[0].dataset.kind, "workspace_action");
+  assert.equal(find(showing(s)[0], "button").length, 0);
+  s.ui.focus();
+  assert.equal(showing(s)[0].dataset.kind, "agent_plan");
+  assert.equal(posted(s).length, 0);
+});
+
+test("a receipt releases focus to the following article without arming its approval", async t => {
+  const timers = heldTimers(t), first = planCard(), second = approval();
+  const s = setup({ cards: [first, second] }); await s.ui.refresh();
+  const approve = button(showing(s)[0], "批准并派发"), next = button(cardOf(s, "execution_approval"), "批准执行");
+  approve.focus(); await click(approve);
+  const done = showing(s)[0];
+  assert.equal(done.dataset.done, "true"); assert.equal(s.document.activeElement, done);
+  await click(next); press(done, "Enter", { repeat: true });
+  assert.equal(posted(s).length, 1);
+  timers.flush();
+  assert.equal(showing(s).length, 1);
+  assert.equal(s.document.activeElement, showing(s)[0]);
+  assert.equal(inClass(s.ui.element, "assistant-pager"), undefined);
+  press(showing(s)[0], "Enter", { repeat: true });
+  await click(approve);
+  assert.equal(posted(s).length, 1);
+  assert.equal(next.disabled, false);
+});
+
+test("a deferred reveal cannot move focus to the wrong decision or a previously authorized page", async () => {
+  const s = setup({ cards: [planCard(), question()] }), frames = [];
+  s.document.defaultView = { requestAnimationFrame: draw => frames.push(draw) };
+  await s.ui.refresh();
+  assert.equal(s.ui.reveal("plan-a"), true);
+  assert.equal(s.ui.reveal("q-a"), true);
+  frames.shift()();
+  assert.equal(s.document.activeElement, null);
+  frames.shift()();
+  assert.equal(s.document.activeElement, showing(s)[0]);
+  assert.equal(showing(s)[0].dataset.kind, "agent_question");
+  s.ui.reveal("plan-a");
+  s.state.cards = [question()]; await s.ui.refresh();
+  frames.shift()();
+  assert.equal(showing(s)[0].dataset.kind, "agent_question");
+  assert.equal(s.ui.reveal("plan-a"), false);
+  assert.equal(posted(s).length, 0);
+});
+
+test("the plan preview shows each recipient and handoff while the full view preserves every frozen instruction", async () => {
+  const model = swarmTask({ phase: "awaiting_approval", count: 3, deadline_at: 1200 });
+  const goal = "比较本月调研与上月记录\n只用已公开的数据。";
+  for (const [index, step] of model.steps.entries()) {
+    step.prompt = goal + "\n\n本步骤要求：\n" + "只给成员 " + (index + 1) + " 的任务。\n" + "  <script>保持为文字</script>\n".repeat(8);
+    step.acceptance = "复核 " + step.id;
+  }
+  const s = setup({ cards: [{ ...planCard(), data: { task: model }, title: model.title }], now: () => 1000 });
+  await s.ui.refresh();
+  const card = showing(s)[0], preview = inClass(card, "plan-review");
+  assert.equal(inClass(card, "plan-goal").textContent, goal);
+  assert.equal(part(preview, "plan-step").length, 4);
+  assert.ok(part(preview, "plan-lines").every(item => item.hidden));
+  assert.ok(part(preview, "plan-excerpt").every((item, i) => item.textContent.startsWith("只给成员 " + (i + 1))));
+  assert.equal(find(card, "script").length, 0);
+  const effect = inClass(card, "card-notice");
+  assert.match(effect.textContent, /批准后将按计划把内容发给对应助手/);
+  assert.match(effect.textContent, /任务期限/);
+  assert.match(preview.textContent, /全部前序验收通过/);
+  const toggle = button(preview, "查看完整派发内容");
+  await click(toggle);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.ok(inClass(card, "plan-goal").hidden);
+  assert.ok(part(preview, "plan-excerpt").every(item => item.hidden));
+  for (const [i, line] of part(preview, "plan-lines").entries()) {
+    assert.equal(line.hidden, false);
+    assert.deepEqual(words(line, "assistant-prewrap"), [model.steps[i].prompt, model.steps[i].acceptance]);
+  }
+  await s.ui.refresh();
+  assert.equal(showing(s)[0], card); assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  await click(toggle);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(effect.hidden, false);
+  assert.equal(posted(s).length, 0);
+  await click(button(card, "批准并派发"));
+  assert.deepEqual(posted(s).map(c => c.json), [{ revision: model.revision, plan_hash: model.plan_hash }]);
+});
+
+test("a parallel review follows its own evidence and preserves the rejection while another member advances", async () => {
+  const model = swarmTask(), first = model.steps[0], second = model.steps[1];
+  Object.assign(second, { state: first.state, delivery_stage: first.delivery_stage, can_accept: true, can_reject: true });
+  Object.assign(second.attempt, {
+    state: first.attempt.state, result_eligible: true, result_received_at: 120,
+    result: { text: "第二份回报", outcome: "succeeded", artifacts: [] },
+  });
+  Object.assign(model.swarm.members[1], { stage: "awaiting_acceptance", next_action: "review_result", waiting_for: "acceptance" });
+  model.swarm.received_step_ids.push(second.id); model.swarm.running_step_ids = [];
+  model.delivery.evidence.push({ step_id: second.id, attempt_id: second.attempt.id, outcome: "succeeded", received_at: 120, late: false, artifact_count: 0 });
+  const secondCard = { ...reviewCard(model), id: "review-b", data: { task: model, step: second, attempt: second.attempt } };
+  const s = setup({ cards: [secondCard, statusCard(model), reviewCard(model)] });
+  await s.ui.refresh();
+  assert.equal(showing(s).length, 1);
+  assert.match(showing(s)[0].textContent, /每日研究/);
+  await click(navigation(s, "下一条"));
+  const card = showing(s)[0], view = button(card, "查看证据");
+  assert.match(card.textContent, /独立检查/);
+  assert.match(card.textContent, /成功回报 2\/2 · 已验收 0\/2/);
+  await click(view);
+  assert.equal(s.shown.at(-1), "tasks");
+  assert.equal(s.document.activeElement.className, "tl-receipt");
+  assert.match(s.document.activeElement.parentElement.textContent, /第二份回报/);
+  assert.ok(button(s.ui.tasks.element, "返回待办"));
+  press(s.ui.tasks.element, "Escape");
+  assert.equal(s.shown.at(-1), "chat");
+  assert.equal(s.document.activeElement, view);
+  await click(button(card, "不通过…"));
+  const reason = field(card, "reason");
+  reason.value = "第二位成员的表格需要补来源";
+  first.state = first.delivery_stage = "accepted";
+  first.can_accept = first.can_reject = false;
+  model.swarm.accepted_step_ids = [first.id];
+  model.delivery.step_id = second.id;
+  s.state.cards = [statusCard(model), secondCard]; await s.ui.refresh();
+  assert.equal(showing(s)[0], card);
+  assert.match(card.textContent, /成功回报 2\/2 · 已验收 1\/2/);
+  assert.equal(s.document.activeElement, reason);
+  await submit(find(card, "form")[0]);
+  assert.deepEqual(posted(s).map(c => c.json), [{ step_id: second.id, attempt_id: second.attempt.id,
+    revision: model.revision, plan_hash: model.plan_hash, reason: "第二位成员的表格需要补来源" }]);
+});
+
+test("long evidence hides all clipped link targets and retains exact source and independent downloads", async () => {
+  const model = deliveryTask("awaiting_acceptance"), result = model.steps[0].attempt.result;
+  const text = "**结论** 本周已复核\n\n" + "详见本段\n".repeat(30) + "\n[链接](https://example.invalid/receipt) <img src=x>";
+  result.text = text;
+  const s = setup({ cards: [reviewCard(model), statusCard(model)] });
+  await s.ui.refresh();
+  const card = showing(s)[0], body = inClass(card, "assistant-result"), preview = inClass(card, "fold-preview");
+  assert.ok(body.hidden); assert.equal(preview.hidden, false); assert.match(preview.textContent, /本周已复核/);
+  assert.equal(find(body, "a").length, 0);
+  await click(button(card, "展开全文"));
+  assert.equal(s.document.activeElement, body);
+  assert.ok(!body.hidden && preview.hidden); assert.equal(find(body, "a").length, 1);
+  await click(button(card, "查看原文"));
+  assert.equal(inClass(card, "assistant-original").textContent, text);
+  assert.equal(find(body, "a").length, 0); assert.equal(find(body, "img").length, 0);
+  await click(button(card, "排版阅读"));
+  assert.equal(find(body, "a").length, 1);
+  await click(button(card, "收起"));
+  assert.equal(find(body, "a").length, 0);
+  await click(inClass(card, "file"));
+  assert.equal(s.downloads.length, 1);
+  assert.equal(s.downloads[0][1], "核对表.csv");
+  assert.equal(posted(s).length, 0);
+});
+
+test("the evidence preview keeps table cell and row boundaries without adding a second set of links", async () => {
+  const model = deliveryTask("awaiting_acceptance");
+  model.steps[0].attempt.result.text = "| 计数 | 差异 |\n| --- | --- |\n| 12 | 34 |\n| 56 | 78 |\n\n" + "证据说明\n".repeat(25);
+  const s = setup({ cards: [reviewCard(model)] });
+  await s.ui.refresh();
+  const preview = inClass(showing(s)[0], "fold-preview");
+  assert.match(preview.textContent, /计数 · 差异\n12 · 34\n56 · 78/);
+  assert.doesNotMatch(preview.textContent, /12345678/);
+});
+
+test("an approval opened in another locale still shows the distinct instructions and shared environment", async () => {
+  const model = swarmTask({ phase: "awaiting_approval" });
+  for (const step of model.steps) step.prompt = "同一份目标\n\n本步骤要求：\n" + step.id + " 的独立要求";
+  model.steps[0].shared_environment = true;
+  const s = setup({ cards: [{ ...planCard(), data: { task: model } }], language: "en" });
+  await s.ui.refresh();
+  const card = showing(s)[0];
+  assert.equal(inClass(card, "plan-goal").textContent, "同一份目标");
+  assert.deepEqual(words(card, "plan-excerpt"), model.steps.map(step => step.id + " 的独立要求"));
+  assert.match(card.textContent, /Shared environment/);
+  await click(button(card, "Show all instructions"));
+  assert.equal(s.document.activeElement, inClass(card, "plan-steps"));
+  assert.deepEqual(part(card, "plan-lines").map(line => words(line, "assistant-prewrap")[0]), model.steps.map(step => step.prompt));
+});
+
+test("the mobile welcome takes two taps to bind a distinct connection, preserves text and attachments and confirms discard", async () => {
+  const doc = documentFixture(), calls = [], questions = [];
+  doc.defaultView = { navigator: { language: "zh-CN" }, matchMedia: () => ({ matches: true }) };
+  const input = { text: "核对本周差异\n列出来源", files: 2, busy: false };
+  const context = { principal: { id: "alice", authz_version: 1 }, space_id: "space-a", role: "member" };
+  let confirmed = false;
+  const api = async (path, options) => {
+    calls.push([path, options?.method || "GET"]);
+    if (path === "/api/v4/agents") return { agents: [
+      ...agents.map(a => ({ ...a, name: "校对" })), { ...agents[0], id: "unavailable", availability: "offline" },
+    ] };
+    if (path === "/api/v3/members") return { members: [] };
+    assert.fail(path);
+  };
+  const assignments = createChatAssignments({ document: doc, api, read: () => input,
+    confirm: message => { questions.push(message); return confirmed; } });
+  const welcome = createAssistantWelcome({ document: doc, onAssign: assignments.open, onPrompt: assert.fail });
+  const group = inClass(welcome, "assistant-shortcuts");
+  assignments.setContext(context); welcome.setAvailable(assignments.available());
+  const open = group.children[0];
+  await click(open);
+  const dialog = find(doc.body, "dialog")[0], form = find(dialog, "form")[0];
+  assert.ok(dialog.open && form);
+  const suggestions = find(form, "button").filter(item => item.name === "choose_single");
+  assert.deepEqual(suggestions.map(item => item.value), ["agent-a", "agent-b"]);
+  assert.equal(doc.activeElement, suggestions[0]);
+  assert.match(suggestions[1].textContent, /agent-b/);
+  assert.equal(field(form, "prompt").value, input.text);
+  assert.equal(inClass(dialog, "assignment-media").hidden, false);
+  assert.match(inClass(dialog, "assignment-media").textContent, /只带入文字/);
+  await click(suggestions[1]);
+  assert.equal(field(form, "seat_single").value, "agent-b");
+  assert.equal(doc.activeElement, field(form, "preview"));
+  assert.equal(find(form, "button").filter(item => item.name === "choose_single").length, 0);
+  assert.deepEqual(calls, [["/api/v4/agents", "GET"], ["/api/v3/members", "GET"]]);
+  const discard = field(dialog, "discard_draft");
+  await click(discard);
+  assert.match(questions[0], /丢弃.*未提交/); assert.ok(dialog.open && assignments.hasDraft());
+  confirmed = true; await click(discard);
+  assert.equal(dialog.open, false); assert.equal(assignments.hasDraft(), false);
+  assert.equal(doc.activeElement, open);
+  assert.deepEqual(input, { text: "核对本周差异\n列出来源", files: 2, busy: false });
+  assignments.destroy();
+});
+
+test("assignment retry reuses the live draft and an authorization loss disables every detached opener", async () => {
+  const doc = documentFixture(), calls = [], input = { text: "第一行\n第二行", files: 0 };
+  const context = { principal: { id: "alice", authz_version: 1 }, space_id: "space-a", role: "member" };
+  let failed = true;
+  const api = async (path, opts) => {
+    calls.push([path, opts?.method || "GET"]);
+    if (path === "/api/v4/agents" && failed) throw Error("offline");
+    return path === "/api/v4/agents" ? { agents } : { members: [] };
+  };
+  const assignments = createChatAssignments({ document: doc, api, read: () => input, confirm: () => false });
+  const opener = doc.createElement("button");
+  await assignments.open("swarm", opener);
+  assignments.setContext(context);
+  await assignments.open("invalid", opener);
+  assert.equal(calls.length, 0);
+  await assignments.open("swarm", opener);
+  const dialog = find(doc.body, "dialog")[0], retry = button(dialog, "重试");
+  assert.equal(doc.activeElement, retry);
+  assert.equal(retry.hidden, false); assert.equal(find(dialog, "form").length, 0);
+  failed = false; await click(retry);
+  const form = find(dialog, "form")[0];
+  assert.equal(field(form, "prompt").value, input.text);
+  assert.equal(field(form, "task_kind").value, "swarm");
+  assert.ok(retry.hidden);
+  assignments.account({ ...context, principal: { id: "alice", authz_version: 2 } });
+  assert.equal(assignments.available(), false); assert.equal(dialog.open, false);
+  assert.equal(find(dialog, "form").length, 0);
+  await click(retry); await assignments.open("single", opener);
+  assert.equal(calls.length, 4);
+  assert.ok(calls.every(([, method]) => method === "GET"));
+  assignments.destroy();
+});
+
+test("a private cross-space computer review never attaches to a local task with a matching id", async () => {
+  const card = approval();
+  card.data.space_id = "other-space";
+  card.data.job.approver_id = "alice";
+  const local = computerTask("wait", "running");
+  const foreign = taskCard("foreign-task"); foreign.data.task.space_id = "other-space";
+  const s = setup({ respond: path => path === "/api/assistant/cards" ? {
+    principal: { id: "alice", is_admin: true }, space_id: "space-a", role: "owner", cards: [local, card, foreign],
+  } : undefined });
+  await s.ui.refresh();
+  assert.deepEqual(titles(section(s, "active")), [local.title]);
+  assert.deepEqual(titles(section(s, "needs")), [card.title]);
+  assert.match(section(s, "needs").textContent, /来自其他空间/);
+  assert.match(showing(s)[0].textContent, /来自其他空间 · other-space/);
+  assert.equal(s.calls.some(c => c.path === "/api/v3/members"), false);
+  await click(button(showing(s)[0], "批准执行"));
+  assert.deepEqual(posted(s).map(item => item.json), [{
+    space_id: "other-space", job_id: "j1", plan_hash: card.data.plan_hash, allowed: true,
+  }]);
+});
+
+test("contradictory legacy job, question and generation fields never authorize a decision", async () => {
+  const staleJob = approval();
+  staleJob.data.job.id = "another-job";
+  const staleQuestion = freeQuestion("execution-q", "computer");
+  staleQuestion.kind = "execution_question";
+  staleQuestion.data.question.task_revision = staleQuestion.data.task.revision - 1;
+  const staleReview = resultCard();
+  staleReview.data.task.steps[0].current_attempt = "new-attempt";
+  const staleAnswer = freeQuestion("agent-q", "agent");
+  staleAnswer.data.question.attempt_id = "stale";
+  staleAnswer.data.task.steps[0].current_attempt = "current";
+  for (const [card, action] of [[staleJob, "approve"], [staleQuestion, "answer"], [staleReview, "accept"], [staleAnswer, "answer"]]) {
+    assert.throws(() => nativeCardRequest(card, action, { answer: "A" }), /变化/);
+    const s = setup({ cards: [card] }); await s.ui.refresh();
+    assert.equal(s.changes.at(-1)[0], 0);
+    assert.equal(inClass(showing(s)[0], "primary"), undefined);
+    assert.equal(posted(s).length, 0);
+  }
 });

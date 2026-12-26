@@ -14,13 +14,14 @@ const ORIGIN = "http://localhost:8765";
 
 function boot({ version = "v1", stores = {} } = {}) {
   const handlers = {};
-  const state = { skipped: 0, claimed: 0, fetched: [], precached: [], online: true, status: 200 };
+  const state = { skipped: 0, claimed: 0, fetched: [], precached: [], written: [], online: true, status: 200 };
   const caches = new Map(Object.entries(stores).map(([name, urls]) => [name, new Map(urls.map((u) => [new URL(u, ORIGIN).href, new Response("old " + u)]))]));
   const keyOf = (x) => new URL(typeof x === "string" ? x : x.url, ORIGIN).href;
   const cacheApi = {
     keys: async () => [...caches.keys()],
     delete: async (name) => caches.delete(name),
     open: async (name) => {
+      if (state.denied) throw Error("storage blocked");
       if (!caches.has(name)) caches.set(name, new Map());
       const store = caches.get(name);
       return {
@@ -30,7 +31,11 @@ function boot({ version = "v1", stores = {} } = {}) {
             store.set(keyOf(request), new Response("shell " + request.url));
           }
         },
-        put: async (request, response) => void store.set(keyOf(request), response),
+        put: async (request, response) => {
+          if (state.pendingWrite) await state.pendingWrite;
+          state.written.push(request);
+          store.set(keyOf(request), response);
+        },
         match: async (request) => store.get(keyOf(request))?.clone(),
         keys: async () => [...store.keys()],
       };
@@ -45,7 +50,9 @@ function boot({ version = "v1", stores = {} } = {}) {
   const net = async (request) => {
     state.fetched.push(request.url);
     if (!state.online) throw new TypeError("network down");
-    return new Response("fresh " + request.url, { status: state.status });
+    const fresh = new Response("fresh " + request.url, { status: state.status, headers: state.headers });
+    if (state.redirected) Object.defineProperty(fresh, "redirected", { value: true });
+    return fresh;
   };
   // In a worker "/" means this origin's page; Node's Request wants a whole address.
   // 在 worker 里，"/" 指这个源的页面；Node 的 Request 要的是完整的地址。
@@ -68,7 +75,10 @@ async function lifecycle(worker, type) {
 function ask(worker, url, { method = "GET", mode = "cors" } = {}) {
   const event = { request: { method, url: new URL(url, ORIGIN).href, mode }, answer: null };
   event.respondWith = (p) => (event.answer = Promise.resolve(p));
+  const waiting = [];
+  event.waitUntil = promise => waiting.push(promise);
   worker.handlers.fetch(event);
+  event.done = Promise.all(waiting);
   return event;
 }
 
@@ -93,6 +103,93 @@ test("nothing it keeps is under /api/", async () => {
   await lifecycle(worker, "install");
   for (const urls of [...worker.caches.values()].map((c) => [...c.keys()])) {
     assert.ok(urls.every((u) => !new URL(u).pathname.startsWith("/api/")), urls.join(", "));
+  }
+});
+
+test("all installed icons are available offline, while pairing artwork is loaded only on demand", async () => {
+  const worker = boot();
+  await lifecycle(worker, "install");
+  const urls = worker.state.precached.map(entry => new URL(entry.url).pathname);
+  for (const path of ["/static/pairing-swifts.webp", "/static/pairing-swifts.png"]) {
+    assert.equal(urls.includes(path), false);
+    assert.equal(ask(worker, path).answer, null);
+  }
+  worker.state.online = false;
+  for (const asset of ["icon.svg", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"]) {
+    const path = "/static/" + asset;
+    assert.ok(urls.includes(path), asset);
+    assert.equal((await ask(worker, path).answer).status, 200);
+  }
+});
+
+test("only Obsidian's two public files are kept, never source state, queries or writes", async () => {
+  const worker = boot();
+  await lifecycle(worker, "install");
+  const cache = worker.caches.get("pa-shell-v1");
+  const kept = [...cache.keys()].filter(url => url.includes("obsidian"));
+  assert.deepEqual(kept.sort(), [ORIGIN + "/static/obsidian.css", ORIGIN + "/static/obsidian.js"]);
+  for (const online of [true, false]) {
+    worker.state.online = online;
+    for (const method of ["GET", "POST"]) {
+      for (const path of ["/api/v3/obsidian", "/api/v3/obsidian?space=personal-owner",
+        "/api/v3/obsidian/query", "/api/v3/obsidian/write", "/%61pi/v3/obsidian"]) {
+        assert.equal(ask(worker, path, { method }).answer, null);
+      }
+    }
+  }
+  assert.deepEqual(worker.state.fetched, []);
+  assert.deepEqual(worker.state.written, []);
+  for (const asset of kept) assert.equal((await ask(worker, asset).answer).status, 200);
+});
+
+test("scoped pages and unrecognized queries never enter cache keys or replace public files", async () => {
+  const worker = boot();
+  await lifecycle(worker, "install");
+  const cache = worker.caches.get("pa-shell-v1");
+  const installed = [...cache.keys()];
+  for (const url of ["/?space=private", "/workspace?tab=tasks&space=private", "/workspace?invite=synthetic", "/static/app.js?v=v1&other=private", "/static/product-shell.css?v=old"]) {
+    const event = ask(worker, url, { mode: "navigate" });
+    assert.equal(await (await event.answer).text(), "fresh " + ORIGIN + url);
+    await event.done;
+  }
+  assert.deepEqual(worker.state.written, []); assert.deepEqual([...cache.keys()], installed);
+  worker.state.online = false;
+  const path = "/workspace?tab=tasks&space=private";
+  cache.set(ORIGIN + path, new Response("obsolete personalized body"));
+  const offline = await ask(worker, path, { mode: "navigate" }).answer;
+  assert.equal(await offline.text(), "shell " + ORIGIN + "/workspace");
+  assert.equal((await ask(worker, path).answer).status, 503, "only actual navigation may substitute a public page");
+  assert.equal((await ask(worker, "/static/app.js?v=v1&other=private").answer).status, 503);
+});
+
+test("an online page stays available when browser storage is disabled, delayed or full", async () => {
+  const worker = boot();
+  worker.state.denied = true;
+  const request = ask(worker, "/workspace");
+  assert.equal(await (await request.answer).text(), "fresh " + ORIGIN + "/workspace");
+  await request.done;
+  worker.state.online = false;
+  assert.equal((await ask(worker, "/workspace", { mode: "navigate" }).answer).status, 503);
+  worker.state.denied = false; worker.state.online = true;
+  let release;
+  worker.state.pendingWrite = new Promise(done => { release = done; });
+  const next = ask(worker, "/static/product-shell.js");
+  assert.equal((await next.answer).status, 200);
+  assert.deepEqual(worker.state.written, []);
+  release(); await next.done;
+  assert.deepEqual(worker.state.written, ["/static/product-shell.js"], "only the public key is saved, never request headers");
+});
+
+test("private, no-store and redirected responses are returned online but never reused offline", async () => {
+  for (const options of [{ headers: { "cache-control": "private, max-age=3" } }, { headers: { "cache-control": "No-Store" } }, { redirected: true }]) {
+    const worker = boot({ stores: { "pa-shell-v1": ["/workspace"] } });
+    Object.assign(worker.state, options);
+    const request = ask(worker, "/workspace");
+    assert.equal((await request.answer).status, 200);
+    await request.done;
+    assert.deepEqual(worker.state.written, []);
+    worker.state.online = false;
+    assert.equal(await (await ask(worker, "/workspace").answer).text(), "old /workspace");
   }
 });
 
@@ -131,6 +228,7 @@ test("the page's files come from the network when it is there, and are kept for 
   const event = ask(worker, "/static/md.js");
   const response = await event.answer;
   assert.equal(await response.text(), "fresh " + ORIGIN + "/static/md.js");
+  await event.done;
   const cache = worker.caches.get("pa-shell-v1");
   assert.equal(await cache.get(ORIGIN + "/static/md.js").text(), "fresh " + ORIGIN + "/static/md.js");
 });
@@ -138,7 +236,9 @@ test("the page's files come from the network when it is there, and are kept for 
 test("an error page from the server is shown but never kept in place of a good copy", async () => {
   const worker = boot({ stores: { "pa-shell-v1": ["/static/md.js"] } });
   worker.state.status = 500;
-  const response = await ask(worker, "/static/md.js").answer;
+  const event = ask(worker, "/static/md.js");
+  const response = await event.answer;
+  await event.done;
   assert.equal(response.status, 500);
   assert.equal(await worker.caches.get("pa-shell-v1").get(ORIGIN + "/static/md.js").text(), "old /static/md.js");
 });

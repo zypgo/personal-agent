@@ -83,6 +83,7 @@ _TYPES = {
     ".css": "text/css; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".webp": "image/webp",
     ".webmanifest": "application/manifest+json",
     ".html": "text/html; charset=utf-8",
 }
@@ -789,6 +790,10 @@ def body_limit_for(app: App) -> Callable[[str, str], int]:
                 return 1024 * 1024
         if method == "POST" and path.startswith("/api/v3/nodes/attempts/"):
             return 16 * 1024 * 1024
+        if method == "POST" and path == "/api/v3/obsidian/write":
+            # Allow JSON escapes and framing. Decoded UTF-8 text is capped at 64 KiB.
+            # 为 JSON 转义和结构预留空间，解码后的 UTF-8 正文仍限 64 KiB。
+            return 416 * 1024
         return message if method == "POST" and path == "/api/messages" else 64 * 1024
 
     return limit

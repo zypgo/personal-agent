@@ -1,293 +1,364 @@
-/* Assistant collaboration: the agents you can hand work to, the plan you approve, the steps they report.
-   Built on the workspace tokens, so it follows the theme and the rest of the workspace.
-
-   助手协作：你可以交活的智能体、你批准的计划、它们汇报的步骤。建在工作台的 token 之上，所以它跟随主题，
-   也跟随工作台的其余部分。 */
-
-/* ---- tasks: collaboration or computer? A two-way segmented control ------------------------------------ */
-/* ---- 任务：协作还是电脑？一个二选一的分段控件 ---- */
-.task-switch {
-  position: relative;
-  display: grid;
-  grid-auto-columns: 1fr;
-  grid-auto-flow: column;
-  width: fit-content;
-  margin: 0 0 1.5rem;
-  padding: 3px;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  isolation: isolate;
-}
-
-.task-switch::before {
-  content: "";
-  position: absolute;
-  inset: 3px auto 3px 3px;
-  z-index: -1;
-  width: calc((100% - 6px) / 2);
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
-  transition: transform var(--t-slow) var(--spring);
-}
-
-.task-switch:has(button:nth-child(2).selected)::before {
-  transform: translateX(100%);
-}
-
-.task-switch button,
-.task-switch button:not(:disabled):hover {
-  min-height: 2.5rem;
-  padding: 0.4rem 1.4rem;
-  background: transparent;
-  color: var(--ink-2);
-  transition: color var(--t-base), transform var(--t-fast) var(--ease-out);
-}
-
-.task-switch button.selected {
-  color: var(--ink);
-}
-
-@supports not selector(:has(*)) {
-  .task-switch::before {
-    display: none;
-  }
-
-  .task-switch button.selected {
-    background: var(--surface);
-    box-shadow: var(--shadow-1);
-  }
-}
-
-/* Keep the queue beside its filters and a single next action per row.
-   筛选和新建共用一行，每项任务只有一个下一步。 */
-#panel-tasks > .section-title {
-  align-items: center;
-  margin-bottom: 0.75rem;
-}
-
-#panel-tasks .section-title h1 {
-  margin: 0;
-}
-
-#panel-tasks .section-title > div:first-child {
-  flex-basis: auto;
-}
-
-#panel-tasks .task-switch {
-  margin-bottom: 0.75rem;
-}
-
-#panel-tasks .task-switch button,
-#panel-agents :is(button, summary),
-#collaboration-tasks :is(button, summary) {
+/* The workbench owns page navigation. This region also runs inside the chat sheet.
+   页面导航由工作台负责，编排表单和阵容在聊天面板里复用。 */
+:is(#collaboration-tasks, #agent-create, #agents-list, #collaboration-task-form, .swarm-summary) :is(button, summary) {
   min-height: var(--control-h);
+  max-width: 100%;
+  border-radius: var(--r-m);
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+  transition: color var(--t-fast), background-color var(--t-fast);
 }
 
-#collaboration-tasks:not([hidden]) {
+:is(#collaboration-tasks, #agent-create, #agents-list, #collaboration-task-form) :is(input:not([type="checkbox"]), select, textarea) {
+  min-height: var(--control-h);
+  min-width: 0;
+  max-width: 100%;
+  font-size: max(16px, var(--fs-body));
+}
+
+:is(#collaboration-tasks, #agents-list, #collaboration-task-form) .or-search {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.65rem;
+  flex-direction: row;
+  min-width: 0;
+  gap: 0;
+}
+
+.or-search > svg {
+  position: absolute;
+  left: var(--space-3);
+  pointer-events: none;
+  color: var(--ink-2);
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+:is(#collaboration-tasks, #agents-list, #collaboration-task-form) .or-search input {
+  width: 100%;
+  padding: var(--space-2) var(--space-3) var(--space-2) 2.375rem;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 0;
+  border-radius: var(--r-m);
+}
+
+.or-search input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+
+#collaboration-tasks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+#thread-filter, .or-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
 }
 
 #thread-filter {
-  flex: 1 1 auto;
-  margin: 0;
-  gap: 0.15rem;
+  flex: 1 1 27rem;
+}
+
+#thread-filter .or-search {
+  flex: 1 1 12rem;
+  max-width: 22rem;
+}
+
+.or-filters {
+  gap: var(--space-1);
 }
 
 #thread-filter button {
-  padding-inline: 0.7rem;
+  min-width: var(--control-h);
+  padding-inline: var(--space-3);
+  font-size: var(--fs-label);
+  background: transparent;
+  color: var(--ink-2);
 }
 
-#collaboration-compose {
+#thread-filter button.selected {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: var(--w-strong);
+}
+
+#collaboration-compose, #agent-create {
   flex: none;
+  min-width: 0;
+  max-width: 100%;
   margin: 0;
+  padding: 0;
   background: transparent;
+  border: 0;
+  overflow: visible;
   box-shadow: none;
 }
 
-#collaboration-compose > summary {
-  gap: 0.4rem;
-  padding: 0.25rem 0.6rem;
-  color: var(--accent);
+#collaboration-compose > summary, #agent-create > summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: nowrap;
+  width: fit-content;
+  min-height: var(--control-h);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  color: var(--accent-ink);
+  background: var(--accent);
   font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
 }
 
-#collaboration-compose[open] {
+#agent-create .or-connect-short { display: none; }
+@media (max-width: 400px) {
+  #agent-create:not([open]) .or-connect-full { display: none; }
+  #agent-create:not([open]) .or-connect-short { display: inline; }
+}
+
+#collaboration-compose .compose-plus, #agent-create > summary::after {
+  order: -1;
+  margin: 0;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 0;
+  color: inherit;
+  background: none;
+}
+
+:is(#collaboration-compose, #agent-create)[open] {
   flex-basis: 100%;
-  background: var(--surface);
+  border-block: 1px solid var(--hairline);
+  padding-block: var(--space-2);
 }
 
-#collaboration-compose-content {
-  padding: 0.75rem 1.1rem 1.1rem;
+:is(#collaboration-compose, #agent-create)[open] > summary {
+  justify-content: space-between;
+  width: 100%;
+  padding-inline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-title3);
+  font-weight: var(--w-strong);
+}
+
+#collaboration-compose[open] .compose-plus, #agent-create[open] > summary::after {
+  order: 1;
+}
+
+#collaboration-compose-content, #agent-create-content {
+  margin: 0 auto;
+  padding: 0;
+  max-width: 52rem;
 }
 
 #collaboration-tasks > .task-layout {
+  display: grid;
   flex: 1 0 100%;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: start;
   min-width: 0;
   max-width: 100%;
 }
 
 #collaboration-list {
-  gap: 0.45rem;
-  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--space-1);
+  container: task-list / inline-size;
+}
+
+.or-group-heading {
+  margin: var(--space-3) 0 0;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--fs-footnote);
+  color: var(--ink-2);
 }
 
 #collaboration-list .task-card {
-  gap: 0.7rem;
-  padding: 0.85rem 0.95rem;
-  border-radius: var(--r-m);
-  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+  padding: var(--space-3);
+  box-shadow: none;
+  background: transparent;
+  border: 0;
   text-align: start;
+  overflow-wrap: anywhere;
 }
 
-#collaboration-list .task-state,
-.task-board .task-state {
+#collaboration-list .task-card.selected {
+  background: var(--accent-soft);
+}
+
+#collaboration-list .task-card:active {
+  transform: none;
+}
+
+#collaboration-list .task-title {
+  color: var(--ink);
+  font-size: var(--fs-body);
+  font-weight: var(--w-strong);
+}
+
+#collaboration-list .task-sub {
+  flex-wrap: wrap;
+  row-gap: var(--space-1);
+}
+
+#collaboration-list :is(.task-state, .task-who) {
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
 .or-intent {
-  flex: none;
-  align-self: center;
-  max-width: 40%;
-  color: var(--ink-2);
   font-size: var(--fs-footnote);
   font-weight: var(--w-medium);
+  color: var(--ink-2);
+  line-height: 1.5;
 }
 
 .task-card[data-tone="needs"] .or-intent {
-  color: var(--accent);
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-radius: var(--r-xs);
+  padding: var(--space-1) var(--space-2);
 }
 
-@container (max-width: 20rem) {
+@container task-list (max-width: 24rem) {
   #collaboration-list .task-card {
-    display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    gap: 0.25rem 0.55rem;
-    padding: 0.75rem;
+    padding: var(--space-3) var(--space-2);
   }
 
   .or-intent {
     grid-column: 2;
-    max-width: none;
+    justify-self: start;
   }
 }
 
-/* ---- agents -------------------------------------------------------------------------------------------- */
-.or-agent-grid {
+/* Connections / 助手目录 */
+#agents-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  container: agents / inline-size;
 }
 
-.or-agent-grid > .card {
-  margin: 0;
-}
-
-.or-agent-grid > .empty {
-  grid-column: 1 / -1;
-  padding-block: 3rem;
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
-}
-
-.or-agent-grid > .empty::before {
-  content: "";
-  display: block;
-  width: 2.75rem;
-  height: 2.75rem;
-  margin: 0.4rem auto 1.75rem;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--leaf) 30%, var(--surface));
-  box-shadow: 1.1rem 0.4rem 0 -0.3rem color-mix(in srgb, var(--leaf) 18%, var(--surface)), -1rem 0.7rem 0 -0.45rem color-mix(in srgb, var(--accent) 14%, var(--surface));
-}
-
-.or-agent-grid > .empty h3 {
-  font-size: var(--fs-title2);
-}
-
-.or-card-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.or-card-heading > div {
-  flex: 1;
-  min-width: 0;
-}
-
-.or-card-heading > h2,
-.or-card-heading > h3 {
-  flex: 1 1 12rem;
-  min-width: 0;
-  margin-bottom: 0;
-  overflow-wrap: anywhere;
-}
-
-.or-card-heading h2,
-.or-card-heading h3 {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.or-card-heading .badge {
-  flex-shrink: 0;
+#agents-list .or-search {
+  width: min(100%, 26rem);
 }
 
 .or-agent-card {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--hairline);
+  overflow-wrap: anywhere;
+}
+
+.or-agent-head, .or-recipient, .or-card-heading, .or-picker-header,
+.or-handoff, .or-seat-heading, .swarm-head {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  transition: box-shadow var(--t-base) var(--ease-out);
+  gap: var(--space-2);
+  min-width: 0;
+  align-items: center;
 }
 
-.or-agent-card:focus-within {
-  box-shadow: var(--shadow-1), 0 0 0 1.5px color-mix(in srgb, var(--accent) 40%, transparent);
+.or-card-heading, .or-handoff, .or-seat-heading, .swarm-head {
+  justify-content: space-between;
+  flex-wrap: wrap;
 }
 
-.or-agent-card .or-card-heading {
-  margin-bottom: 1.1rem;
-  padding-bottom: 1rem;
-  border-bottom: 0.5px solid var(--hairline);
+.or-card-heading > :is(h2, h3), .or-agent-copy, .or-picker-copy {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
-.or-agent-card h2 {
-  margin-bottom: 0;
-  font-size: var(--fs-title3);
+.or-agent-copy h2, .or-agent-copy .hint {
+  margin: 0;
+}
+
+.or-agent-copy h2 {
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+.or-agent-copy .hint, .or-presence, .or-connection-note {
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.6;
+}
+
+.or-agent-head .or-avatar {
+  width: 2.5rem;
+  height: 2.5rem;
+  margin-right: var(--space-1);
+}
+
+.or-agent-body {
+  padding: var(--space-2) 0 var(--space-1) 3.25rem;
+}
+
+.or-agent-body > p {
+  margin: 0;
+}
+
+#agents-list .or-manage {
+  width: var(--control-h);
+  min-width: var(--control-h);
+  padding: 0;
+  color: var(--ink-2);
+}
+
+.or-manage[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+#agents-list .or-assign {
+  padding-inline: var(--space-3);
+  color: var(--accent);
   font-weight: var(--w-strong);
 }
 
-.or-agent-card .eyebrow {
-  width: fit-content;
-  margin-bottom: 0.55rem;
-  padding: 0.18rem 0.65rem;
-  border-radius: var(--r-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--fs-caption);
+.or-presence[data-unavailable="true"] {
+  color: var(--danger);
 }
 
-.or-agent-card > .actions {
-  margin-top: auto;
-  padding-top: 1.25rem;
-}
-
-.or-agent-card .actions button {
-  min-height: 2.5rem;
-  padding: 0.4rem 0.95rem;
-  font-size: var(--fs-footnote);
-}
-
-.or-connection-note {
-  margin-bottom: 1rem;
-  color: var(--ink-2);
-  font-size: var(--fs-footnote);
-  line-height: 1.7;
+@container agents (max-width: 34rem) {
+  .or-agent-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 0 var(--space-1);
+  }
+  .or-agent-head .or-avatar {
+    margin-right: var(--space-1);
+    grid-row: 1 / 3;
+  }
+  .or-presence {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .or-agent-head button {
+    grid-row: 1 / 3;
+  }
+  .or-agent-body {
+    padding-inline-start: 0;
+  }
 }
 
 /* ---- forms that gather several things --------------------------------------------------------------- */
@@ -312,6 +383,7 @@
 
 .or-check {
   display: flex;
+  min-height: var(--control-h);
   flex-direction: row;
   align-items: flex-start;
   justify-content: flex-start;
@@ -344,17 +416,35 @@
 
 .or-agent-choices {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--space-1);
+  max-height: 18rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: var(--space-1);
 }
 
 .or-agent-choices .or-check {
-  flex-wrap: wrap;
-  align-content: flex-start;
-  padding: 0.8rem 0.9rem;
+  align-items: center;
+  padding: var(--space-2);
   border-radius: var(--r-m);
-  background: var(--surface-2);
   transition: background-color var(--t-fast), box-shadow var(--t-fast);
+}
+
+.or-member-name {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.or-agent-choices .or-check input {
+  order: 1;
+  margin: 0;
+}
+
+.or-agent-choices .or-check:has(input:disabled) {
+  color: var(--ink-2);
+  cursor: default;
 }
 
 .or-agent-choices .or-check:has(input:checked) {
@@ -367,469 +457,1197 @@
   outline-offset: 2px;
 }
 
-.or-agent-choices .or-check > .hint {
-  flex-basis: calc(100% - 1.85rem);
-  min-width: 0;
-  margin-top: -0.55rem;
-  margin-left: 1.85rem;
+#agent-create-form {
+  gap: var(--space-3);
 }
 
-/* The editable brief stays above all assignments. Cards follow the same order on narrow screens.
-   共用目标放在分工上方，手机按同一顺序显示各步。 */
-#collaboration-compose,
-#collaboration-task-form,
-#collaboration-task-form > * {
+#agent-create-form :is(.hint, .or-connection-note) {
+  margin: 0;
+}
+
+#agent-create-form .or-options > .or-check {
+  margin-bottom: 0;
+}
+
+/* One brief, a compact roster, and a single primary action at each stage.
+   目标、阵容、计划。设置折叠后仍能核对可见范围、时限和费用。 */
+#collaboration-task-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  container: composer / inline-size;
+}
+
+#collaboration-task-form, #collaboration-task-form > *, .or-options > *, .or-route-steps > * {
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
-}
-
-#collaboration-task-form {
-  gap: 0.85rem;
 }
 
 #collaboration-task-form :is(input:not([type="checkbox"]), select, textarea) {
-  min-height: var(--control-h);
-  max-width: 100%;
-  font-size: max(16px, var(--fs-body));
+  width: 100%;
+  background: var(--surface-2);
+  padding: var(--space-2) var(--space-3);
+  color: var(--ink);
+  border: 0;
+  line-height: 1.45;
+  border-radius: var(--r-m);
+  scroll-margin-block: 4rem 7rem;
 }
 
-#collaboration-task-form .or-check {
-  min-height: var(--control-h);
+/* On WebKit a native select can ignore min-height while keeping its system appearance.
+   WebKit 原生下拉控件需要显式高度才有完整触控区域。 */
+:is(#collaboration-tasks, #agent-create, #agents-list, #collaboration-task-form) select {
+  height: var(--control-h);
 }
 
-#collaboration-task-form .or-step-draft textarea {
-  background: var(--surface);
+#collaboration-task-form .or-search input[type="search"] {
+  padding-inline-start: 2.375rem;
 }
 
-.or-routing:not([hidden]),
-.or-manual:not([hidden]) {
+#collaboration-task-form :is(button, summary, input[type="checkbox"]) {
+  scroll-margin-block: 4rem 7rem;
+}
+
+#collaboration-task-form .hint {
+  display: block;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+}
+
+.or-composer-top {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.8rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  align-items: center;
 }
 
-.or-route-filters,
-.or-route-steps {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
-  gap: 0.65rem 0.9rem;
-  align-items: end;
+#collaboration-task-form .or-goal {
+  display: contents;
 }
 
-.or-route-steps {
-  align-items: stretch;
+.or-goal span {
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+  color: var(--ink);
 }
 
-.or-route-steps:empty,
-.or-selected-steps:empty {
+.or-goal textarea {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+#collaboration-task-form .or-composer-top select {
+  grid-column: 2;
+  grid-row: 1;
+  width: auto;
+  max-width: 45cqi;
+  background: transparent;
+  color: var(--accent);
+  font-weight: var(--w-medium);
+  text-align: end;
+  padding-inline: 0;
+}
+
+.or-options {
+  border-block: 1px solid var(--hairline);
+}
+
+.or-options > summary, .or-instruction > summary, .or-seat-group > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+  cursor: pointer;
+  font-size: var(--fs-label);
+  list-style: none;
+}
+
+:is(.or-options, .or-instruction, .or-seat-group) > summary::-webkit-details-marker {
   display: none;
 }
 
-.or-route-steps .or-step-draft {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.9rem;
-  overflow-wrap: anywhere;
+:is(.or-options, .or-seat-group) > summary::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  flex: none;
+  border: solid var(--ink-2);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  margin: 0 var(--space-1) var(--space-1) var(--space-1);
 }
 
-.or-route-steps .or-step-draft > label {
-  margin-top: auto;
+:is(.or-options, .or-seat-group)[open] > summary::after {
+  transform: rotate(225deg);
+  margin-block: var(--space-1) 0;
 }
 
-.or-route-steps .or-step-draft h3,
-.or-preview-status,
-.or-route-facts,
-.or-route-warning,
-#collaboration-task-form > .hint {
-  margin: 0;
-  line-height: 1.55;
-  font-size: var(--fs-footnote);
-  color: var(--ink-2);
-}
-
-.or-route-steps .or-step-draft h3,
-.or-preview-status {
-  color: var(--ink);
-  font-weight: var(--w-strong);
-  font-size: var(--fs-subhead);
-}
-
-.or-route-warning {
-  color: var(--accent);
-}
-
-.or-preview-status {
-  scroll-margin-block: calc(var(--safe-top) + 4.5rem) 1rem;
-}
-
-.or-preview-status:focus-visible {
-  outline-offset: 0.25rem;
-  outline: 2px solid var(--accent);
-}
-
-.or-seat-group,
-.or-slots,
-.or-seat-list,
-.swarm-summary,
-.swarm-members {
-  min-width: 0;
-}
-
-.or-seat-list,
-.swarm-members {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
-  gap: 0.75rem;
-}
-
-.or-seat-group > summary {
-  min-height: var(--control-h);
-  cursor: pointer;
-  line-height: var(--control-h);
-  color: var(--accent);
-  font-size: var(--fs-subhead);
+.or-options > summary > :first-child {
+  flex: none;
   font-weight: var(--w-medium);
 }
 
-.or-seat-heading,
-.swarm-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.25rem;
-  flex-wrap: wrap;
-  color: var(--ink);
+.or-setting-value {
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  text-align: end;
+  margin-left: auto;
+}
+
+.or-setting-value[data-shared="true"] {
+  color: var(--warn);
+  font-weight: var(--w-strong);
+}
+
+.or-options > :not(summary) {
+  margin-bottom: var(--space-3);
+}
+
+.or-route-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: var(--space-2) var(--space-4);
+  align-items: end;
+}
+
+.or-manual, .or-routing, .or-selected-steps, .or-route-steps {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.or-routing:not(:has(> :not([hidden]):not(:empty))), .or-selected-steps:empty, .or-route-steps:empty {
+  display: none;
+}
+
+.or-seat-group {
+  min-width: 0;
   font-size: var(--fs-subhead);
 }
 
-.or-seat-heading {
-  margin-bottom: 0.4rem;
+.or-seat-heading, .or-handoff {
+  min-height: var(--control-h);
+  gap: 0 var(--space-2);
+}
+
+.or-seat-heading strong, .or-handoff strong, .swarm-count {
+  font-size: var(--fs-subhead);
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+
+#collaboration-task-form :is(.or-small, .or-handoff .or-check) {
+  min-height: var(--control-h);
+  padding: var(--space-2);
+  font-size: var(--fs-label);
+  background: transparent;
+}
+
+.or-seat-list {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .or-seat {
-  container-type: inline-size;
-  min-width: 0;
   margin: 0;
-  padding: 0.4rem 0.75rem 0.75rem;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--r-m);
-}
-
-.or-seat legend {
-  padding: 0 0.3rem;
-  font-weight: var(--w-medium);
-  font-size: var(--fs-footnote);
-  color: var(--ink);
-}
-
-.or-seat-controls {
-  display: flex;
-  gap: 0.45rem;
-}
-
-.or-seat-controls select {
-  flex: 1;
   min-width: 0;
+  padding: var(--space-1) 0 0;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.or-seat legend:not(.sr-only) {
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+  color: var(--ink-2);
+  padding-inline: var(--space-1);
+}
+
+.or-seat-controls, .or-seat-edit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.or-seat-mark {
+  flex: none;
+  display: grid;
+  width: 1.75rem;
+  height: 1.75rem;
+  place-items: center;
+  color: var(--ink-2);
+  background: var(--surface-2);
+  border-radius: var(--r-s);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-strong);
+}
+
+.or-seat-mark .or-avatar {
+  width: 100%;
+  height: 100%;
+}
+
+.or-seat-mark > svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+#collaboration-task-form .or-seat select {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: var(--space-1);
+  background: transparent;
   text-overflow: ellipsis;
 }
 
-.or-seat-controls select + select {
-  flex: 0 1 36%;
+#collaboration-task-form .or-seat select + select {
+  flex: 0 1 auto;
+  width: 4.25rem;
+  background-color: var(--surface-2);
 }
 
-.or-seat:lang(en) .or-seat-controls select + select {
-  flex-basis: 8.25rem;
+#collaboration-task-form:lang(en) .or-seat select + select,
+#collaboration-task-form:lang(ja) .or-seat select + select {
+  width: min(8.5rem, 32%);
 }
 
-/* Give long role names their own line in a narrow seat, including a desktop side panel.
-   空间较窄时，长角色名单独一行，桌面侧栏也适用。 */
-@container (max-width: 19rem) {
-  .or-seat-controls:lang(en),
-  .or-seat-controls:lang(ja) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .or-seat-controls:is(:lang(en), :lang(ja)) select:first-child {
-    grid-column: 1 / -1;
-  }
-}
-
-#collaboration-task-form .or-seat :is(select, textarea) {
-  padding: 0.55rem 0.625rem;
-  line-height: 1.4;
-  border-radius: var(--r-s);
-}
-
-#collaboration-task-form .or-seat textarea {
+.or-seat-identity {
   display: block;
-  margin-top: 0.5rem;
-}
-
-.or-seat-identity:not([hidden]) {
-  display: block;
-  margin-top: 0.4rem;
-  font-size: var(--fs-footnote);
+  padding-inline: var(--space-2);
   color: var(--ink-2);
+  font: var(--fs-footnote)/1.5 var(--mono);
   overflow-wrap: anywhere;
 }
 
-.or-seat [aria-invalid="true"] {
-  box-shadow: inset 0 0 0 1.5px var(--danger);
+#collaboration-task-form .or-seat [aria-invalid="true"] {
+  outline: 1px solid var(--danger);
+  color: var(--danger);
+}
+
+.or-seat-edit {
+  align-items: flex-start;
+}
+
+.or-instruction {
+  flex: 1;
+  min-width: 0;
+}
+
+.or-instruction > summary {
+  padding-inline: var(--space-2);
+  color: var(--ink-2);
+  line-height: 1.4;
+  justify-content: space-between;
+}
+
+.or-instruction > summary span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.or-instruction > summary svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+
+.or-instruction[open] > summary {
+  color: var(--accent);
+}
+
+#collaboration-task-form .or-instruction textarea {
+  min-height: 5.5rem;
+  margin-bottom: var(--space-2);
+}
+
+.or-handoff {
+  border-top: 1px solid var(--hairline);
+}
+
+.or-handoff > strong::before, .swarm-gather::before {
+  content: "";
+  display: inline-block;
+  width: 0.625rem;
+  height: 0.625rem;
+  border: solid var(--ink-3);
+  border-width: 0 0 1.5px 1.5px;
+  border-bottom-left-radius: 4px;
+  margin: 0 var(--space-2) 0 var(--space-1);
+}
+
+.or-seat.or-gather {
+  border: 0;
+  padding-top: 0;
+}
+
+#collaboration-task-form :is(.or-picker-trigger, .or-picker-dismiss, .or-remove) {
+  display: inline-grid;
+  flex: 0 0 var(--control-h);
+  width: var(--control-h);
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-2);
+}
+
+#collaboration-task-form .or-picker-trigger[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 #collaboration-task-form .or-remove {
-  width: var(--control-h);
-  padding: 0;
-  flex: none;
-  font-size: var(--fs-title2);
-  color: var(--ink-2);
+  order: 1;
+  color: var(--danger);
 }
 
-#collaboration-task-form button,
-#collaboration-task-form summary {
-  min-height: var(--control-h);
-}
-
-.or-seat-group > .or-check {
-  width: fit-content;
-  margin-block: 0.25rem;
-}
-
-.or-gather {
-  grid-column: 1 / -1;
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-.or-seat.or-gather > legend {
-  color: var(--accent);
-}
-
-.or-seat.or-gather > legend::before {
-  content: "→ ";
-}
-
-.swarm-summary {
-  margin: 0.6rem 0 1rem;
-  padding: 0.65rem 0.8rem 0.8rem;
+.or-picker {
+  margin: var(--space-2) 0;
+  padding: var(--space-2);
   border-radius: var(--r-m);
-  background: var(--surface-2);
-  overflow-wrap: anywhere;
-}
-
-.swarm-summary .swarm-reuse,
-.swarm-summary .swarm-seat {
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  flex-direction: column;
-  min-height: var(--control-h);
-  color: var(--accent);
-  font-size: var(--fs-footnote);
-  cursor: pointer;
-}
-
-.swarm-summary .swarm-reuse {
-  border: 0;
-  padding: 0.15rem 0.35rem;
-  background: transparent;
-  font-weight: var(--w-medium);
-}
-
-.swarm-members {
-  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
-  gap: 0.45rem;
-  margin-top: 0.45rem;
-}
-
-.swarm-summary .swarm-seat {
-  width: 100%;
-  min-width: 0;
-  padding: 0.625rem 0.75rem;
-  gap: 0.2rem;
-  border: 0;
-  border-radius: var(--r-s);
+  border: 1px solid var(--hairline-strong);
   background: var(--surface);
-  line-height: 1.4;
-  text-align: left;
 }
 
-.swarm-name,
-.swarm-status,
-.swarm-link {
-  max-width: 100%;
-  text-wrap: pretty;
-  white-space: normal;
-  overflow-wrap: anywhere;
+.or-picker-header .or-search {
+  flex: 1;
 }
 
-.swarm-name {
+.or-pick-label {
+  flex: 1;
+  min-width: 0;
   font-size: var(--fs-subhead);
-  font-weight: var(--w-medium);
+}
+
+.or-suggestions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-block: var(--space-1);
+}
+
+.or-picker:not([hidden]) + .or-suggestions {
+  display: none;
+}
+
+.or-suggestions .or-picker-note[data-recent="true"] {
+  color: var(--ok);
+}
+
+.or-suggestions .or-picker-option:focus-visible {
+  outline-offset: -2px;
+}
+
+.or-picker-results {
+  max-height: min(17rem, 32dvh);
+  margin-top: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+#collaboration-task-form .or-picker-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  text-align: start;
+  background: transparent;
   color: var(--ink);
 }
 
-.swarm-status,
-.swarm-summary p {
+#collaboration-task-form .or-picker-option[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+#collaboration-task-form .or-picker-option:disabled {
+  opacity: 1;
+  color: var(--ink-2);
+}
+
+.or-picker-option:focus-visible {
+  outline-offset: -2px;
+}
+
+.or-picker-copy {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--fs-subhead);
+}
+
+.or-picker-note, .or-picker-copy .hint {
   font-size: var(--fs-footnote);
   color: var(--ink-2);
   font-weight: var(--w-regular);
 }
 
-.swarm-summary p {
-  margin: 0.3rem 0;
+.or-picker-note {
+  max-width: 35%;
+  text-align: end;
+}
+
+@container composer (min-width: 40rem) {
+  #collaboration-task-form[data-kind="swarm"] .or-seat-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-5);
+  }
+
+  .or-seat:has(.or-picker:not([hidden])) {
+    grid-column: 1 / -1;
+  }
+}
+
+@container composer (max-width: 20rem) {
+  #collaboration-task-form .or-seat select {
+    padding-inline: 0;
+  }
+
+  .or-seat-controls {
+    gap: 2px;
+  }
+
+  .or-options > summary, .or-handoff {
+    font-size: var(--fs-footnote);
+    column-gap: var(--space-1);
+  }
+}
+
+.or-step-draft {
+  min-width: 0;
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--hairline);
+}
+
+.or-step-draft :is(h3, p), .or-preview-status, .or-route-warning {
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.or-step-draft h3, .or-preview-status {
+  font-size: var(--fs-subhead);
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+
+.or-route-facts, .or-route-warning, .or-step-draft .hint {
+  font-size: var(--fs-footnote);
+  color: var(--ink-2);
+}
+
+.or-route-warning {
+  color: var(--warn);
+}
+
+.or-preview-status {
+  padding-block: var(--space-2);
+  scroll-margin-block-start: calc(4rem + var(--safe-top));
+}
+
+.or-step-draft > label {
+  margin-top: var(--space-2);
+}
+
+.or-plan-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  background: var(--canvas);
+}
+
+.assignment-sheet .or-plan-end {
+  bottom: calc(-1 * (var(--safe-bottom) + 1.25rem));
+  padding-bottom: calc(var(--safe-bottom) + 1.75rem);
+}
+
+.or-plan-end .hint {
+  flex: 1 1 9rem;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  margin: 0;
   line-height: 1.5;
 }
 
-.swarm-summary .swarm-alert,
+.or-plan-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-left: auto;
+  max-width: 100%;
+}
+
+#collaboration-task-form .or-plan-actions button {
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-strong);
+  white-space: normal;
+}
+
+#collaboration-task-form .or-plan-actions button.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+#collaboration-task-form .or-plan-actions button.ghost {
+  background: transparent;
+  color: var(--ink-2);
+}
+
+/* The same team strip is used for approval, progress and evidence in either surface.
+   聊天和工作台共用同一阵容，各席位直接进入本人的下一项操作或证据。 */
+.swarm-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--space-1);
+  container: roster / inline-size;
+  color: var(--ink);
+}
+
+.swarm-summary .swarm-reuse {
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+  padding: var(--space-2);
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+}
+
+.swarm-head:has(.swarm-toggle) {
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+}
+
+.swarm-summary .swarm-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 1;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: var(--space-1);
+  text-align: start;
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+}
+
+.swarm-toggle[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+
+.swarm-toggle > svg, .swarm-faces {
+  flex: none;
+}
+
+.swarm-faces, .swarm-totals {
+  display: flex;
+  align-items: center;
+}
+
+.swarm-faces .or-avatar {
+  width: 1.75rem;
+  height: 1.75rem;
+  box-shadow: 0 0 0 2px var(--canvas);
+}
+
+.swarm-faces .or-avatar + .or-avatar {
+  margin-inline-start: -0.5rem;
+}
+
+.swarm-faces .or-avatar > svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.swarm-totals {
+  gap: 0 var(--space-3);
+  flex-wrap: wrap;
+}
+
+.swarm-totals .swarm-counts {
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+@container roster (max-width: 26rem) {
+  .swarm-faces {
+    display: none;
+  }
+
+  .swarm-totals .swarm-count {
+    font-size: var(--fs-label);
+  }
+
+  .swarm-head:has(.swarm-toggle) .swarm-reuse {
+    flex: 0 0 auto;
+    padding-inline: var(--space-1);
+  }
+}
+
+.swarm-members {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.swarm-summary .swarm-seat {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0 var(--space-3);
+  min-width: 0;
+  width: 100%;
+  padding: var(--space-2);
+  text-align: start;
+  border: 0;
+  border-radius: var(--r-s);
+  background: transparent;
+  color: var(--ink);
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.swarm-seat .or-avatar {
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+
+.swarm-name, .swarm-status, .swarm-link {
+  min-width: 0;
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+.swarm-name {
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-strong);
+}
+
+.swarm-summary p, .swarm-status, .swarm-link {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-regular);
+}
+
+.swarm-link {
+  color: var(--accent);
+  font-weight: var(--w-medium);
+}
+
+.swarm-summary .swarm-alert, .swarm-seat[data-tone="needs"] .swarm-link {
+  color: var(--warn);
+  font-weight: var(--w-medium);
+}
+
 .swarm-seat[data-tone="bad"] .swarm-status {
   color: var(--danger);
 }
 
-.swarm-summary .swarm-seat:hover,
-.swarm-summary .swarm-seat:focus-visible {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+.swarm-summary :is(.swarm-owner, .swarm-blockers, .swarm-alert) {
+  padding: var(--space-2);
 }
 
 .swarm-summary .swarm-gather {
-  margin-top: 0.45rem;
-}
-
-.swarm-gather .swarm-name::before {
-  content: "→ ";
-  color: var(--accent);
-}
-
-.swarm-summary .swarm-owner {
-  margin-bottom: 0;
-}
-
-.or-selected-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.or-step-draft {
-  padding: 1.1rem;
-  border-radius: var(--r-m);
   background: var(--surface-2);
+  position: relative;
+  padding-inline-start: var(--space-7);
 }
 
-.or-manual .or-step-draft h3 {
-  margin: 0 0 0.75rem;
+.swarm-summary .swarm-gather::before {
+  position: absolute;
+  left: var(--space-2);
+  top: 35%;
 }
 
-.or-step-draft .hint {
-  margin-bottom: 0;
-}
-
-.or-small {
-  min-height: 2.25rem;
-  padding: 0.3rem 0.8rem;
-  font-size: var(--fs-caption);
-}
-
-.or-disclosure {
-  padding-top: 0.5rem;
+@container roster (min-width: 34rem) {
+  .swarm-members {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-1) var(--space-3);
+  }
 }
 
 .or-disclosure > summary {
-  min-height: 2.5rem;
+  min-height: var(--control-h);
+  padding-block: var(--space-3);
+  line-height: 1.35;
   color: var(--accent);
-  font-size: var(--fs-footnote);
+  font-size: var(--fs-label);
   font-weight: var(--w-medium);
   cursor: pointer;
 }
 
-.or-disclosure[open] > summary {
-  margin-bottom: 0.6rem;
-}
-
 .or-disclosure > label {
-  margin-bottom: 0.9rem;
+  margin-bottom: var(--space-3);
 }
 
 .or-disclosure > pre {
-  margin: 0.4rem 0 1rem;
+  margin: var(--space-1) 0 var(--space-4);
 }
 
-/* ---- a task you have handed out ---------------------------------------------------------------------- */
-/* ---- 一个你已经交出去的任务 ---- */
 .or-plan-review {
-  padding: 1.35rem;
-  border-radius: var(--r-l);
-  background: var(--accent-soft);
-}
-
-.or-plan-review > h3 {
-  color: var(--accent);
-  font-size: var(--fs-title3);
+  padding-block: var(--space-2);
 }
 
 .or-plan-review form {
-  gap: 0.75rem;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.or-plan-review form .hint {
+  flex: 1 1 12rem;
 }
 
 .or-step {
-  position: relative;
-  margin-left: 0.35rem;
-  padding: 0.85rem 0 0.25rem 1.05rem;
-  border-left: 2px solid var(--hairline-strong);
+  margin: 0;
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--hairline);
 }
 
-.or-step::before {
-  content: "";
-  position: absolute;
-  top: 1.2rem;
-  left: -0.4rem;
-  width: 0.75rem;
-  height: 0.75rem;
-  border: 2px solid var(--surface);
-  border-radius: 50%;
-  background: var(--hairline-strong);
+.or-step .or-card-heading {
+  align-items: center;
+  flex-wrap: wrap;
 }
 
-.or-step[data-tone="needs"]::before {
-  background: var(--accent);
-}
-
-.or-step[data-tone="good"]::before,
-.or-step[data-tone="live"]::before {
-  background: var(--leaf);
-}
-
-.or-step[data-tone="bad"]::before {
-  background: var(--danger);
-}
-
-.or-prewrap {
-  font-size: var(--fs-footnote);
-  line-height: 1.75;
+.or-prewrap, .or-disclosure pre {
+  font-size: var(--fs-subhead);
+  line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .or-attention {
-  padding: 0.85rem 1rem;
-  border-left: 2px solid var(--accent);
-  border-radius: 2px var(--r-m) var(--r-m) 2px;
-  background: var(--surface-2);
-  font-size: var(--fs-footnote);
-  line-height: 1.7;
+  padding: var(--space-3);
+  color: var(--warn);
+  border-radius: var(--r-s);
+  background: var(--warn-bg);
+  font-size: var(--fs-label);
+  line-height: 1.55;
+}
+
+/* Reading surfaces. Keep the physical measure proportional to the chosen type.
+   交付长文沿用系统字形。标题和下文相近，引用、原文、数据列各有独立节奏。 */
+.or-prose, .or-prewrap, #collaboration-detail .or-disclosure > pre {
+  max-inline-size: 40em;
+  max-inline-size: 40ic;
+  font: var(--w-regular) var(--fs-body)/1.75 var(--font);
+  color: var(--ink);
+  text-align: start;
+  word-break: normal;
+  overflow-wrap: anywhere;
+  line-break: strict;
+  text-wrap: pretty;
+  font-variant-numeric: proportional-nums;
+}
+
+:is(.or-prose, .or-prewrap, #collaboration-detail .or-disclosure > pre):lang(en) {
+  max-inline-size: 65ch;
+  line-height: 1.65;
+  line-break: auto;
 }
 
 .or-result {
-  max-height: 30rem;
+  overflow: auto;
+  scrollbar-width: thin;
   padding: 0;
   border: 0;
   background: transparent;
-  font-family: inherit;
+  white-space: normal;
+}
+
+.or-prose :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.6em 0 0.4em;
+  color: var(--ink);
+  font-size: 1em;
+  font-weight: var(--w-strong);
+  line-height: 1.4;
+  text-wrap: balance;
+  scroll-margin-block: var(--space-6);
+}
+
+.or-prose :is(h1, h2) {
+  font-size: 1.25em;
+}
+
+.or-prose h3 {
+  font-size: 1.125em;
+}
+
+.or-prose :is(p, ul, ol, pre, blockquote, .table-wrap, .code) {
+  margin: 0.85em 0;
+  font: inherit;
+  color: inherit;
+}
+
+.or-prose :is(h1, h2, h3, h4, h5, h6) + :is(p, ul, ol, pre, blockquote, .table-wrap, .code) {
+  margin-top: 0;
+}
+
+.or-prose :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+
+.or-prose li {
+  padding-inline-start: 0.25em;
+  margin-block: 0.375em;
+}
+
+.or-prose li::marker {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.or-prose li > :is(ul, ol) {
+  margin-block: 0.4em;
+}
+
+.or-prose blockquote {
+  margin-block: 1.25em;
+  padding-inline: 1em 0.5em;
+  border-inline-start: 2px solid var(--accent);
+  color: var(--ink-2);
+}
+
+.or-prose :is(a, a:visited) {
+  color: var(--accent);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+
+.or-prose .host {
+  margin-inline-start: 0.35em;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+}
+
+.or-prose hr {
+  margin: 2em 0;
+  border: none;
+  border-top: 1px solid var(--hairline);
+}
+
+.or-prose .table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.or-prose table {
+  border-spacing: 0;
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+
+.or-prose :is(td, th) {
+  padding: var(--space-2) var(--space-3);
+  text-align: start;
+  vertical-align: top;
+  min-width: 5.5em;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.or-prose th {
+  color: var(--ink-2);
+  font-weight: var(--w-strong);
+  border-color: var(--hairline-strong);
+}
+
+.or-prose :is(td, th).al-right {
+  text-align: right;
+}
+
+.or-prose :is(td, th).al-center {
+  text-align: center;
+}
+
+.or-prose :is(code, .code pre, .lang) {
+  font: var(--w-regular) 0.9em/1.6 var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-autospace: no-autospace;
+}
+
+.or-prose code.inline {
+  color: var(--accent-strong);
+  padding-inline: 0.25em;
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+}
+
+.or-prose .code {
   font-size: var(--fs-subhead);
-  line-height: 1.8;
+  background: var(--surface-2);
+  border-radius: var(--r-m);
+  padding-inline: var(--space-3);
+}
+
+.or-prose .code-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--ink-2);
+}
+
+.or-prose .code pre {
+  padding: 0 0 var(--space-3);
+  margin: 0;
+  white-space: pre;
+  line-height: 1.6;
+  overflow: auto;
+  color: var(--ink);
+  background: transparent;
+}
+
+.or-prose .code pre code {
+  font: inherit;
+}
+
+.or-prose .or-original {
+  margin: 0;
+  padding: 0;
+  max-height: none;
+  font: inherit;
+  background: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-autospace: no-autospace;
+}
+
+.or-prose > :first-child, .or-prose :is(li, blockquote) > :first-child {
+  margin-top: 0;
+}
+
+.or-prose > :last-child, .or-prose :is(li, blockquote) > :last-child {
+  margin-bottom: 0;
+}
+
+body:has(.or-reader[open]) {
+  overflow: hidden;
+}
+
+dialog.or-reader {
+  width: min(72rem, 94vw);
+  max-width: none;
+  height: min(55rem, 92dvh);
+  max-height: none;
+  margin: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xl);
+  background: var(--canvas);
+  color: var(--ink);
+  padding: 0;
+  overflow: hidden;
+}
+
+dialog.or-reader[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.or-reader::backdrop {
+  background: var(--scrim);
+}
+
+.or-reader-bar, .or-reader-author {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.or-reader-bar {
+  flex-wrap: wrap;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.or-reader-author {
+  flex: 1;
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+}
+
+.or-reader-author > :last-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.or-reader :is(button, summary), .or-prose .copy {
+  min-height: var(--control-h);
+  min-width: var(--control-h);
+  border: 0;
+  padding: var(--space-2);
+  border-radius: var(--r-s);
+  font-size: var(--fs-label);
+  color: var(--ink-2);
+  background: none;
+  cursor: pointer;
+}
+
+.or-reader :is(button, summary):focus-visible {
+  outline-offset: -2px;
+}
+
+.or-reading :is(h1, h2, h3, h4, h5, h6):focus-visible {
+  outline: 2px solid transparent;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.28em;
+}
+
+.or-reader .or-reader-close {
+  display: grid;
+  place-items: center;
+  width: var(--control-h);
+}
+
+.or-reading {
+  --reading-inset: clamp(1.25rem, 5vw, 4rem);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--reading-inset);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--reading-inset);
+  padding-bottom: max(3rem, var(--safe-bottom));
+  scrollbar-width: thin;
+}
+
+.or-reading article {
+  min-width: 0;
+  flex: 1;
+  margin-inline: auto;
+}
+
+.or-reading #or-reader-title {
+  margin: 0 0 1.2em;
+  font-size: clamp(1.4rem, 1.1rem + 1vw, 1.85rem);
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+}
+
+.or-reading .or-report > :first-child {
+  margin-top: 0;
+}
+
+.or-contents {
+  position: sticky;
+  top: 0;
+  flex: none;
+  max-width: 14rem;
+  width: 22%;
+  max-height: calc(100% - var(--space-4));
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.or-contents summary {
+  font-weight: var(--w-strong);
+  color: var(--ink);
+}
+
+.or-contents .or-jump {
+  display: grid;
+  grid-template-columns: 1.6rem minmax(0, 1fr);
+  gap: var(--space-1);
+  align-items: baseline;
+  text-align: start;
+  justify-content: flex-start;
+  font-weight: var(--w-regular);
+  width: 100%;
+  height: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.or-contents .or-jump > :first-child {
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.or-contents .or-jump[aria-current="location"] {
+  color: var(--accent);
+  font-weight: var(--w-strong);
+  background: var(--accent-soft);
+}
+
+@media (max-width: 959px) {
+  .or-reading {
+    display: block;
+    padding-top: var(--space-3);
+  }
+
+  .or-contents {
+    position: static;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    margin-bottom: var(--space-4);
+    border-bottom: 1px solid var(--hairline);
+  }
+}
+
+@media (max-width: 680px) {
+  dialog.or-reader {
+    width: 100%;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .or-reader-bar {
+    gap: var(--space-1);
+    padding: max(var(--space-2), var(--safe-top)) max(var(--space-2), var(--safe-right)) var(--space-2) max(var(--space-3), var(--safe-left));
+  }
+
+  .or-reader-author .or-avatar {
+    width: 1.75rem;
+    height: 1.75rem;
+  }
+
+  .or-reader-bar button {
+    font-size: var(--fs-footnote);
+    padding-inline: var(--space-1);
+  }
+
+  .or-reading {
+    padding-inline: max(var(--reading-inset), var(--safe-left)) max(var(--reading-inset), var(--safe-right));
+  }
+}
+
+.or-result-tools {
+  display: flex;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+#collaboration-detail .or-result-tools button {
+  padding: var(--space-2);
+  font-size: var(--fs-footnote);
+  color: var(--ink-2);
 }
 
 .or-files {
@@ -935,6 +1753,9 @@
 
 #collaboration-detail {
   overflow-wrap: anywhere;
+  min-width: 0;
+  box-shadow: none;
+  border-radius: var(--r-m);
 }
 
 #collaboration-detail :is(h2, summary, .task-question) {
@@ -947,7 +1768,7 @@
 }
 
 #collaboration-detail .or-step .or-card-heading {
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
   gap: 0.25rem 0.5rem;
 }
@@ -995,10 +1816,32 @@
 }
 
 #collaboration-detail .or-evidence .or-result {
-  margin-block: 0.5rem;
-  line-height: 1.6;
+  margin-block: var(--space-1);
   max-height: min(28rem, 45dvh);
   word-break: break-word;
+}
+
+#collaboration-detail .or-evidence :is(.or-result-tools, .or-files) {
+  display: inline-flex;
+  flex-flow: row wrap;
+  align-items: center;
+  vertical-align: middle;
+  max-width: 100%;
+}
+
+#collaboration-detail .or-evidence .or-file {
+  font-size: var(--fs-label);
+  padding: var(--space-2);
+  white-space: normal;
+}
+
+#collaboration-detail .or-evidence > summary {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+
+#collaboration-detail .task-detail-meta {
+  margin-block: var(--space-1);
 }
 
 #collaboration-detail .or-review {
@@ -1043,7 +1886,12 @@
 }
 
 #collaboration-detail > .or-card-heading {
-  margin-bottom: 0.75rem;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--canvas);
+  padding-block: var(--space-1);
+  margin-bottom: var(--space-1);
 }
 
 #collaboration-detail > .or-card-heading h2 {
@@ -1051,71 +1899,99 @@
   line-height: 1.5;
 }
 
-@media (max-width: 1100px) and (min-width: 761px) {
-  .or-agent-grid {
-    grid-template-columns: 1fr;
+@media (hover: hover) {
+  .or-reader :is(button, summary):not([aria-current="location"]):hover, .or-prose .copy:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+
+  #collaboration-list .task-card:not(:disabled, .selected):hover,
+  #collaboration-task-form :is(.or-picker-option, .or-picker-trigger, .or-instruction > summary):not(:disabled):hover,
+  .swarm-summary :is(.swarm-seat, .swarm-toggle):hover, #agents-list .or-agent-head button:not(:disabled):hover,
+  #thread-filter button:not(.selected):hover {
+    background-color: var(--hover);
+  }
+}
+
+@media (min-width: 761px) {
+  #collaboration-tasks > .task-layout:has(#collaboration-detail:not([hidden])) {
+    grid-template-columns: minmax(15rem, 0.8fr) minmax(0, 1.5fr);
+  }
+
+  #collaboration-detail, #collaboration-list:has(+ #collaboration-detail:not([hidden])) {
+    max-height: max(21rem, calc(100dvh - 18rem - var(--safe-top)));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-block: 0;
+  }
+
+  #collaboration-detail {
+    position: relative;
+    top: 0;
+    background: var(--canvas);
+    padding-inline: var(--space-4);
+    border-inline-start: 1px solid var(--hairline);
+    border-radius: 0;
   }
 }
 
 @media (max-width: 760px) {
-  .or-agent-grid,
-  .or-agent-choices {
-    grid-template-columns: 1fr;
+  #thread-filter:not([hidden]) {
+    display: contents;
   }
 
-  .or-card-heading {
-    flex-wrap: wrap;
-    gap: 0.5rem;
+  #thread-filter .or-search {
+    max-width: none;
+    flex-basis: 100%;
   }
 
-  .or-card-heading > .badge {
-    margin-bottom: 0.6rem;
+  #thread-filter .or-filters {
+    flex: 1 1 auto;
+    gap: 0;
   }
 
-  .or-plan-review {
-    padding: 1.1rem;
+  #collaboration-compose:not([open]) > summary {
+    padding-inline: var(--space-2);
+    gap: var(--space-1);
   }
 
-  .task-switch {
-    width: 100%;
+  #thread-filter button {
+    padding-inline: var(--space-2);
   }
 
-  .task-switch button {
-    padding-inline: 0.75rem;
-  }
-
-  .or-address input,
-  #secret-value {
-    font-size: max(1rem, 16px);
-  }
-
-  .or-check,
-  .or-disclosure > summary {
-    min-height: 2.75rem;
-  }
-
-  .or-small,
-  .or-agent-card .actions button,
-  .detail-close {
-    min-height: 2.75rem;
-  }
-
-  /* The list yields to the selected task on a phone. Back and Escape restore its row.
-     手机上列表和详情一次显示一个，返回或按 Esc 时焦点回到任务行。 */
   #collaboration-tasks:has(#collaboration-detail:not([hidden])) :is(#thread-filter, #collaboration-list, #collaboration-compose) {
     display: none;
   }
 
-  #collaboration-tasks .task-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   #collaboration-detail {
+    position: static;
+    scroll-margin-block-start: calc(var(--safe-top) + 3.5rem);
     max-height: none;
     overflow: visible;
+    padding: 0;
+    border: 0;
   }
 
-  .or-step {
-    padding-left: 0.9rem;
+  #collaboration-detail > .or-card-heading {
+    top: calc(var(--safe-top) + 3.5rem);
+  }
+
+  .or-agent-choices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 28rem) {
+  .or-plan-end {
+    position: static;
+  }
+}
+
+@media (forced-colors: active) {
+  #collaboration-list .task-card.selected, #thread-filter button.selected,
+  .or-picker-option[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

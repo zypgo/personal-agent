@@ -25,7 +25,19 @@ class Element extends FakeElement {
   removeAttribute(name) { this.attrs.delete(name); }
   focus() { this.focused = true; }
   contains(value) { return this === value || elements(this).includes(value); }
-  querySelector(selector) { return find(this, selector)[0] || null; }
+  closest(selector) {
+    for(let item=this;item;item=item.parentElement) {
+      if (selector === ".code" && item.className === "code") return item;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    if (selector === "[data-copy]") return find(this,"button").filter(button=>button.hasAttribute("data-copy"));
+    if (selector === "pre code") return find(this,"pre").flatMap(pre=>find(pre,"code"));
+    if (selector === "button, a") return [...find(this,"button"),...find(this,"a")];
+    return find(this, selector);
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   showModal() { this.open = true; }
   close() { this.open = false; this.listeners.get("close")?.(); }
   get elements() {
@@ -46,15 +58,17 @@ const note = (extra = {}) => ({
   backlinks: [{ path: "wiki/会议.md", title: "会议" }], updated: 1700000000, size: 80, obsidian: "obsidian://open?path=%2FUsers%2Fme%2Fvault%2Fwiki%2F%E5%BC%A0%E4%B8%89.md", ...extra,
 });
 
-function setup({ role = "owner", routes = {}, confirm = true, status = STATUS, listing = LISTING } = {}) {
+function setup({ role = "owner", routes = {}, confirm = true, status = STATUS, listing = LISTING, origin = "http://localhost" } = {}) {
   const ids = new Map();
   const get = (id) => {
     if (!ids.has(id)) ids.set(id, new Element("div"));
     return ids.get(id);
   };
   const doc = {
+    location: { origin },
     getElementById: get,
     createElement: (tag) => new Element(tag),
+    createElementNS: (_namespace, tag) => new Element(tag),
     createTextNode: (text) => new FakeText(text),
     createDocumentFragment: () => new Element("#fragment"),
     activeElement: null,
@@ -69,7 +83,7 @@ function setup({ role = "owner", routes = {}, confirm = true, status = STATUS, l
     if (handler) return await handler(path, options);
     if (path === "/api/v3/vault") return status;
     if (path.startsWith("/api/v3/vault/notes")) return listing;
-    if (path.startsWith("/api/v3/vault/note?")) return { note: note() };
+    if (path.startsWith("/api/v3/vault/note?")) return { note: note({ path: new URL(path, "https://test.invalid").searchParams.get("path") }) };
     if (path === "/api/v3/vault/lint") return { issues: [{ kind: "uncompiled", path: "raw/agents/Grok/r.md", detail: "还没有整理进 wiki/" }, { kind: "broken_link", path: "wiki/张三.md", detail: "[[还没写]] 找不到对应的笔记" }], counts: {} };
     throw new Error(`unexpected ${path}`);
   };
@@ -155,7 +169,9 @@ test("opening the page shows the count, the folders and the notes", async () => 
   assert.equal(text(get("vault-status")), "4 篇笔记 · 1 篇外部来的资料等着整理");
   assert.deepEqual(calls.map((call) => call.path), ["/api/v3/vault", "/api/v3/vault/notes?"]);
   const rows = get("knowledge-list").children;
-  assert.deepEqual(rows.map((row) => text(row)), ["笔记2", "外部资料1", "收件随手记的"]);
+  assert.deepEqual(rows.slice(0, 2).map(text), ["笔记2", "外部资料1"]);
+  assert.equal(find(rows[2], "span").find(item => item.className === "vault-copy").textContent, "收件随手记的");
+  assert.ok(find(rows[2], "time")[0].title);
   assert.equal(get("knowledge-new").disabled, false);
   assert.equal(get("vault-care").hidden, false);
   assert.equal(text(get("vault-care-summary")), "整理建议（2）");
@@ -254,7 +270,7 @@ test("results that arrive after the space changed are dropped", async () => {
 // ---- reading a note --------------------------------------------------------------------------------
 // ---- 读一条笔记 ----
 test("a note opens with its title, where it is, what it is and what it links to", async () => {
-  const { ui, get } = setup();
+  const { ui, get } = setup({ listing: { ...LISTING, notes: [note()] } });
   await ui.load();
   await click(get("knowledge-list").children[2]);
   const pane = get("vault-note");
@@ -275,7 +291,7 @@ test("a note opens with its title, where it is, what it is and what it links to"
 });
 
 test("what a note says is shown as text, never as page elements", async () => {
-  const hostile = note({ title: "<script>alert(1)</script>", text: "# <img src=x onerror=alert(1)>\n<b>粗</b> [点我](javascript:alert(1))" });
+  const hostile = note({ path: "wiki/x.md", title: "<script>alert(1)</script>", text: "# <img src=x onerror=alert(1)>\n<b>粗</b> [点我](javascript:alert(1))" });
   const { ui, get } = setup({ routes: { "GET /api/v3/vault/note": () => ({ note: hostile }) } });
   await ui.open("wiki/x.md");
   const html = toHtml(get("vault-note"));
@@ -303,12 +319,12 @@ test("the note chosen in the list is marked as the one being read", async () => 
   assert.equal(row.getAttribute("aria-current"), "true");
   await click(buttons(get("vault-note"), "关闭")[0]);
   assert.equal(get("vault-note").hidden, true);
-  assert.equal(get("knowledge-empty-editor").hidden, false);
+  assert.equal(get("knowledge-empty-editor").hidden, true, "a populated directory does not show the empty-state action");
   assert.equal(row.className.includes("selected"), false);
 });
 
 test("a note the product writes by itself cannot be edited, and a viewer cannot edit any", async () => {
-  const generated = setup({ routes: { "GET /api/v3/vault/note": () => ({ note: note({ generated: true }) }) } });
+  const generated = setup({ routes: { "GET /api/v3/vault/note": () => ({ note: note({ path: "wiki/index.md", generated: true }) }) } });
   await generated.ui.open("wiki/index.md");
   assert.equal(buttons(generated.get("vault-note"), "编辑").length, 0);
   assert.match(toHtml(generated.get("vault-note")), /自动生成/);
@@ -452,8 +468,9 @@ test("a note changed elsewhere in the meantime is not overwritten, and what was 
   await settled();
   assert.equal(area.value, "我写的");
   assert.equal(ui.hasDraft(), true);
-  assert.match(notices.at(-1)[0], /别处被改过/);
-  assert.equal(notices.at(-1)[1], true);
+  assert.match(text(find(form, "p")[0]), /别处被改过/);
+  assert.equal(find(form, "p")[0].getAttribute("role"), "alert");
+  assert.equal(notices.length, 0, "the actionable inline alert is not duplicated in a floating notice");
   const fresh = buttons(form, "载入最新")[0];
   assert.equal(fresh.hidden, false);
   assert.equal(find(form, "p")[0].hidden, false);
@@ -558,10 +575,12 @@ test("the history lists every change, who made it, and can put one back", async 
   assert.equal(buttons(rows[1], "恢复到改之前").length, 0, "a new note has no before to go back to");
   calls.length = 0;
   await click(buttons(rows[0], "恢复到改之前")[0]);
-  assert.deepEqual(calls[0], { path: "/api/v3/vault/restore", method: "POST", body: { version_id: 9 } });
+  assert.equal(calls[0].method, "GET");
+  assert.ok(calls[0].path.startsWith("/api/v3/vault/note?"), "check for a newer revision before replacing a note");
+  assert.deepEqual(calls[1], { path: "/api/v3/vault/restore", method: "POST", body: { version_id: 9 } });
   assert.equal(dialog.open, false);
   assert.deepEqual(notices.at(-1), ["已经恢复。", false]);
-  assert.equal(calls.some((call) => call.path.startsWith("/api/v3/vault/note?")), true, "the note is read again");
+  assert.equal(calls.slice(2).some((call) => call.path.startsWith("/api/v3/vault/note?")), true, "the note is read again");
 });
 
 test("a viewer can read the history but not put anything back", async () => {
@@ -580,7 +599,7 @@ test("a note with no history yet says so", async () => {
 });
 
 test("closing the history empties it, and so does a change of space", async () => {
-  const { ui, get } = setup({ routes: { "GET /api/v3/vault/history": () => ({ path: "p", versions }) } });
+  const { ui, get } = setup({ routes: { "GET /api/v3/vault/history": () => ({ path: "wiki/张三.md", versions }) } });
   await ui.open("wiki/张三.md");
   await click(buttons(get("vault-note"), "历史")[0]);
   get("knowledge-history-close").listeners.get("click")();
@@ -625,8 +644,347 @@ test("a change of space leaves nothing of the old one on the page", async () => 
   ui.clear();
   assert.equal(get("knowledge-list").children.length, 0);
   assert.equal(get("vault-note").hidden, true);
-  assert.equal(get("knowledge-empty-editor").hidden, false);
+  assert.equal(get("knowledge-empty-editor").hidden, true, "the new space has not loaded yet");
   assert.equal(text(get("vault-status")), "");
   assert.equal(get("knowledge-search").value, "");
   assert.equal(ui.hasDraft(), false);
+});
+
+const press = (key,target,extra={}) => ({
+  key,target,defaultPrevented:false,preventDefault(){ this.defaultPrevented=true; },...extra,
+});
+const submit = form => form.listeners.get("submit")({preventDefault(){}});
+
+test("public, forwarded and unknown addresses discard absolute paths and desktop URIs, even from an old server",async()=>{
+  for (const origin of ["https://library.invalid","https://localhost.invalid","http://192.0.2.1","file://","null",""]) {
+    const {ui,get}=setup({origin});
+    await ui.load();
+    await ui.open(note().path);
+    const info=get("vault-howto-body");
+    assert.equal(get("vault-howto-summary").textContent,"存储位置");
+    assert.match(info.textContent,/服务器/);
+    assert.doesNotMatch(toHtml(info),/Users|Obsidian/);
+    assert.doesNotMatch(toHtml(get("vault-note")),/obsidian:|在 Obsidian 打开/);
+    assert.equal(ui.state.status.root,null);
+    assert.equal(ui.state.note.obsidian,null);
+  }
+});
+
+test("local links require a loopback origin, a matching root and the exact path read from this vault",async()=>{
+  for(const origin of ["http://localhost:8080","http://127.0.0.1:8080","http://[::1]:8080"]){
+    const {ui,get}=setup({origin});
+    await ui.load();await ui.open(note().path);
+    assert.equal(find(get("vault-note"),"a")[0].getAttribute("href"),note().obsidian);
+    const path=find(get("vault-howto-body"),"code")[0];
+    assert.equal(path.hidden,true);
+    await click(buttons(get("vault-howto-body"),"显示路径")[0]);
+    assert.equal(path.hidden,false);
+    await click(buttons(get("vault-howto-body"),"隐藏路径")[0]);
+    assert.equal(path.hidden,true);
+  }
+  for(const obsidian of ["javascript:alert(1)", "obsidian://open?path=%2Fother%2Ffile.md",note().obsidian+"&vault=untrusted","obsidian://open?path=%zz"]){
+    const {ui,get}=setup({routes:{"GET /api/v3/vault/note":()=>({note:note({obsidian})})}});
+    await ui.load();await ui.open(note().path);
+    assert.equal(find(get("vault-note"),"a").length,0);
+  }
+});
+
+test("a cloud save response cannot put a stale desktop deep link back on the page",async()=>{
+  const saved=note({rev:"r2",text:"云端正文"});
+  const {ui,form,area,get}=await startEditing({origin:"https://library.invalid",routes:keeping(saved)});
+  area.value=saved.text;form.listeners.get("input")();
+  submit(form);await settled();
+  assert.equal(ui.state.note.obsidian,null);
+  assert.equal(ui.state.note.rev,"r2");
+  assert.doesNotMatch(toHtml(get("vault-note")),/obsidian:|%2FUsers/);
+});
+
+test("search pauses for composition, keeps the trailing space between words and skips repeated status reads",async()=>{
+  const {ui,get,calls}=setup();
+  await ui.load();
+  const field=get("knowledge-search");
+  field.listeners.get("compositionstart")();
+  field.value="yusuan";
+  field.listeners.get("input")({isComposing:true});
+  submit(get("knowledge-search-form"));
+  await settled();
+  assert.equal(calls.length,2);
+  field.value="预算 ";
+  field.listeners.get("compositionend")();
+  field.listeners.get("input")({});
+  await new Promise(resolve=>setTimeout(resolve,410));
+  assert.equal(field.value,"预算 ");
+  assert.equal(ui.state.query,"预算");
+  assert.equal(calls.length,3);
+  assert.equal(calls.at(-1).path,"/api/v3/vault/notes?q=%E9%A2%84%E7%AE%97");
+  field.value+="方案";
+  field.listeners.get("input")({});
+  submit(get("knowledge-search-form"));await settled();
+  assert.equal(ui.state.query,"预算 方案");
+  assert.equal(calls.filter(call=>call.path==="/api/v3/vault").length,1);
+});
+
+test("arrow navigation preserves candidate selection and returns from the first row to the search field",async()=>{
+  const {ui,get}=setup();
+  await ui.load();
+  const field=get("knowledge-search"),list=get("knowledge-list");
+  for(const extra of [{isComposing:true},{keyCode:229},{defaultPrevented:true},{ctrlKey:true}]){
+    field.listeners.get("keydown")(press("ArrowDown",field,extra));
+    assert.equal(list.children[0].focused,undefined);
+  }
+  field.value="未提交";
+  field.listeners.get("keydown")(press("ArrowDown",field));
+  assert.equal(list.children[0].focused,undefined);
+  field.value="";
+  const down=press("ArrowDown",field);
+  field.listeners.get("keydown")(down);
+  assert.equal(down.defaultPrevented,true);
+  assert.equal(list.children[0].focused,true);
+  list.listeners.get("keydown")(press("End",list.children[0]));
+  assert.equal(list.children.at(-1).focused,true);
+  list.listeners.get("keydown")(press("ArrowUp",list.children[0]));
+  assert.equal(field.focused,true);
+});
+
+test("newer searches abort stale reads, highlight the term as text and return to the original folder",async()=>{
+  let release,signal;
+  const s=setup({routes:{"GET /api/v3/vault/notes":(url,opts)=>{
+    if(url.includes("q=earlier")) {signal=opts.signal;return new Promise(resolve=>{release=resolve;});}
+    if(url.includes("q=later")) return {folders:[],notes:[{path:"raw/later.md",title:"Later <img>",summary:"a later match"}]};
+    if(url.includes("folder=wiki")) return {folder:"wiki",folders:[{name:"项目",count:1}],notes:[]};
+    return LISTING;
+  }}});
+  await s.ui.load();
+  await click(s.get("knowledge-list").children[0]);
+  assert.equal(s.ui.state.folder,"wiki");
+  const pending=s.ui.search("earlier");
+  await s.ui.search("later");
+  assert.equal(signal.aborted,true);
+  release({folders:[],notes:[]});await pending;
+  const list=s.get("knowledge-list");
+  assert.equal(find(list,"mark").length,2);
+  assert.match(list.textContent,/raw\/later.md/);
+  assert.equal(find(list,"img").length,0);
+  await click(buttons(s.get("vault-trail"),"清除")[0]);
+  assert.equal(s.ui.state.folder,"wiki");
+  assert.equal(s.calls.at(-1).path,"/api/v3/vault/notes?folder=wiki");
+  await click(list.children[0]);await s.ui.startNew();
+  assert.equal(find(s.get("vault-note"),"input")[0].value,"wiki/项目/");
+});
+
+test("a failed search offers retry without clearing a draft or exposing the empty-vault shortcut", async()=>{
+  let fail=false;
+  const s=await startEditing({routes:{"GET /api/v3/vault/notes":()=>{
+    if(fail) throw new Error("offline");
+    return LISTING;
+  }}});
+  s.area.value="草稿";s.form.listeners.get("input")();
+  fail=true;
+  await assert.rejects(s.ui.search("花园"),/offline/);
+  assert.equal(s.get("knowledge-empty-editor").hidden,true);
+  assert.equal(s.get("knowledge-list").getAttribute("aria-busy"),null);
+  fail=false;
+  await click(buttons(s.get("vault-message"),"重试")[0]);
+  assert.equal(s.area.value,"草稿");
+  assert.equal(s.ui.hasDraft(),true);
+  assert.equal(s.get("vault-note").querySelector("form"),s.form);
+  assert.equal(buttons(s.get("vault-message"),"重试").length,0);
+});
+
+test("only an empty root offers the return to conversation, and closing a new draft restores it",async()=>{
+  const {ui,get}=setup({status:{...STATUS,notes:0},listing:{folders:[],notes:[]}});
+  await ui.load();
+  assert.equal(get("knowledge-empty-editor").hidden,false);
+  await ui.startNew();
+  assert.equal(get("knowledge-empty-editor").hidden,true);
+  await click(buttons(get("vault-note"),"放弃")[0]);
+  assert.equal(get("knowledge-empty-editor").hidden,false);
+  await ui.search("不存在");
+  assert.equal(get("knowledge-empty-editor").hidden,true);
+  assert.equal(buttons(get("knowledge-list"),"修改搜索词").length,1);
+});
+
+test("clicks retained from another space cannot read a former path or copy a hidden root",async()=>{
+  const {ui,get,calls,context,copied}=setup();
+  await ui.load();
+  const row=get("knowledge-list").children.at(-1);
+  const copy=buttons(get("vault-howto-body"),"复制路径")[0];
+  ui.clear();context.space="B";context.epoch++;
+  calls.length=0;
+  await click(row);await click(copy);
+  assert.equal(calls.length,0);
+  assert.equal(copied.length,0);
+  assert.equal(get("vault-howto-body").textContent,"");
+});
+
+test("reading aliases never alters fenced or inline code and the copy control sends the original text",async()=>{
+  const backtick = String.fromCharCode(96);
+  const raw = "command --label '[[预算|预算表]]'";
+  const source = "# 张三\n\n链接 [[预算|预算表]]\n\n"+backtick+"[[原文]]"+backtick+"\n\n~~~sh\n"+raw+"\n~~~";
+  const s=setup({routes:{"GET /api/v3/vault/note":()=>({note:note({text:source})})}});
+  await s.ui.open(note().path);
+  const pane=s.get("vault-note");
+  assert.match(pane.textContent,/链接 「预算表」/);
+  assert.equal(find(pane,"h1").length,0);
+  assert.equal(find(pane,"code")[0].textContent,"[[原文]]");
+  const original=find(pane,"pre")[0].textContent;
+  assert.equal(original.trimEnd(),raw);
+  await click(buttons(pane,"复制")[0]);
+  assert.deepEqual(s.copied,[original]);
+});
+
+test("a long Markdown page has an exact full-source disclosure, including the hidden properties",async()=>{
+  const source="---\ntype: person\n---\n# 张三\n\n"+"long paragraph\n\n".repeat(4800)+"THE END";
+  const s=setup({routes:{"GET /api/v3/vault/note":()=>({note:note({text:source})})}});
+  await s.ui.open(note().path);
+  const pane=s.get("vault-note");
+  assert.match(find(pane,"summary")[0].textContent,/完整 Markdown/);
+  assert.equal(find(pane,"pre").at(-1).textContent,source);
+});
+
+test("preview, Escape and save shortcuts keep the exact draft, including during IME composition",async()=>{
+  const s=await startEditing({confirm:false});
+  const {form,area}=s;
+  area.value="---\nkey: value\n---\n## 最新草稿\n\n**重要**";
+  form.listeners.get("input")();
+  await click(buttons(form,"预览")[0]);
+  assert.equal(buttons(form,"继续编辑")[0].getAttribute("aria-pressed"),"true");
+  assert.equal(find(form,"strong")[0].textContent,"重要");
+  form.listeners.get("keydown")(press("Escape",area,{keyCode:229}));await settled();
+  assert.equal(buttons(form,"继续编辑").length,1);
+  form.listeners.get("keydown")(press("Escape",area));await settled();
+  assert.equal(buttons(form,"预览").length,1);
+  assert.equal(s.confirms.length,0);
+  assert.match(area.value,/key: value/);
+  form.listeners.get("keydown")(press("Escape",area));await settled();
+  assert.equal(s.confirms.length,1);
+  assert.equal(s.ui.hasDraft(),true);
+  let saves=0;
+  form.requestSubmit=control=>{assert.equal(control.textContent,"保存");saves++;};
+  for (const options of [{isComposing:true},{keyCode:229},{defaultPrevented:true},{altKey:true},{shiftKey:true}]) {
+    form.listeners.get("keydown")(press("s",area,{metaKey:true,...options}));
+  }
+  assert.equal(saves,0);
+  for(const options of [{metaKey:true},{ctrlKey:true}]){
+    const key=press("s",area,options);form.listeners.get("keydown")(key);
+    assert.equal(key.defaultPrevented,true);
+  }
+  assert.equal(saves,2);
+});
+
+test("a slow note open cannot replace a new edit or a later selection",async()=>{
+  let release;
+  const s=setup({routes:{"GET /api/v3/vault/note":url=>{
+    const path=new URL(url,"https://test.invalid").searchParams.get("path");
+    if(path==="wiki/slow.md")return new Promise(resolve=>{release=resolve;});
+    return {note:note({path})};
+  }}});
+  await s.ui.load();await s.ui.open(note().path);
+  const pending=s.ui.open("wiki/slow.md");await settled();
+  s.ui.startEdit();
+  const f=s.get("vault-note").querySelector("form");
+  f.elements.namedItem("text").value="编辑中";
+  f.listeners.get("input")();
+  release({note:note({path:"wiki/slow.md"})});await pending;
+  assert.equal(s.ui.state.mode,"edit");
+  assert.equal(s.ui.hasDraft(),true);
+  assert.equal(s.get("vault-note").querySelector("form"),f);
+  await click(buttons(f,"放弃")[0]);
+  const second=s.ui.open("wiki/slow.md");await settled();
+  await s.ui.open("wiki/last.md");
+  release({note:note({path:"wiki/slow.md"})});await second;
+  assert.equal(s.ui.state.note.path,"wiki/last.md");
+});
+
+test("following a reference and pressing Escape steps back, then restores the original directory row",async()=>{
+  const s=setup({listing:{folders:[],notes:[note()]}});
+  await s.ui.load();
+  const row=s.get("knowledge-list").children[0];
+  await click(row);
+  await click(buttons(s.get("vault-note"),"预算")[0]);
+  assert.equal(s.ui.state.note.path,"wiki/预算.md");
+  const escape=()=>s.get("panel-knowledge").listeners.get("keydown")(press("Escape",s.get("vault-note")));
+  escape();await settled();
+  assert.equal(s.ui.state.note.path,note().path);
+  escape();await settled();
+  assert.equal(s.ui.state.mode,"empty");
+  assert.equal(row.focused,true);
+});
+
+test("viewer and generated documents cannot write through a missing reference, command or version button",async()=>{
+  for(const [role,generated] of [["viewer",false],["member",true]]){
+    const s=setup({role,routes:{
+      "GET /api/v3/vault/note":()=>({note:note({generated})}),
+      "GET /api/v3/vault/history":()=>({path:note().path,versions}),
+    }});
+    await s.ui.load();await s.ui.open(note().path);s.ui.startEdit();
+    assert.equal(s.ui.state.mode,"view");
+    if(role==="viewer"){
+      await s.ui.startNew();
+      assert.equal(s.ui.state.mode,"view");
+      assert.equal(buttons(s.get("vault-note"),"还没写").length,0);
+    }
+    await s.ui.showHistory();
+    assert.equal(buttons(s.get("knowledge-history-list"),"恢复到改之前").length,0);
+    assert.equal(s.calls.some(call=>call.method==="POST"),false);
+  }
+});
+
+test("history restoration stops on decline, changed revisions, generated notes and closed dialogs",async()=>{
+  for(const scenario of ["decline","changed","generated","closed"]){
+    let reads=0;
+    const s=setup({confirm:scenario!=="decline",routes:{
+      "GET /api/v3/vault/note":()=>({note:note({rev:reads++ && scenario==="changed"?"new":"r1",generated:reads>1&&scenario==="generated"})}),
+      "GET /api/v3/vault/history":()=>({path:note().path,versions}),
+    }});
+    await s.ui.open(note().path);await s.ui.showHistory();
+    const restore=buttons(s.get("knowledge-history-list"),"恢复到改之前")[0];
+    if(scenario==="closed")s.ui.closeHistory();
+    s.calls.length=0;
+    await click(restore);
+    assert.equal(s.calls.some(call=>call.method==="POST"),false);
+    if(["changed","generated"].includes(scenario))assert.match(s.get("knowledge-history-list").textContent,/笔记已变化/);
+    else assert.equal(s.calls.length,0);
+  }
+});
+
+test("a failed conflict reload preserves the draft and a later local edit invalidates the pending reload",async()=>{
+  let release,phase="initial";
+  const s=await startEditing({routes:{
+    "POST /api/v3/vault/note":()=>{throw Object.assign(new Error("changed"),{status:409});},
+    "GET /api/v3/vault/note":()=>{
+      if(phase==="error")throw new Error("offline");
+      if(phase==="waiting")return new Promise(resolve=>{release=resolve;});
+      return {note:note()};
+    },
+  }});
+  s.area.value="保留草稿";s.form.listeners.get("input")();submit(s.form);await settled();
+  const latest=buttons(s.form,"载入最新")[0];
+  phase="error";await click(latest);
+  assert.equal(s.ui.hasDraft(),true);
+  assert.equal(s.area.value,"保留草稿");
+  phase="waiting";await click(latest);
+  s.area.value="继续输入";s.form.listeners.get("input")();
+  release({note:note({rev:"r2",text:"其他人编辑"})});await settled();
+  assert.equal(s.ui.hasDraft(),true);
+  assert.equal(s.area.value,"继续输入");
+  assert.equal(s.get("vault-note").querySelector("form"),s.form);
+});
+
+test("mismatched save receipts and authority loss never clear or publish a new revision",async()=>{
+  const s=await startEditing({routes:{"POST /api/v3/vault/note":()=>({note:note({path:"wiki/unrelated.md",rev:"r2"})})}});
+  s.area.value="新版本";s.form.listeners.get("input")();submit(s.form);await settled();
+  assert.match(s.notices.at(-1)[0],/尚未确认/);
+  assert.equal(s.ui.hasDraft(),true);
+  assert.equal(s.area.value,"新版本");
+  s.context.me.role="viewer";submit(s.form);await settled();
+  assert.equal(s.calls.filter(c=>c.method==="POST").length,1);
+  let release;
+  const late=await startEditing({routes:{"POST /api/v3/vault/note":()=>new Promise(resolve=>{release=resolve;})}});
+  late.area.value="secret";late.form.listeners.get("input")();submit(late.form);await settled();
+  late.context.epoch++;late.ui.clear();
+  release({note:note({rev:"r2",text:"secret"})});await settled();
+  assert.equal(late.get("vault-note").textContent,"");
+  assert.equal(late.ui.state.note,null);
+  assert.equal(late.notices.length,0);
 });

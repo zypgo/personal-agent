@@ -2,14 +2,14 @@
 
 The API deliberately authenticates *before* reading a request body and revalidates after that
 await. FastAPI's automatic body injection would move that boundary, so endpoints use these
-strict Pydantic models explicitly. Unknown fields remain ignored for backwards compatibility;
-in particular a client cannot supply actor, approver, or authorization metadata.
+strict Pydantic models explicitly. Legacy requests ignore unknown fields for compatibility.
+Obsidian requests reject them. A client cannot supply actor, approver or authorization metadata.
 
 公开的 V3 JSON 契约，校验和 OpenAPI 生成共用它。
 
 这个 API 有意先认证、再读请求体，并在那次 await 之后重新校验。FastAPI 自动注入请求体，会把这条边界挪
-走，所以各个端点明确使用这些严格的 Pydantic 模型。为了向后兼容，未知字段仍然被忽略；特别是，客户端不
-能提供 actor、approver 或授权的元数据。
+走，所以各个端点明确使用这些严格的 Pydantic 模型。旧请求为兼容而忽略未知字段，Obsidian 请求拒绝
+未知字段。客户端不能提供 actor、approver 或授权的元数据。
 """
 
 from __future__ import annotations
@@ -141,6 +141,69 @@ class WriteKnowledge(RequestModel):
     path: Annotated[str, Field(max_length=100)]
     text: Annotated[str, Field(max_length=30000)]
     revision: Annotated[int, Field(ge=0)] = 0
+
+
+ObsidianSource = Literal["local", "remote"]
+ObsidianReadAction = Literal[
+    "check", "list", "search", "read", "backlinks", "tags", "tasks", "daily"
+]
+ObsidianWriteAction = Literal["create", "append"]
+ObsidianPolicy = Literal["off", "ask"]
+
+
+class ObsidianQuery(RequestModel):
+    """Owner only. Search needs query. Read and backlinks need a note path.
+    Only list, search, backlinks, tags and tasks take pagination fields.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    source: ObsidianSource
+    action: ObsidianReadAction
+    path: str = Field("", max_length=1024, repr=False)
+    query: str = Field("", max_length=200, repr=False)
+    limit: int = Field(20, ge=1, le=50)
+    offset: int = Field(0, ge=0, le=5000)
+
+    @model_validator(mode="after")
+    def for_action(self) -> ObsidianQuery:
+        fields = self.model_fields_set
+        if self.action == "search":
+            if not self.query.strip():
+                raise ValueError("A search needs a query.")
+        elif "query" in fields:
+            raise ValueError("Only search accepts a query.")
+        if self.action in ("check", "daily") and "path" in fields:
+            raise ValueError("Unexpected path.")
+        if self.action in ("read", "backlinks") and not self.path:
+            raise ValueError("A note path is required.")
+        if self.action in ("check", "daily", "read") and fields & {"limit", "offset"}:
+            raise ValueError("This operation has no pages.")
+        return self
+
+
+class ObsidianWrite(RequestModel):
+    """Owner only. Confirm one creation or append to the revision just read."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: ObsidianSource
+    action: ObsidianWriteAction
+    path: str = Field(min_length=1, max_length=1024, repr=False)
+    text: str = Field(
+        min_length=1, max_length=65536, repr=False, description="At most 65536 UTF-8 bytes."
+    )
+    rev: str = Field("", max_length=256, repr=False)
+    confirm: bool = Field(json_schema_extra={"const": True})
+
+    @model_validator(mode="after")
+    def confirmed_change(self) -> ObsidianWrite:
+        if self.confirm is not True or not self.text.strip():
+            raise ValueError("Explicit confirmation and text are required.")
+        if self.action == "create":
+            if self.rev:
+                raise ValueError("A new note has no revision.")
+        elif not self.rev.strip() or not self.rev.isprintable():
+            raise ValueError("Appending needs the revision just read.")
+        return self
 
 
 class WriteNote(RequestModel):
@@ -421,6 +484,93 @@ class VaultIssues(ResponseModel):
     counts: dict[str, int]
 
 
+class _ObsidianResult(ResponseModel):
+    """Reject unexpected adapter data, including internal configuration and URLs."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+class ObsidianSourceStatus(_ObsidianResult):
+    source: ObsidianSource
+    state: Literal["configured", "disabled", "unconfigured", "incomplete"]
+    write: ObsidianPolicy
+    actions: list[ObsidianReadAction]
+
+
+class ObsidianStatus(_ObsidianResult):
+    sources: list[ObsidianSourceStatus] = Field(min_length=2, max_length=2)
+
+
+class ObsidianCheck(_ObsidianResult):
+    source: ObsidianSource
+    action: Literal["check"]
+    readable: bool
+    write: ObsidianPolicy
+
+
+class ObsidianFolder(_ObsidianResult):
+    kind: Literal["folder"]
+    path: str
+    title: str
+
+
+class ObsidianNoteItem(_ObsidianResult):
+    kind: Literal["note"]
+    path: str
+    title: str
+    snippet: str = ""
+
+
+class ObsidianTag(_ObsidianResult):
+    kind: Literal["tag"]
+    title: str
+    count: int = Field(ge=0)
+
+
+class ObsidianTask(_ObsidianResult):
+    kind: Literal["task"]
+    path: str
+    title: str
+    line: int = Field(ge=1)
+    done: bool
+
+
+class ObsidianPage(_ObsidianResult):
+    source: ObsidianSource
+    action: Literal["list", "search", "backlinks", "tags", "tasks"]
+    items: list[ObsidianFolder | ObsidianNoteItem | ObsidianTag | ObsidianTask] = Field(
+        max_length=50
+    )
+    truncated: bool
+    next_offset: int | None = Field(ge=0, le=5000)
+
+
+class ObsidianNote(_ObsidianResult):
+    source: ObsidianSource
+    action: Literal["read", "daily"]
+    path: str
+    title: str
+    text: str = Field(repr=False)
+    rev: str = Field(max_length=256, repr=False)
+    writable: bool
+    truncated: bool
+    tags: list[str] = Field(default_factory=list)
+    links: list[str] = Field(default_factory=list)
+    backlinks: list[str] = Field(default_factory=list)
+
+
+class ObsidianQueryResult(RootModel[ObsidianCheck | ObsidianPage | ObsidianNote]):
+    pass
+
+
+class ObsidianReceipt(_ObsidianResult):
+    source: ObsidianSource
+    action: ObsidianWriteAction
+    path: str
+    created: bool
+    rev: str = Field(max_length=256, repr=False)
+
+
 class NodesResponse(ResponseModel):
     nodes: list[dict[str, Any]]
 
@@ -466,7 +616,7 @@ class RouteContract:
     request: type[BaseModel] | None = None
     response: type[BaseModel] | None = None
     status: int = 200
-    authority: Literal["session", "space", "node", "public"] = "space"
+    authority: Literal["session", "space", "owner", "node", "public"] = "space"
 
 
 ROUTES = (
@@ -531,6 +681,23 @@ ROUTES = (
     RouteContract("/vault/history", "vault_history", response=VaultHistoryResponse),
     RouteContract("/vault/restore", "vault_restore", "POST", RestoreNote, VaultRestoreResponse),
     RouteContract("/vault/lint", "vault_lint", response=VaultIssues),
+    RouteContract("/obsidian", "obsidian_status", response=ObsidianStatus, authority="owner"),
+    RouteContract(
+        "/obsidian/query",
+        "obsidian_query",
+        "POST",
+        ObsidianQuery,
+        ObsidianQueryResult,
+        authority="owner",
+    ),
+    RouteContract(
+        "/obsidian/write",
+        "obsidian_write",
+        "POST",
+        ObsidianWrite,
+        ObsidianReceipt,
+        authority="owner",
+    ),
     RouteContract("/diagnostics", "diagnostics", response=DiagnosticsResponse),
     RouteContract("/nodes", "node_list", response=NodesResponse),
     RouteContract(

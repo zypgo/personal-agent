@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { deliveryTask, taskSummary, routePreview, swarmTask, assignmentReceipt } from "./delivery-fixtures.mjs";
-import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
+import { FakeElement, elements, find, makeDocument, toHtml } from "./fake_dom.mjs";
 import { createChatAssignments } from "../../src/personal_agent/channels/web/static/assistant.js";
 import { createOrchestrationUI, buildCollaborationTask, secretReferences, wakeDescription, createDescription, hostCommands, artifactPath, statusLabel, wakeStatus, connectionStatus, threadOf, arrangeThreads } from "../../src/personal_agent/channels/web/static/orchestration.js";
 
@@ -34,10 +34,10 @@ const taskFixture=()=>({
   id:"task-a",title:"研究计划",actor_id:"alice",visibility:"private",state:"planned",revision:3,plan_hash:"confirmed-plan",created_at:100,
   steps:[{id:"s1",agent_id:"grok-a",prompt:"研究市场",acceptance:"注明来源",required:true,depends_on:[],state:"planned",attempt:null}],questions:[],
 });
-function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role="member",admin=false,respond,confirm=true,documentExtras={},randomUUID=()=>"stable-request"}={}) {
+function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role="member",admin=false,respond,confirm=true,documentExtras={},onOpenTasks,randomUUID=()=>"stable-request"}={}) {
   const ids=new Map();const get=id=>{if(!ids.has(id))ids.set(id,new Element("div"));return ids.get(id);};
   const create=tag=>Object.assign(new Element(tag),{ownerDocument:document});
-  const document={createElement:create,createElementNS:(_namespace,tag)=>create(tag),getElementById:get,activeElement:null,...documentExtras};
+  const document={...makeDocument(),createElement:create,createElementNS:(_namespace,tag)=>create(tag),getElementById:get,activeElement:null,...documentExtras};
   const context={epoch:0,space:"space-a",me:{principal:{id:principal,display_name:"Alice",is_admin:admin},role,spaces:[{id:"space-a",kind:"project"}]}};
   const calls=[],notices=[],secrets=[],downloads=[],opened=[];
   const api=async(path,options={})=>{
@@ -52,7 +52,7 @@ function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role
     if(path===`/api/v4/tasks/${task.id}`)return {task};
     return {task};
   };
-  const ui=createOrchestrationUI({api,getContext:()=>context,document,confirm:()=>confirm,randomUUID,notice:(...args)=>notices.push(args),showSecret:(...args)=>secrets.push(args),onOpenNote:path=>opened.push(path),downloadArtifact:(...args)=>downloads.push(args)});
+  const ui=createOrchestrationUI({api,getContext:()=>context,document,onOpenTasks,confirm:()=>confirm,randomUUID,notice:(...args)=>notices.push(args),showSecret:(...args)=>secrets.push(args),onOpenNote:path=>opened.push(path),downloadArtifact:(...args)=>downloads.push(args)});
   return {ui,get,document,context,calls,notices,secrets,downloads,opened,task,agents};
 }
 const button=(root,text)=>find(root,"button").find(el=>el.textContent===text);
@@ -1698,4 +1698,359 @@ test("chat recovery never replaces an unconfirmed proposal, even if another team
   await click(control(s.form(),"lookup"));
   assert.equal(s.created[0].details.found,true);assert.equal(s.created[0].details.source,s.input.text);
   assert.deepEqual(mutations(s).map(c=>c.path),[PREVIEW,ROUTED]);
+});
+
+const searchField=root=>find(root,"input").find(el=>el.type==="search");
+function typeSearch(el,value) {
+  el.value=value;el.listeners.get("input")({target:el});
+}
+function press(el,key,extra={}) {
+  const event={key,preventDefault(){this.defaultPrevented=true;},stopPropagation(){this.stopped=true;},...extra};
+  el.listeners.get("keydown")(event);return event;
+}
+
+test("task search keeps its field and focused row through refresh, with no request for a search term",async()=>{
+  let tasks=[deliveryTask("running",{title:"季度数据"}),deliveryTask("waiting_input",{title:"补充季度材料"}),deliveryTask("succeeded",{title:"完成项目"})];
+  const s=setup({respond:path=>path===SUMMARY?{tasks}:undefined});
+  assert.equal(s.ui.focusSearch("tasks"),false);
+  await s.ui.loadTasks();
+  const list=s.get("collaboration-list"),filter=s.get("thread-filter"),search=searchField(filter);
+  const count=s.calls.length;
+  assert.equal(s.ui.focusSearch("tasks"),true);assert.equal(s.document.activeElement,search);
+  typeSearch(search,"季度　ＭＵＳＥ");assert.deepEqual(titles(list),["补充季度材料","季度数据"]);
+  assert.equal(press(search,"Enter",{isComposing:true}).defaultPrevented,undefined);
+  press(search,"ArrowDown");assert.equal(s.document.activeElement,row(list,"补充季度材料"));
+  press(s.document.activeElement,"ArrowDown");assert.equal(s.document.activeElement,row(list,"季度数据"));
+  assert.equal(s.calls.length,count);
+  tasks=[...tasks].reverse();await s.ui.loadTasks();
+  assert.equal(s.document.activeElement,row(list,"季度数据"));assert.equal(searchField(filter),search);
+  typeSearch(search,"按来源整理样本");assert.deepEqual(titles(list),[],"do not search prompts or results even with a legacy full list");
+  assert.match(list.textContent,/没有匹配项/);
+  const event=press(search,"Escape");assert.ok(event.defaultPrevented && event.stopped);
+  assert.equal(titles(list).length,3);assert.deepEqual(mutations(s),[]);
+  typeSearch(search,"某个检索词");s.ui.clear();await s.ui.loadTasks();
+  assert.equal(searchField(filter).value,"");assert.doesNotMatch(JSON.stringify(s.calls),/某个检索词/);
+});
+
+test("directory lookup is local, correctly handles repeated names and hands off only the chosen connection",async()=>{
+  const agents=seatAgents();agents[0].name=agents[1].name="检查组";agents[2].availability="offline";
+  const s=setup({agents,onOpenTasks:()=>s.ui.loadTasks()});
+  await s.ui.loadAgents();
+  const list=s.get("agents-list"),search=searchField(list);
+  assert.equal(s.ui.focusSearch("agents"),true);
+  typeSearch(search,"检查组 muse-a");
+  const visible=()=>find(list,"article").filter(item=>!item.hidden);
+  assert.equal(visible().length,1);assert.match(visible()[0].textContent,/muse-a/);
+  await s.ui.loadAgents();assert.equal(visible().length,1);assert.equal(searchField(list),search);
+  typeSearch(search,"final");
+  assert.equal(button(visible()[0],"交办").disabled,true);assert.match(visible()[0].textContent,/执行端离线/);
+  typeSearch(search,"muse-a");await click(button(visible()[0],"交办"));
+  const form=composeForm(s);
+  assert.equal(control(form,"task_kind").value,"single");assert.equal(control(form,"seat_single").value,"muse-a");
+  assert.equal(s.document.activeElement,control(form,"prompt"));assert.ok(s.get("collaboration-compose").open);
+  assert.deepEqual(mutations(s),[]);
+  const viewer=setup({role:"viewer",onOpenTasks:()=>assert.fail("a viewer cannot assign")});
+  await viewer.ui.loadAgents();assert.equal(button(viewer.get("agents-list"),"交办"),undefined);
+  assert.equal(await viewer.ui.openComposer("single"),false);
+});
+
+test("direct assignment refuses revoked, stale or transferred recipients and never replaces a draft on cancel",async()=>{
+  for(const change of [{state:"revoked"},{generation:3},{owner_id:"bob"},{availability:"offline"}]) {
+    const agents=seatAgents();
+    const s=setup({agents,onOpenTasks:async()=>{agents[0]={...agents[0],...change};await s.ui.loadTasks();}});
+    await s.ui.loadAgents();await click(button(s.get("agents-list"),"交办"));
+    assert.ok(s.notices.at(-1)[1]);assert.equal(s.get("collaboration-compose").open,undefined);
+    assert.equal(control(composeForm(s),"seat_single"),null);assert.deepEqual(mutations(s),[]);
+  }
+  const s=setup({agents:seatAgents(),confirm:false,onOpenTasks:()=>s.ui.loadTasks()});
+  await s.ui.loadTasks();await s.ui.openComposer("swarm");const form=composeForm(s);
+  edit(form,"prompt","保留这份草稿");await s.ui.loadAgents();await click(button(s.get("agents-list"),"交办"));
+  assert.equal(composeForm(s),form);assert.equal(control(form,"task_kind").value,"swarm");
+  assert.equal(control(form,"prompt").value,"保留这份草稿");assert.deepEqual(mutations(s),[]);
+});
+
+test("the goal drives a default name while a chosen title survives refresh and hides no scope change",async()=>{
+  const agents=seatAgents();
+  const s=setup({agents,respond:(path,request)=>path===PREVIEW?{routing:routePreview(request.body)}:undefined});
+  await s.ui.loadTasks();await s.ui.openComposer("single");
+  let form=composeForm(s);
+  edit(form,"prompt","  交付进度表  \n按周排列");assert.equal(control(form,"title").value,"交付进度表");
+  edit(form,"title","本周进度");edit(form,"prompt","完全不同的目标");
+  change(form,"space_visibility",true);change(form,"timeout_s","21600");change(form,"max_cost","low");
+  assert.match(part(form,"or-setting-value")[0].textContent,/项目.*6.*低/);
+  assert.equal(button(form,"生成待确认计划").hidden,true);
+  agents[0].generation++;await s.ui.loadTasks();form=composeForm(s);edit(form,"prompt","整理合同目录");
+  assert.equal(control(form,"title").value,"本周进度");
+  change(form,"seat_single","muse-a");await previewForm(form);
+  assert.equal(button(form,"生成待确认计划").hidden,false);await submit(form);
+  assert.equal(mutations(s).at(-1).body.title,"本周进度");
+  assert.equal(mutations(s).at(-1).body.visibility,"space");
+});
+
+test("the seat finder explains unavailable connections and keeps the picker separate from the plan",async()=>{
+  const agents=seatAgents();agents[0].name=agents[1].name="核查";
+  agents.push({...agents[0],id:"offline",availability:"offline"},{...agents[1],id:"retired",state:"revoked"});
+  const s=await swarmForm({agents}),form=composeForm(s);
+  change(form,"seat_member_1","grok-a");await previewForm(form);
+  const trigger=control(form,"pick_member_2");await click(trigger);
+  const panel=part(form,"or-picker").find(item=>!item.hidden);
+  const search=searchField(panel),option=id=>find(panel,"button").find(item=>item.value===id);
+  assert.equal(s.document.activeElement,search);assert.equal(trigger.getAttribute("aria-expanded"),"true");
+  for(const [id,why] of [["grok-a","已在其他席位"],["offline","执行端离线"],["retired","授权已撤销"]]) {
+    assert.ok(option(id).disabled);assert.ok(option(id).textContent.includes(why));
+  }
+  typeSearch(search,"核查 muse-a");assert.ok(option("muse-a"));assert.equal(option("grok-a"),undefined);
+  assert.equal(press(search,"Enter").defaultPrevented,true);assert.equal(s.document.activeElement,option("muse-a"));
+  assert.equal(button(form,"生成待确认计划").disabled,false,"searching alone does not change a preview");
+  press(search,"Escape");assert.equal(search.value,"");assert.equal(panel.hidden,false);
+  press(search,"Escape");assert.equal(s.document.activeElement,trigger);assert.equal(panel.hidden,true);
+  await click(trigger);await click(option("muse-a"));
+  assert.equal(control(form,"seat_member_2").value,"muse-a");assert.equal(s.document.activeElement,control(form,"seat_member_2"));
+  assert.equal(button(form,"生成待确认计划").disabled,true);assert.deepEqual(mutations(s).map(c=>c.path),[PREVIEW]);
+  await previewForm(form);assert.equal(mutations(s).at(-1).body.seats[1].agent_id,"muse-a");
+  assert.equal(part(form,"or-instruction").length,3);
+});
+
+test("an answer follows the original question and attempt when switching queue rows, even with identical question IDs",async()=>{
+  const tasks=["first","second"].map(id=>deliveryTask("waiting_input",{id,title:id}));
+  const s=setup({confirm:false,respond:path=>path===SUMMARY ? {tasks:tasks.map(taskSummary)}
+    : {task:structuredClone(tasks.find(task=>path.endsWith("/"+task.id)) || tasks[0])}});
+  const form=()=>button(taskDetail(s),"发送补充回答").closest("form");
+  await s.ui.loadTasks();await s.ui.openTask("first");
+  const earlier=form();edit(earlier,"answer","第一份");
+  assert.equal(await s.ui.openTask("second"),true);assert.equal(control(form(),"answer").value,"");
+  edit(form(),"answer","第二份");
+  await submit(earlier);assert.deepEqual(mutations(s),[]);
+  await s.ui.openTask("first");assert.equal(control(form(),"answer").value,"第一份");
+  await s.ui.openTask("second");assert.equal(control(form(),"answer").value,"第二份");
+  await submit(form());assert.deepEqual(mutations(s).map(item=>[item.path,item.body.answer]),[["/api/v4/tasks/second/questions/qa/answer","第二份"]]);
+  assert.equal(control(form(),"answer").value,"");
+  await s.ui.openTask("first");assert.equal(control(form(),"answer").value,"第一份");
+});
+
+test("a stale answer never crosses a new execution, authorization, question, revision or principal",async()=>{
+  for(const transition of ["generation","agent","revision","question","revoked","principal","plan","attempt"]) {
+    const task=deliveryTask("waiting_input");
+    const s=setup({respond:path=>path===SUMMARY ? {tasks:[taskSummary(task)]} : path.endsWith("/waiting_input") ? {task:structuredClone(task)} : undefined});
+    await s.ui.loadTasks();await s.ui.openTask(task.id);
+    const old=button(taskDetail(s),"发送补充回答").closest("form");
+    edit(old,"answer","上次的草稿");
+    const step=task.steps[0];
+    if(transition==="generation")step.attempt.generation=++step.generation;
+    if(transition==="agent")step.attempt.agent_generation=++step.agent_generation;
+    if(transition==="revision")task.revision++;
+    if(transition==="plan")task.plan_hash="another-plan";
+    if(transition==="attempt")step.attempt.id=step.current_attempt=task.questions[0].attempt_id="another-run";
+    if(transition==="principal"){s.context.epoch++;s.ui.clear();}
+    if(transition==="question"){task.questions[0].text="新问题";await click(button(taskDetail(s),"返回列表"));}
+    if(transition==="revoked"){
+      task.questions[0].can_answer=false;await s.ui.loadTasks();
+      assert.equal(button(taskDetail(s),"发送补充回答"),undefined);
+      task.questions[0].can_answer=true;
+    }
+    await s.ui.loadTasks();
+    if(!s.ui.selectedTaskId)await s.ui.openTask(task.id);
+    const fresh=button(taskDetail(s),"发送补充回答").closest("form");
+    assert.equal(control(fresh,"answer").value,"",transition);
+    await submit(old);assert.deepEqual(mutations(s),[],transition);
+  }
+});
+
+test("formatted evidence uses safe markup and preserves the exact full report for verification and copy",async()=>{
+  const task=deliveryTask("awaiting_acceptance"),copied=[];
+  const source="**12 处引用**\n\n<img src=x onerror=attack()>\n\n"+"核查内容".repeat(200)+"末尾证据";
+  task.steps[0].attempt.result.text=source;
+  const s=setup({task,documentExtras:{defaultView:{navigator:{clipboard:{writeText:text=>copied.push(text)}}}}});
+  s.document.body=s.document.createElement("body");
+  await s.ui.loadTasks();await s.ui.openTask(task.id);
+  const root=taskDetail(s),body=part(root,"or-result or-prose")[0];
+  assert.match(toHtml(body),/<strong>12 处引用<\/strong>/);assert.doesNotMatch(body.textContent,/末尾证据/);
+  assert.equal(find(body,"img").length,0);assert.match(body.textContent,/核查内容/);
+  const old=button(root,"复制全文");await click(old);assert.deepEqual(copied,[source]);
+  const open=button(root,"展开全文");await click(open);
+  const dialog=find(s.document.body,"dialog")[0];
+  assert.ok(dialog.open);assert.match(dialog.textContent,/末尾证据/);
+  assert.equal(button(dialog,"验收通过"),undefined);assert.equal(button(dialog,"确认不通过"),undefined);
+  await click(button(dialog,"查看原文"));assert.equal(find(dialog,"pre")[0].textContent,source);
+  await click(button(dialog,"排版阅读"));assert.equal(find(dialog,"img").length,0);
+  dialog.close();assert.equal(s.document.activeElement,open);
+  assert.equal(button(root,"验收通过").disabled,false);assert.deepEqual(mutations(s),[]);
+  await click(open);s.ui.clear();assert.equal(find(s.document.body,"dialog").length,0);
+  await click(old);assert.equal(copied.length,1);
+});
+
+test("empty single assignment offers at most four real, eligible recipients in one tap, then returns to preview",async()=>{
+  const agents=seatAgents();agents[0].name=agents[1].name="合成检查";agents[0].last_seen_at=Date.now()/1000;
+  agents.unshift({...agents[0],id:"offline",availability:"offline"},{...agents[0],id:"revoked",state:"revoked"});
+  agents.push({...agents[2],id:"four"},{...agents[2],id:"five"});
+  const s=setup({agents});await s.ui.openComposer("single","核查资料");
+  const form=composeForm(s),seat=control(form,"seat_single"),choices=()=>find(form,"button").filter(item=>item.name==="choose_single");
+  assert.equal(seat.value,"");assert.equal(seat.hidden,true);
+  assert.deepEqual(choices().map(el=>el.value),["grok-a","muse-a","final","four"]);
+  assert.match(choices()[0].textContent,/grok-a.*近期有响应/);
+  const previous=choices()[0];
+  await click(choices()[1]);assert.equal(seat.value,"muse-a");assert.equal(seat.hidden,false);
+  assert.equal(choices().length,0);assert.equal(s.document.activeElement,control(form,"preview"));
+  await click(previous);assert.equal(seat.value,"muse-a");
+  change(form,"seat_single","");assert.equal(choices().length,4);
+  assert.deepEqual(mutations(s),[]);
+});
+
+test("the compact decision roster is reversible, shows failure warnings, and never replaces a plan review",async()=>{
+  const task=swarmTask({phase:"blocked"});
+  Object.assign(task.swarm,{blocked_reason:"member_failed",received_step_ids:[]});
+  task.delivery.evidence[0].outcome=task.steps[0].attempt.result.outcome="failed";
+  const s=await openSwarm(task),root=taskDetail(s),topology=part(root,"swarm-topology")[0];
+  const toggle=part(root,"swarm-toggle")[0],warning=part(root,"swarm-alert")[0];
+  assert.ok(topology.hidden);assert.equal(toggle.getAttribute("aria-expanded"),"false");
+  assert.match(toggle.getAttribute("aria-label"),/每日研究.*独立检查/);
+  assert.ok(warning && !topology.contains(warning));
+  await click(toggle);assert.equal(topology.hidden,false);
+  await click(seatButton(root,"member_1"));assert.equal(s.document.activeElement.tagName,"SUMMARY");
+  await click(toggle);assert.equal(topology.hidden,true);assert.deepEqual(mutations(s),[]);
+  const plan=await openSwarm(swarmTask({phase:"awaiting_approval"}));
+  assert.equal(part(taskDetail(plan),"swarm-toggle").length,0);
+  assert.equal(find(taskDetail(plan),"button").filter(el=>el.dataset.stepId).length,3);
+  const viewer=await openSwarm(swarmTask(),{role:"viewer"});
+  assert.equal(part(taskDetail(viewer),"swarm-toggle").length,0);
+});
+
+test("only the explicit attention queue advances to the next named task and a detached action cannot decide it",async()=>{
+  for(const filtered of [false,true]) {
+    const tasks=["one","two"].map(id=>deliveryTask("awaiting_acceptance",{id,title:id}));
+    const s=setup({respond:(path,request)=>{
+      if(path===SUMMARY)return {tasks:tasks.map(taskSummary)};
+      if(path.endsWith("/one/accept") && request.method==="POST"){
+        tasks[0]=deliveryTask("succeeded",{id:"one",title:"one"});return {};
+      }
+      return {task:structuredClone(tasks.find(t=>path.endsWith("/"+t.id)))};
+    }});
+    await s.ui.loadTasks();if(filtered)await click(button(s.get("thread-filter"),"等你处理 2"));
+    await s.ui.openTask("one");
+    const old=button(taskDetail(s),"验收通过");await click(old);
+    assert.equal(s.ui.selectedTaskId,filtered?"two":"one");
+    if(filtered){
+      assert.equal(s.document.activeElement.tagName,"H2");assert.equal(s.document.activeElement.textContent,"two");
+    }
+    await click(old);
+    assert.deepEqual(mutations(s).map(c=>c.path),["/api/v4/tasks/one/accept"]);
+  }
+});
+
+test("a report reader survives unrelated progress, but clearing access or changing the attempt removes its contents",async()=>{
+  const task=deliveryTask("awaiting_acceptance");
+  task.steps[0].attempt.result.text="原代次的证据".repeat(120);
+  const s=setup({task,respond:path=>path===SUMMARY ? {tasks:[taskSummary(task)]} :
+    path.endsWith("/"+task.id)?{task:structuredClone(task)}:undefined});
+  s.document.body=s.document.createElement("body");
+  await s.ui.loadTasks();await s.ui.openTask(task.id);await click(button(taskDetail(s),"展开全文"));
+  const dialog=find(s.document.body,"dialog")[0];task.updated_at++;
+  await s.ui.loadTasks();assert.ok(dialog.open);assert.match(dialog.textContent,/原代次的证据/);
+  task.steps[0].attempt.id=task.steps[0].current_attempt=task.delivery.evidence[0].attempt_id="new";
+  task.steps[0].attempt.result.text="新回报";
+  await s.ui.loadTasks();
+  assert.equal(dialog.open,false);assert.equal(find(s.document.body,"dialog").length,0);
+  assert.doesNotMatch(taskDetail(s).textContent,/原代次的证据/);assert.match(taskDetail(s).textContent,/新回报/);
+});
+
+test("manual connection search filters locally, distinguishes names and cannot assign an offline endpoint",async()=>{
+  const agents=seatAgents();
+  agents[0].name=agents[1].name="核查";agents[1].availability="offline";
+  agents.push({...agents[2],id:"four"},{...agents[2],id:"five"});
+  const s=setup({agents});await s.ui.loadTasks();const form=composeForm(s);
+  const choices=form.elements.filter(el=>el.name==="selected_agent");
+  const selected=choices[0],offline=choices[1];
+  assert.ok(offline.disabled);assert.match(offline.parentElement.textContent,/muse-a.*执行端离线/);
+  typeSearch(searchField(form),"grok-a");
+  assert.equal(selected.parentElement.hidden,false);assert.equal(offline.parentElement.hidden,true);
+  press(searchField(form),"Enter");assert.equal(s.document.activeElement,selected);
+  edit(form,"prompt","只做这一件事");selected.checked=true;selected.listeners.get("change")();
+  agents[0].availability="offline";await submit(form);
+  assert.deepEqual(mutations(s),[]);assert.ok(s.notices.at(-1)[1]);
+});
+
+test("sharing choices are opt-in and disclose their count before a connection is saved",async()=>{
+  const s=setup();await s.ui.loadAgents();
+  const form=find(s.get("agent-create-content"),"form")[0],grant=control(form,"allowed_actor_ids");
+  const settings=part(form,"or-options")[0],summary=part(settings,"or-setting-value")[0];
+  assert.equal(settings.open,false);assert.match(summary.textContent,/仅自己使用/);
+  grant.checked=true;grant.listeners.get("change")();
+  assert.match(summary.textContent,/已授权 1 位成员使用/);assert.equal(summary.dataset.shared,"true");
+  grant.checked=false;grant.listeners.get("change")();assert.equal(summary.dataset.shared,"false");
+  assert.deepEqual(mutations(s),[]);
+});
+
+test("contact labels distinguish recent communication from a stale, future or unavailable observation",()=>{
+  assert.equal(connectionStatus({last_seen_at:101},100),"等待下次响应");
+  for(const locale of ["zh-TW","en","ja"]) {
+    assert.notEqual(connectionStatus({last_seen_at:99},100,locale),"刚有响应");
+    assert.notEqual(connectionStatus({availability:"offline"},100,locale),connectionStatus({},100,locale));
+    assert.notEqual(connectionStatus({state:"revoked"},100,locale),connectionStatus({last_seen_at:99},100,locale));
+  }
+});
+
+test("narrow Japanese connection button keeps its accessible name through edit, cancel and reset",async()=>{
+  const s=setup({documentExtras:{defaultView:{navigator:{language:"ja-JP"}}}});
+  await s.ui.loadAgents();
+  const caption=s.get("agent-create-summary");
+  function checkCreate(){
+    assert.equal(caption.lang,"ja");
+    assert.equal(caption.getAttribute("aria-label"),"アシスタントを接続");
+    assert.equal(part(caption,"or-connect-full")[0].textContent,"アシスタントを接続");
+    assert.equal(part(caption,"or-connect-short")[0].textContent,"接続");
+    assert.doesNotMatch(caption.textContent,/Grok/);
+  }
+  checkCreate();
+  for(const reset of ["cancel","space"]){
+    await click(button(s.get("agents-list"),"接続を編集する"));
+    assert.equal(caption.getAttribute("aria-label"),"接続を編集する · Grok 研究");
+    assert.equal(caption.textContent,caption.getAttribute("aria-label"));
+    assert.equal(part(caption,"or-connect-short").length,0);
+    if(reset==="cancel")await click(button(s.get("agent-create-content"),"取消编辑"));
+    else {s.context.epoch++;s.context.space="space-b";s.ui.clear();}
+    assert.equal(s.get("agent-create").open,false);
+    checkCreate();
+  }
+  assert.deepEqual(mutations(s),[]);
+});
+
+test("the directory connection caption stays unchanged in Chinese and English",async()=>{
+  for(const [language,label] of [["zh-CN","连接助手"],["zh-TW","連接助手"],["en","Connect an assistant"]]){
+    const s=setup({documentExtras:{defaultView:{navigator:{language}}}});
+    await s.ui.loadAgents();
+    const caption=s.get("agent-create-summary");
+    assert.equal(caption.textContent,label);
+    assert.equal(caption.getAttribute("aria-label"),label);
+    assert.equal(part(caption,"or-connect-short").length,0);
+  }
+});
+
+test("Swarm sheet keeps the whole checkbox label clear of the approval bar on Tab and Shift+Tab",async()=>{
+  const s=chatDraft({language:"en-US"});s.view.setContext(s.context);await s.start("swarm");
+  const form=s.form(),box=control(form,"self_synthesis"),preview=control(form,"preview");
+  const body=part(s.dialog(),"sheet-body")[0],footer=part(form,"or-plan-end")[0],frames=[];
+  form.parentElement.closest=selector=>selector===".sheet-body" ? body : null;
+  s.doc.defaultView.requestAnimationFrame=draw=>frames.push(draw);
+  let edge=440,top=458,labelHeight=44;
+  body.scrollTop=100;
+  body.getBoundingClientRect=()=>({top:129,bottom:568});
+  footer.getBoundingClientRect=()=>({top:edge});
+  box.getBoundingClientRect=()=>({top,bottom:top+19,height:19});
+  const label=box.closest("label");
+  label.getBoundingClientRect=()=>({top:top-11.21875,bottom:top-11.21875+labelHeight,height:labelHeight});
+  const focus=target=>{target.focus();form.listeners.get("focusin")({target});};
+  focus(box);frames.shift()();
+  assert.equal(body.scrollTop,159,"a fully covered checkbox and its label both scroll into view");
+  body.scrollTop=100;edge=441;top=413;focus(box);frames.shift()();
+  assert.equal(body.scrollTop,113,"the checkbox clears the bar but the bottom of its 44px label needs 13px more");
+  assert.equal(s.doc.activeElement,box);
+  edge=493;focus(box);frames.shift()();
+  assert.equal(body.scrollTop,113,"a shorter notice already clears the label");
+  top=141;focus(box);frames.shift()();
+  assert.equal(body.scrollTop,105,"reverse navigation leaves room above the label");
+  top=470;labelHeight=400;focus(box);frames.shift()();
+  assert.equal(body.scrollTop,109,"a label taller than the pane falls back to the checkbox and its ring");
+  top=474;focus(box);focus(preview);frames.shift()();
+  assert.equal(frames.length,0);assert.equal(body.scrollTop,109);
+  assert.equal(s.doc.activeElement,preview);assert.deepEqual(mutations(s),[]);
 });

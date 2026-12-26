@@ -6,6 +6,7 @@ import { FakeElement, FakeText, elements, toHtml } from "./fake_dom.mjs";
 import { Store } from "../../src/personal_agent/channels/web/static/store.js";
 import { toolLabel } from "../../src/personal_agent/channels/web/static/activity.js";
 import { expiresIn } from "../../src/personal_agent/channels/web/static/format.js";
+import { applyProductTheme, createProductIcon } from "../../src/personal_agent/channels/web/static/product-shell.js";
 
 // A tool that is waiting for an answer while it runs (an MCP server asking a question) is a card of
 // its own in the conversation: a box to write in, and "answer" or "refuse". The real page script
@@ -57,7 +58,7 @@ function page({ respond = async () => ({ ok: true }) } = {}) {
     setTimeout: () => 0, clearTimeout() {}, setInterval: callback => { intervals.push(callback); return 0; }, clearInterval() {},
     onAccessLost() {}, invalidateRequests() {}, setRequestContext() {}, scopedURL: path => path,
     api: async (path, options) => { calls.push({ path, options }); return await respond(path, options); },
-    toolLabel, expiresIn, commandHints: () => [], matchMedia: () => ({ matches: false }), localStorage: { getItem() { return null; } },
+    toolLabel, expiresIn, applyProductTheme, createProductIcon, commandHints: () => [], matchMedia: () => ({ matches: false }), localStorage: { getItem() { return null; } },
   };
   runInNewContext(source + `
     renderLog = () => {};
@@ -126,6 +127,35 @@ test("the enter key in the box answers, like the button", async () => {
   assert.deepEqual(plain(calls[0].options.json), { decision: "approve", note: "staging" });
   await box(card).fire("keydown", { key: "a" }); await settle();
   assert.equal(calls.length, 1, "any other key only types");
+});
+
+test("composition, consumed Enter and key repeats never approve a tool question", async () => {
+  const { page: p, calls } = page();
+  const card = p.approvalNode(question()), answer = box(card);
+  answer.value = "线上";
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }, { repeat: true }]) {
+    await answer.fire("keydown", { key: "Enter", ...extra });
+  }
+  assert.deepEqual(calls, []);
+  await answer.fire("keydown", { key: "Enter" });
+  await answer.fire("keydown", { key: "Enter" });
+  await button(card, "拒绝").fire("click");
+  assert.deepEqual(plain(calls.map(call => call.options.json)), [{ decision: "approve", note: "线上" }]);
+});
+
+test("detached, replaced and read-only tool questions cannot be answered from a retained handler", async () => {
+  for (const change of ["detached", "replaced", "viewer", "answered"]) {
+    const { page: p, calls } = page(), view = { composer: {} };
+    p.ui = view;
+    const card = p.approvalNode(question());
+    if (change === "detached") card.isConnected = false;
+    if (change === "replaced") p.ui = { composer: {} };
+    if (change === "viewer") view.composer.readOnly = true;
+    if (change === "answered") p.store.setApprovals([question({ status: "approved" })]);
+    await box(card).fire("keydown", { key: "Enter" });
+    await button(card, "拒绝").fire("click");
+    assert.deepEqual(calls, [], change);
+  }
 });
 
 test("refusing sends the no, and not what was typed", async () => {

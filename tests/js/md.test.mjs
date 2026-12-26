@@ -87,7 +87,7 @@ test("quotes can hold other things", () => {
 test("code blocks keep every character and say which language", () => {
   const out = html("```python\nprint('<b>hi</b>')\n  indented\n```");
   assert.match(out, /<span class="lang">python<\/span>/);
-  assert.match(out, /<pre><code>print\('&lt;b&gt;hi&lt;\/b&gt;'\)\n  indented<\/code><\/pre>/);
+  assert.match(out, /<pre tabindex="0" aria-label="代码"><code>print\('&lt;b&gt;hi&lt;\/b&gt;'\)\n  indented<\/code><\/pre>/);
   assert.ok(find(fragment("```\nx\n```"), "button")[0].getAttribute("data-copy") !== null);
 });
 
@@ -103,10 +103,10 @@ test("inline triple backticks are not a code block", () => {
 
 test("tables with alignment, escaped pipes, and short rows", () => {
   const out = html("| a | b | c |\n|:--|:-:|--:|\n| 1 | x \\| y | 3 |\n| 4 |");
-  assert.match(out, /<th class="al-left">a<\/th><th class="al-center">b<\/th><th class="al-right">c<\/th>/);
+  assert.match(out, /<th class="al-left" scope="col">a<\/th><th class="al-center" scope="col">b<\/th><th class="al-right" scope="col">c<\/th>/);
   assert.match(out, /<td class="al-center">x \| y<\/td>/);
   assert.match(out, /<td class="al-left">4<\/td><td class="al-center"><\/td><td class="al-right"><\/td>/);
-  assert.match(out, /<div class="table-wrap">/);
+  assert.match(out, /<div class="table-wrap" tabindex="0" role="region" aria-label="数据表">/);
 });
 
 test("a line with pipes that is not followed by a delimiter row is a paragraph", () => {
@@ -244,7 +244,10 @@ function assertInert(root) {
   for (const node of elements(root)) {
     assert.ok(ALLOWED_TAGS.has(node.tagName), `unexpected <${node.tagName}>`);
     for (const [name, value] of node.attrs) {
-      assert.ok(ALLOWED_ATTRS.has(name), `unexpected attribute ${name}`);
+      if (name === "scope" && node.tagName === "TH") assert.equal(value, "col");
+      else if (name === "tabindex" && (node.tagName === "PRE" || node.className === "table-wrap")) assert.equal(value, "0");
+      else if (name === "role" && node.className === "table-wrap") assert.equal(value, "region");
+      else assert.ok(ALLOWED_ATTRS.has(name), `unexpected attribute ${name}`);
       if (name === "href") assert.match(value, /^(https?:|mailto:)/i);
     }
     if (node.tagName === "A") {
@@ -347,4 +350,55 @@ test("empty and odd inputs are fine", () => {
   assert.equal(html("   \n\n  "), "");
   assert.equal(html("\r\nwindows\r\nline endings\r\n"), "<p>windows<br>line endings</p>");
   assert.equal(html(42), "<p>42</p>");
+});
+
+test("plainLinks omits destinations and image sources at every level before any element can navigate", () => {
+  const source = [
+    "# [标题](https://hidden.invalid/title)",
+    "**[段落](https://hidden.invalid/paragraph)** 和 ![插图](https://hidden.invalid/picture.png)",
+    "> - [**引用**](https://hidden.invalid/quote)",
+    "- 第一项\n  - [嵌套项目](https://hidden.invalid/list)",
+    "| [列名](https://hidden.invalid/head) | 图片 |\n| --- | --- |\n| [内容][ref] | ![表格图](https://hidden.invalid/cell) |",
+    "[![缩略图](https://hidden.invalid/thumb)](https://hidden.invalid/link)",
+    "[ref]: https://hidden.invalid/reference",
+  ].join("\n\n");
+  const local = makeDocument();
+  const create = local.createElement;
+  local.createElement = tag => {
+    assert.ok(!["a", "img", "iframe", "video", "audio", "object", "embed"].includes(tag.toLowerCase()));
+    return create(tag);
+  };
+  const root = renderMarkdown(local, source, { plainLinks: true });
+  const result = toHtml(root);
+  for (const label of ["标题", "段落", "插图", "引用", "嵌套项目", "列名", "内容", "表格图", "缩略图"]) {
+    assert.ok(root.textContent.includes(label), label);
+  }
+  assert.doesNotMatch(result, /hidden\.invalid|href=|src=|class="(?:host|image-ref)"/);
+  assert.match(result, /<strong>段落<\/strong>/);
+  assert.match(result, /<blockquote>/);
+  assert.equal(find(root, "table").length, 1);
+  assertInert(root);
+  assert.ok(find(fragment(source), "a").length > 3, "the default renderer still validates and links the same document");
+});
+
+test("plainLinks leaves bare URL text and code intact without linkifying, loading or interpreting them", () => {
+  const source = [
+    "https://example.invalid/visible <person@example.invalid>",
+    "[标签](mailto:hidden@example.invalid) [保留](javascript:alert(1)) ![](https://hidden.invalid/photo)",
+    "<a href=\"https://example.invalid/escaped\">原文</a> ![[本地图片]]",
+    "~~~txt\n[字面值](https://example.invalid/literal)\n~~~",
+  ].join("\n\n");
+  const result = renderMarkdown(doc, source, { plainLinks: true });
+  const out = toHtml(result);
+  assert.equal(find(result, "a").length, 0);
+  assert.equal(find(result, "img").length, 0);
+  assert.ok(result.textContent.includes("https://example.invalid/visible"));
+  assert.ok(result.textContent.includes("person@example.invalid"));
+  assert.ok(result.textContent.includes("标签 保留 图片"));
+  assert.doesNotMatch(out, /hidden@|hidden\.invalid|<a |class="host"/);
+  assert.match(out, /&lt;a href=/);
+  assert.equal(find(result, "code")[0].textContent, "[字面值](https://example.invalid/literal)");
+  assert.equal(find(result, "button")[0].getAttribute("data-copy"), "");
+  assertInert(result);
+  assert.equal(toHtml(renderMarkdown(doc, source, { plainLinks: false })), html(source));
 });

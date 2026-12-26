@@ -54,7 +54,7 @@ test("a sheet leaves with its own animation: the children's animations do not co
 
   const stuck = opened();
   dismissSheet(stuck);
-  assert.equal(timers.at(-1).delay, 540, "a lost animationend still closes the sheet shortly after the animation should have ended");
+  assert.equal(timers.at(-1).delay, 280, "a lost animationend still closes the sheet shortly after the animation should have ended");
   timers.at(-1).callback();
   assert.equal(stuck.open, false); assert.equal(stuck.className, "sheet");
 });
@@ -104,7 +104,7 @@ test("pulling a sheet down by its handle follows the finger and lets go of it by
   const near = presentWithHandle();
   near.touch("pointerdown", 100, 0); near.touch("pointermove", 150, 600); near.touch("pointerup", 150, 600);
   assert.equal(near.dialog.dataset.closing, undefined, "a short, slow pull settles back");
-  assert.equal(near.dialog.style.transform, ""); assert.match(near.dialog.style.transition, /^transform 360ms cubic-bezier/);
+  assert.equal(near.dialog.style.transform, ""); assert.match(near.dialog.style.transition, /^transform 170ms cubic-bezier/);
   assert.equal(near.dialog.style["--sheet-alpha"], undefined);
   near.timers.at(-1).callback(); assert.equal(near.dialog.style.transition, "", "the settle transition is cleared afterwards");
 
@@ -153,4 +153,87 @@ test("a second finger cannot replace the active sheet gesture", () => {
   s.touch("pointermove", 160, 400, { isPrimary: true });
   assert.equal(s.dialog.style.transform, "translateY(60px)");
   assert.deepEqual(s.handle.captures, [7]);
+});
+
+test("dialog padding, a drag that started inside, and scrollbar clicks are not backdrop dismissals", () => {
+  const { dialog } = presentWithHandle();
+  dialog.getBoundingClientRect = () => ({ left: 10, top: 80, right: 310, bottom: 640 });
+  const tap = (type, clientX, clientY, target = dialog) => dialog.fire(type, { target, clientX, clientY });
+  tap("click", 14, 90);
+  tap("click", 307, 180);
+  tap("pointerdown", 200, 420, {});
+  tap("click", 3, 35);
+  assert.equal(dialog.dataset.closing, undefined);
+  tap("pointerdown", 1, 5);
+  tap("click", 1, 5);
+  assert.equal(dialog.dataset.closing, "true");
+});
+
+test("a pending dismissal cannot close a reopened draft or retain drag styling", () => {
+  const { dialog, timers, touch } = presentWithHandle();
+  touch("pointerdown", 120, 50);
+  touch("pointermove", 300, 260);
+  touch("pointerup", 300, 260);
+  assert.equal(dialog.dataset.closing, "true");
+  const stale = timers.at(-1).callback;
+  dialog.fire("beforetoggle", { newState: "closed" });
+  dialog.close();
+  dialog.showModal();
+  stale();
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.style.transform, "");
+  assert.equal(dialog.style["--sheet-alpha"], undefined);
+  assert.equal(dialog.dataset.closing, undefined);
+  dismissSheet(dialog);
+  dialog.fire("close");
+  assert.equal(dialog.dataset.closing, "true", "a queued close cannot cancel the next exit");
+  dialog.fire("animationend", { target: dialog, pseudoElement: "::backdrop" });
+  assert.equal(dialog.open, true);
+  stale();
+  assert.equal(dialog.open, true, "the old timer cannot retire a newer dismissal");
+  dialog.fire("animationend", { target: dialog });
+  assert.equal(dialog.open, false);
+});
+
+test("presenting a mounted dialog twice neither replaces the caller's focus nor duplicates its handlers", () => {
+  const dialog = new Dialog(), body = { append(item) { item.parentNode = this; } };
+  presentSheet(dialog, { document: { body } });
+  const first = dialog.listeners.get("cancel");
+  presentSheet(dialog, { document: { body } });
+  assert.equal(dialog.shown, 1);
+  dialog.close();
+  presentSheet(dialog, { document: { body } });
+  assert.equal(dialog.shown, 2);
+  assert.equal(dialog.listeners.get("cancel"), first);
+});
+
+test("holding after a flick, sideways motion and capture loss leave the sheet open", () => {
+  const held = presentWithHandle();
+  held.touch("pointerdown", 60, 10);
+  held.touch("pointermove", 122, 40);
+  held.touch("pointerup", 122, 500);
+  assert.equal(held.dialog.dataset.closing, undefined);
+  const interrupted = presentWithHandle();
+  interrupted.touch("pointerdown", 60, 10);
+  interrupted.touch("pointermove", 220, 300);
+  interrupted.touch("lostpointercapture", 220, 310);
+  interrupted.touch("pointerup", 220, 310);
+  assert.equal(interrupted.dialog.dataset.closing, undefined);
+  assert.equal(interrupted.dialog.style.transform, "");
+  const horizontal = presentWithHandle();
+  horizontal.touch("pointerdown", 120, 0, { clientX: 20 });
+  horizontal.touch("pointermove", 125, 80, { clientX: 150 });
+  horizontal.touch("pointermove", 400, 160, { clientX: 160 });
+  horizontal.touch("pointerup", 400, 180);
+  assert.equal(horizontal.dialog.dataset.closing, undefined);
+  assert.equal(horizontal.dialog.style.transform, "");
+});
+
+test("reduced motion skips snap animations and a swipe can still close the sheet", () => {
+  const s = presentWithHandle({ reduced: true });
+  s.touch("pointerdown", 60, 10); s.touch("pointermove", 80, 250); s.touch("pointercancel", 80, 260);
+  assert.equal(s.dialog.style.transition, ""); assert.equal(s.timers.length, 0);
+  s.touch("pointerdown", 70, 300); s.touch("pointermove", 245, 630); s.touch("pointerup", 245, 635);
+  assert.equal(s.dialog.open, false); assert.equal(s.timers.length, 0);
+  assert.equal(s.dialog.style.transform, ""); assert.equal(s.dialog.style["--sheet-alpha"], undefined);
 });

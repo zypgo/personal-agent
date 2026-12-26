@@ -3,11 +3,34 @@ import { test } from "node:test";
 import { deliveryTask } from "./delivery-fixtures.mjs";
 import {
   deliveryOf, evidenceOf, nextAction, canAnswer, canReview, taskLocale, taskText, AGENT_KINDS, askerOf, byUrgency, currentAttempt, executionThread, isLong, latestProgress, planFacts, progressOf, rejectImpact,
-  resultText, spanLabel, statusLabel, stepLabel, stepTone, threadFor, threadOf, toneOf, visibilityLabel, whoOf,
+  labelMatcher, resultText, spanLabel, statusLabel, stepLabel, stepTone, threadFor, threadOf, titleFromGoal, toneOf, visibilityLabel, whoOf,
 } from "../../src/personal_agent/channels/web/static/task-model.js";
 
 // A task of the given steps, each step as { id, state, ... }.  由若干步骤组成的任务，每个步骤是 { id, state, ... }。
 const steps = (...list) => list.map(([id, state, extra = {}]) => ({ id, state, depends_on: [], ...extra }));
+
+test("label search handles IME width, case, formatting and word order without indexing objects",()=>{
+  const matches=labelMatcher("  编程 ＭＵＳＥ  ");
+  assert.equal(matches("M\u200Buse","编程"),true);
+  assert.equal(matches({name:"Muse",secret_env:{id:"编程"}}),false);
+  assert.equal(matches("Muse","研究"),false);
+  assert.equal(labelMatcher("Équipe")("e\u0301quipe"),true);
+  assert.equal(labelMatcher("   ")(),true);
+  assert.equal(labelMatcher("^(.*)$")("all"),false);
+});
+
+test("the automatic title is the first nonempty line, bounded by code points",()=>{
+  assert.equal(titleFromGoal(" \r\n 核实周报  \r\n 不进入名称的附件说明"),"核实周报");
+  assert.equal(titleFromGoal(" \n "), "");
+  assert.equal(titleFromGoal("𠀀".repeat(61)),"𠀀".repeat(60));
+});
+
+test("directory, composer and evidence actions are named in every task language",()=>{
+  for(const locale of ["zh-CN","zh-TW","en","ja"])for(const key of ["findTasks","findAgents","assign","taskOptions","copyFull","original","formatted","pickAssistant","assignedElsewhere","noResults","finished","inProgress"]) {
+    assert.ok(taskText(key,locale,"A").trim(),locale+" "+key);
+    assert.doesNotMatch(taskText(key,locale,"A"),/\{\d\}/);
+  }
+});
 
 test("a state is named in words a person would use, and an unknown one is not made up", () => {
   assert.equal(statusLabel("running"), "正在处理");

@@ -5,7 +5,9 @@ V3 的浏览器端点和 runner 端点，全都挡在现有的 HTTP 安全 Guard
 
 from __future__ import annotations
 
+import os
 from dataclasses import asdict
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from fastapi import FastAPI
@@ -21,6 +23,7 @@ from personal_agent.channels.ingress import Ingress
 from personal_agent.channels.web import contracts as dto
 from personal_agent.channels.web import vault_views as views
 from personal_agent.channels.web.openapi import Endpoint, document, router
+from personal_agent.channels.web.security import hostname
 from personal_agent.collaboration.models import AccessDenied, IdentityError, InvalidInvite
 from personal_agent.execution.models import ExecutionConflict, ExecutionError, ExecutionNotFound
 from personal_agent.execution.workspaces import snapshot
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
     from personal_agent.nodes.registry import Node
 
 COOKIE = "pa_session"
+_LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 
 
 def answer(data: Any, status: int = 200) -> JSONResponse:
@@ -656,6 +660,56 @@ class V3Api:
 
     # ---- the knowledge base ----------------------------------------------------------
     # ---- 知识库 ----
+    def _desktop_vault(self, request: Request, app: App) -> bool:
+        """Only a directly accessed loopback deployment can offer a desktop file URI.
+
+        根空间也可能在云端。只有直接访问本机回环服务时，才给出本机路径和桌面链接。
+        """
+        web = app.config.web
+        if request.client is None:
+            return False
+        try:
+            if not ip_address(request.client.host).is_loopback:
+                return False
+        except ValueError:
+            # An in-process ASGI transport may provide a name instead of a network peer.
+            # 进程内传输可能只有名字，此时还要核对 ASGI 服务地址。
+            server = request.scope.get("server")
+            if not server or server[0] not in _LOOPBACK:
+                return False
+        return (
+            app is self.root
+            and not self.secure
+            and not web.public_url
+            and web.host.lower() in _LOOPBACK
+            and hostname(request.headers.get("host")) in _LOOPBACK
+            and not any(
+                key in request.headers
+                for key in (
+                    "forwarded",
+                    "x-forwarded-for",
+                    "x-forwarded-host",
+                    "x-forwarded-proto",
+                    "x-real-ip",
+                )
+            )
+            and os.environ.get("PA_CONTROL_ONLY") != "1"
+            and not any(
+                key in os.environ
+                for key in (
+                    "RAILWAY_SERVICE_ID",
+                    "RAILWAY_PROJECT_ID",
+                    "RAILWAY_ENVIRONMENT_ID",
+                    "RAILWAY_ENVIRONMENT_NAME",
+                    "RAILWAY_DEPLOYMENT_ID",
+                    "RAILWAY_PUBLIC_DOMAIN",
+                    "RAILWAY_PRIVATE_DOMAIN",
+                    "RAILWAY_VOLUME_MOUNT_PATH",
+                    "PA_WEB_PUBLIC_URL",
+                )
+            )
+        )
+
     def vault_for(self, request: Request, *, write: bool = False) -> tuple[App, Vault]:
         app, _ = self.selected(request, write=write)
         if app.vault is None:
@@ -668,7 +722,9 @@ class V3Api:
             return answer({"enabled": False})
         return answer(
             views.status_view(
-                app.vault, max_note_bytes=app.config.vault.max_note_bytes, local=app is self.root
+                app.vault,
+                max_note_bytes=app.config.vault.max_note_bytes,
+                local=self._desktop_vault(request, app),
             )
         )
 
@@ -692,7 +748,7 @@ class V3Api:
 
     async def vault_note(self, request: Request) -> Response:
         app, vault = self.vault_for(request, write=request.method == "POST")
-        local = app is self.root
+        local = self._desktop_vault(request, app)
         if request.method == "GET":
             note = vault.read(request.query_params.get("path", ""), actor=Actor.USER)
             return answer({"note": views.note_view(vault, note, local=local), "notice": ""})
@@ -725,6 +781,21 @@ class V3Api:
     async def vault_lint(self, request: Request) -> Response:
         _, vault = self.vault_for(request)
         return answer(views.issues_view(vault))
+
+    async def obsidian_status(self, request: Request) -> Response:
+        from personal_agent.channels.web.obsidian_views import serve
+
+        return await serve(self, request, "status")
+
+    async def obsidian_query(self, request: Request) -> Response:
+        from personal_agent.channels.web.obsidian_views import serve
+
+        return await serve(self, request, "query")
+
+    async def obsidian_write(self, request: Request) -> Response:
+        from personal_agent.channels.web.obsidian_views import serve
+
+        return await serve(self, request, "write")
 
     async def node_list(self, request: Request) -> Response:
         app, _ = self.selected(request)
@@ -973,6 +1044,11 @@ class SpaceRouter:
             await self.agents_asgi(scope, receive, send)
             return
         if path.startswith("/api/v3/"):
+            if path.startswith("/api/v3/obsidian/") and path.endswith("/"):
+                # A slash redirect would ask clients to replay a private request body.
+                # 不让末尾斜杠触发携带笔记正文的重定向。
+                await answer({"error": "invalid_request"}, 400)(scope, receive, send)
+                return
             await self.v3_asgi(scope, receive, send)
             return
         if path == "/workspace":

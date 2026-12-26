@@ -18,10 +18,10 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.18.0" src="https://img.shields.io/badge/version-0.18.0-2c5545">
-  <img alt="Python 3.11 及以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
-  <img alt="MIT 许可" src="https://img.shields.io/badge/license-MIT-2c5545">
-  <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
+  <img alt="版本 0.19.0" src="https://img.shields.io/badge/version-0.19.0-4549da">
+  <img alt="Python 3.11 及以上" src="https://img.shields.io/badge/python-3.11%2B-4549da">
+  <img alt="MIT 许可" src="https://img.shields.io/badge/license-MIT-4549da">
+  <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-4549da">
 </p>
 
 <p align="center">
@@ -73,16 +73,16 @@
 
 | 页面 | 用来做什么 |
 | --- | --- |
-| **对话** | 首页，菜单第一项。像平时说话一样提需求；要你决定的事，在卡片里点头、回答或验收。任务在对话旁边。 |
-| **任务** | 看助手协作和电脑上的任务；每个任务一条线，等你的排在最前，做完 24 小时后自动收起，也能先别提醒；审批计划、跟进进度、查看文件和成果。 |
-| **知识库** | 搜索、新建、编辑笔记，查看历史版本。和 Obsidian 用同一个文件夹，见[知识库](docs/KNOWLEDGE_BASE.md)。 |
-| **助手与连接** | 接入和管理 Grok、Muse、你自己的 Agent，设置它们怎么执行。 |
+| **对话** | 打开就能提问、指定助手或编排 Swarm。需要你决定的事会显示在对话中。 |
+| **任务** | 按任务或助手查找，跟进进度，查看文件和成果。助手任务结束后默认 24 小时自动收起。 |
+| **知识库** | 在[当前空间的知识库](docs/KNOWLEDGE_BASE.md)查找、编辑笔记，查看历史版本。实例主人还可在个人空间选择 Obsidian 来源。 |
+| **助手与连接** | 按名称或连接编号查找，点「交办」打开草稿。可以管理 Grok、Muse、Codex、Cursor 和自建助手的接单方式。 |
 | **项目与成员** | 建项目、邀请成员、设置权限。 |
 | **设备与账号** | 管理执行任务的电脑、已登录的设备、聊天账号和恢复方式。 |
 
-电脑上的菜单可以收起，手机上从左边拉出来。换页面时，当前所在的空间不变。以前工作台里的功能都在这些页面里，旧的 `/workspace` 地址也还能用。
+按 **⌘K** 或 **Ctrl+K** 打开「搜索命令」，在手机上也能从菜单打开。这里只列出当前页面可用的操作。换页后仍在原空间，旧的 `/workspace` 地址继续可用。
 
-**任务在对话旁边。** 对话里只留要你决定的事：确认计划、回答问题、验收成果、批准执行。任务本身放在旁边：屏幕够宽时，是停靠在右边的面板，可以收拢；手机和窄窗口，是顶部的第二个标签，“对话｜任务”。等你的事排在最前，点“去处理”回到对话里那张卡片。任务的成果可以只是一段文字，按 Markdown 排好，一点就能复制。
+**跟进任务。** 在对话右侧打开任务面板，窄屏点「任务」标签。等你处理的事排在前面。点开一项就能核对计划、回答问题或验收成果。Swarm 会分开显示已交回和已验收的进度。
 
 知识库、任务、连接这些事，都可以先在聊天里说。
 
@@ -168,7 +168,7 @@ uv run pa web connect --via tailscale   # 配好私有 HTTPS，并打印一次�
 - [使用指南](docs/PERSONAL_AGENT.md)：打开后怎么用，卡片怎么处理。
 - [命令行常用功能](docs/CLI.md)：后台运行、技能和 MCP、Telegram、网页、Webhook、记忆和做梦、知识库、launchd、评测、数据库大小。
 - [知识库：和 Obsidian 一起用](docs/KNOWLEDGE_BASE.md)：多个助手共用一个文件夹的笔记。
-- [连接 Obsidian](docs/OBSIDIAN.md)：用 Obsidian 官方的命令行和技能，让栖序用上你的仓库。改动要等你点头。
+- [在 Railway 或桌面使用 Obsidian](docs/OBSIDIAN.md)。Railway 可直接使用持久卷上的 Markdown 笔记，也能按需访问远端授权的共享子目录。远端默认未配置，接入后默认只读。两个来源不会自动同步。桌面仍可使用官方 CLI。
 - [连接 MCP 服务器](docs/MCP.md)：跟上 2026-07-28 版协议，支持什么、OAuth 登录（在浏览器里、在没有浏览器的机器上把地址贴回来、或者 agent 以自己的身份），以及服务器在运行当中问你的问题。
 - [手机和浏览器连接](docs/MOBILE.md)：局域网、Tailscale、配对和排错。
 - [钉钉](docs/DINGTALK.md) · [模型、语音和搜索服务](docs/PROVIDERS.md) · [把文件发给你](docs/ARTIFACTS.md)
@@ -185,7 +185,7 @@ uv run pa web connect --via tailscale   # 配好私有 HTTPS，并打印一次�
 
 **设计和调研**
 - [架构设计](docs/ARCHITECTURE.md)：每项功能做到什么程度，也写在这里。
-- [界面设计与交互](docs/DESIGN.md)
+- [产品流程与验收](docs/PRODUCT_DESIGN.md) · [界面组件与样式](docs/DESIGN.md)
 - [Anthropic 指南提炼](docs/research/anthropic-guidance.md) · [同类开源项目对比](docs/research/reference-analysis.md) · [参考项目复核](docs/REFERENCE_REVIEW.md)
 - [V3 设计](docs/V3.md) · [0.2.0 设计](docs/V0_2.md)
 

@@ -10,10 +10,10 @@
 import { buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
 import { createOrchestrationUI, swarmPanel, wakeDescription, createDescription, secretReferences, artifactPath, agentDeclarations } from "./orchestration.js";
 import { AGENT_KINDS, statusLabel, currentAttempt, threadFor, toneOf, stepTone, stepLabel, progressOf, whoOf, latestProgress, byUrgency, planFacts, rejectImpact, spanLabel, askerOf, resultText, isLong, visibilityLabel,
-  taskLocale, taskText, swarmOf, swarmLabel, canReuseSwarm, stepConnection, actionLabel, deliveryOf, taskForRole, nextAction, decisionOpen, matchesAttempt, canAnswer, canReview, evidenceOf, reportLabel } from "./task-model.js";
-import { createAgentMark, createProductIcon, createTaskGlyph, createStepBar } from "./product-shell.js";
+  taskLocale, taskText, swarmOf, swarmLabel, canReuseSwarm, stepConnection, actionLabel, deliveryOf, taskForRole, nextAction, decisionOpen, matchesAttempt, canAnswer, canReview, evidenceOf, reportLabel, failurePending } from "./task-model.js";
+import { createAgentMark, createAgentAvatar, createProductIcon, createTaskGlyph, createStepBar } from "./product-shell.js";
 import { agoLabel, expiresIn } from "./format.js";
-import { renderMarkdown } from "./md.js";
+import { MAX_CHARS, renderMarkdown } from "./md.js";
 import { dismissSheet, presentSheet } from "./sheet.js";
 
 const CLOSED = new Set(["completed", "dismissed", "stale", "executing", "uncertain", "succeeded", "failed", "expired", "revoked", "cancelled", "cancel_requested", "cancelling", "accepted", "rejected", "stopped"]);
@@ -35,12 +35,42 @@ const RECEIPT = {
   "execution_question:answer": "已回答，对方会接着做。", "agent_question:answer": "已回答，对方会接着做。",
 };
 const BOARD_SECTIONS = ["needs", "active", "done"];
-const TASK_EMPTY = ["还没有任务", "在对话里说一件要办的事，进展和成果会出现在这里。"];
 // The reasons a person gives most often for turning a result down: one tap puts the words in.
 // 人拒绝一个成果时最常给的理由：点一下，就把这句话写进去。
 const REASONS = ["incompleteWork", "errors", "format", "offTarget"];
 const CARD_STAGE = { agent_result: "awaiting_acceptance", agent_question: "waiting_input", agent_plan: "awaiting_approval" };
-const RECEIPT_MS = 2600, LEAVE_MS = 320;
+const RECEIPT_MS = 2600, LEAVE_MS = 180;
+// Local navigation and chat prompts. Task terminology still comes from task-model.
+// 本地导航与对话草稿。任务术语继续复用 task-model。
+const CHAT_COPY = {
+  shortcuts: ["快捷操作", "快速操作", "Quick actions", "クイック操作"],
+  organize: ["看看待办", "查看待辦", "Check tasks", "タスク確認"],
+  collect: ["记笔记", "記筆記", "Take notes", "メモを書く"],
+  remind: ["设提醒", "設提醒", "Remind me", "リマインド"],
+  begin: ["交办任务", "交辦任務", "Plan a task", "計画を立てる"],
+  organizePrompt: ["帮我看看现在有哪些需要我处理的事情。", "幫我看看現在有哪些需要我處理的事情。", "What needs my attention now?", "今、私の対応が必要なことを教えてください。"],
+  collectPrompt: ["帮我记一篇笔记：", "幫我記一篇筆記：", "Take a note about ", "次の内容をメモしてください。\n"],
+  remindPrompt: ["帮我安排一个提醒：", "幫我安排一個提醒：", "Remind me to ", "リマインダーを設定してください。\n"],
+  beginPrompt: ["我想交办一项任务，请先帮我拟好计划：", "請先幫我擬好任務計畫：", "Draft a plan for this task first. ", "まずタスクの計画を作成してください。\n"],
+  previousItem: ["上一条", "上一則", "Previous item", "前の項目"],
+  nextItem: ["下一条", "下一則", "Next item", "次の項目"],
+  switchItem: ["切换待办", "切換待辦", "Switch items", "項目を切り替える"],
+  viewProgress: ["查看进度", "查看進度", "View progress", "進捗を見る"],
+  returnToItem: ["返回待办", "返回待辦", "Back to item", "項目に戻る"],
+  fullPlan: ["查看完整派发内容", "檢視完整派發內容", "Show all instructions", "依頼内容をすべて表示"],
+  updates: ["任务动态", "任務動態", "Task updates", "タスクの状況"],
+  waiting: ["等待确认", "等待確認", "Pending confirmation", "確認待ち"],
+  otherSpace: ["来自其他空间", "來自其他空間", "From another space", "別のスペースから"],
+  loading: ["正在查看任务…", "正在讀取任務…", "Loading tasks…", "タスクを読み込み中…"],
+  noTasks: ["还没有任务", "還沒有任務", "No tasks yet", "タスクはまだありません"],
+  noTasksHint: ["在对话里交办任务。", "在對話中交辦任務。", "Start a task in chat.", "チャットからタスクを依頼できます。"],
+  refreshFailed: ["任务暂时无法更新。", "任務暫時無法更新。", "Couldn’t refresh tasks.", "タスクを更新できません。"],
+  checkNetwork: ["请检查网络，再试一次。", "請檢查網路，再試一次。", "Check your connection and try again.", "接続を確認して再試行してください。"],
+  readFailed: ["待办暂时无法更新，请稍后重试。", "暫時無法更新待辦，請稍後再試。", "Couldn’t update tasks. Try again later.", "タスクを更新できません。あとでやり直してください。"],
+  tryAgain: ["重试", "重試", "Retry", "再試行"],
+};
+const chatText = (key, locale) => CHAT_COPY[key][{ "zh-CN": 0, "zh-TW": 1, en: 2, ja: 3 }[locale] ?? 0];
+const composing = event => event.isComposing || event.keyCode === 229;
 const ROLES = [["member", "成员 · 交办任务、编辑笔记"], ["viewer", "访客 · 查看项目内容"], ["owner", "负责人 · 管理项目与成员"]];
 const txt = value => typeof value === "string" ? value : "";
 const lines = value => Array.isArray(value) ? value.join("\n") : txt(value);
@@ -53,11 +83,29 @@ const post = (path, json, method = "POST") => ({ path, method, json });
 // Older card feeds may still include a question or a result after its decision window closed.
 // 旧版卡片流可能在可操作时段结束后仍带有提问或回报。
 const DECISIONS = new Set(["agent_result", "agent_question", "agent_plan"]);
+const CHAT_ACTIONS = {
+  agent_plan: ["approve", "cancel"], agent_result: ["accept", "reject"], agent_question: ["answer"],
+  execution_approval: ["approve", "deny"], execution_question: ["answer"], workspace_action: ["open"],
+};
 function eligible(card, action) {
-  const { task, step, attempt, question } = card.data || {};
+  const { task, step, attempt, question, job, job_id, plan_hash, revision } = card.data || {};
+  if (card.kind === "execution_approval") return (!job?.id || job.id === job_id)
+    && (!job?.plan_hash || job.plan_hash === plan_hash) && (!job?.state || job.state === "awaiting_approval");
+  if (card.kind === "execution_question") return (!question?.state || question.state === "open")
+    && question?.can_answer !== false && (question?.task_revision == null || question.task_revision === (revision ?? task?.revision))
+    && (revision == null || task?.revision == null || revision === task.revision);
   if (!DECISIONS.has(card.kind)) return true;
-  if (task?.delivery == null) return !task || (decisionOpen(task) && task.can_manage !== false
-    && step?.[`can_${action}`] !== false && task[`can_${action}`] !== false && question?.can_answer !== false);
+  if (task?.delivery == null) {
+    const seat = task?.steps?.find(item => item.id === (step?.id || question?.step_id));
+    const active = seat?.current_attempt?.id ?? seat?.current_attempt ?? (seat && currentAttempt(seat)?.id);
+    const requested = attempt?.id ?? question?.attempt_id;
+    return (!task || decisionOpen(task)) && task?.can_manage !== false
+      && step?.[`can_${action}`] !== false && seat?.[`can_${action}`] !== false && task?.[`can_${action}`] !== false
+      && question?.can_answer !== false && (!question?.state || question.state === "open")
+      && (!active || !requested || active === requested)
+      && (seat?.generation == null || attempt?.generation == null || seat.generation === attempt.generation)
+      && (seat?.agent_generation == null || attempt?.agent_generation == null || seat.agent_generation === attempt.agent_generation);
+  }
   if (!decisionOpen(task) || task.can_manage === false) return false;
   if (card.kind === "agent_plan") return nextAction(task) === "approve" && task.can_approve === true && ["approve", "cancel"].includes(action);
   const current = task.steps?.find(item => item.id === (step?.id || question?.step_id));
@@ -65,11 +113,12 @@ function eligible(card, action) {
   const run = currentAttempt(current);
   if (card.kind === "agent_question") return action === "answer" && canAnswer(task, question)
     && task.questions?.some(item => item.id === question.id && item.step_id === current.id && canAnswer(task, item));
-  const report = attempt || currentAttempt(step);
+  const report = attempt || (step && currentAttempt(step));
   return Boolean(step && run.id === report?.id && step[`can_${action}`] !== false
     && canReview(task, current, action, report) && canReview(task, current, action));
 }
-const can = (card, action) => !CLOSED.has(card.status) && (card.actions || []).some(item => item.id === action) && eligible(card, action);
+const can = (card, action) => !CLOSED.has(card.status) && Array.isArray(card.actions) && card.actions.some(item => item?.id === action) && eligible(card, action);
+const actionable = card => Object.hasOwn(CHAT_ACTIONS, card.kind) && CHAT_ACTIONS[card.kind].some(action => can(card, action));
 
 function currentCards(feed, role) {
   const projected = new Map(feed.filter(card => card.kind === "task_status" && card.data?.task?.delivery)
@@ -85,7 +134,7 @@ function currentCards(feed, role) {
     }
     if (task.thread?.archived || original.revision !== task.revision || original.plan_hash !== task.plan_hash) continue;
     const check = { ...card, data: { ...card.data, task } };
-    const actions = role === "viewer" ? [] : (card.actions || []).filter(item => can(check, item.id));
+    const actions = role === "viewer" || !Array.isArray(card.actions) ? [] : card.actions.filter(item => item && can(check, item.id));
     if (actions.length) {
       // Validate the card's original attempt first. Then show exactly what the current task permits.
       // 先核对卡片原有的执行代次，再只展示当前任务允许操作的内容。
@@ -109,7 +158,26 @@ function cardSignature(card) {
   // The operation's own version, state, permissions and frozen content still invalidate it.
   // 一个无关的并行步骤里的进展，不能抹掉正在输入的回答。这次操作自己的版本、状态、权限和冻结的内容，
   // 仍然会让它失效。
-  return JSON.stringify({ ...card, data: { ...data, task: { id: task.id, title: task.title, revision: task.revision, plan_hash: task.plan_hash } } });
+  const step = task.steps?.find(item => item.id === data.question?.step_id);
+  const run = step && currentAttempt(step);
+  return JSON.stringify({ ...card, data: { ...data, task: {
+    id: task.id, title: task.title, revision: task.revision, plan_hash: task.plan_hash,
+    actor_id: task.actor_id, space_id: task.space_id, visibility: task.visibility,
+    asker: step && [step.id, step.agent_id, step.agent_name, step.agent_generation, step.generation,
+      step.current_attempt?.id ?? step.current_attempt, run?.id, run?.generation, run?.agent_generation],
+  } } });
+}
+
+// A successful response belongs to one revision and one execution. Navigation and changing
+// progress do not identify a new decision. Keep only identifiers, never the submitted text.
+// 成功回执只对应原来的版本和执行代次。切换待办与进度更新不改变操作，仅保留标识，不保存提交内容。
+function operationKey(card) {
+  const { task, step, attempt, question, job_id, revision, plan_hash } = card.data || {};
+  const seat = step || task?.steps?.find(item => item.id === question?.step_id);
+  const run = attempt || (seat && currentAttempt(seat));
+  return JSON.stringify([card.kind, card.id, card.data?.space_id, task?.id, task?.revision ?? revision, task?.plan_hash ?? plan_hash,
+    seat?.id ?? question?.step_id, run?.id ?? question?.attempt_id ?? seat?.current_attempt,
+    run?.generation ?? seat?.generation, run?.agent_generation ?? seat?.agent_generation, question?.id, job_id]);
 }
 
 /**
@@ -207,33 +275,56 @@ export function greeting(hour) {
   return "晚上好";
 }
 
-export function createAssistantWelcome({ document: doc, onPrompt, now = () => new Date() }) {
+export function createAssistantWelcome({ document: doc, onPrompt, onAssign, now = () => new Date() }) {
+  const locale = taskLocale(doc);
   const welcome = makeNode(doc, "section", "", "assistant-welcome");
-  const scene = makeNode(doc, "div", "", "assistant-scene");
-  scene.setAttribute("aria-hidden", "true");
-  scene.append(createAgentMark(doc, "", "idle"), makeNode(doc, "span", "", "assistant-orbit"), makeNode(doc, "span", "", "assistant-spark"));
-  const title = makeNode(doc, "h2");
-  title.append(makeNode(doc, "span", "想让我做点什么，"), makeNode(doc, "span", "直接说就行。", "assistant-title-finish"));
-  welcome.append(scene, makeNode(doc, "p", greeting(now().getHours()), "assistant-eyebrow"), title, makeNode(doc, "p", "可以是一个想法、一篇笔记，或者一件还没办的事。", "assistant-muted"));
+  const brand = makeNode(doc, "h2", "", "assistant-brand");
+  brand.append(createAgentMark(doc), makeNode(doc, "span", "栖序"));
+  welcome.append(brand);
+  // Prompt-only clients retain their short greeting and plan draft.
+  // 只支持对话草稿的旧入口保留简短问候和拟计划功能。
+  if (!onAssign && locale === "zh-CN") welcome.append(makeNode(doc, "p", greeting(now().getHours()), "assistant-eyebrow"));
   const prompts = makeNode(doc, "div", "", "assistant-shortcuts");
-  for (const [kind, label, detail, prompt, symbol] of [
-    ["organize", "看看待办", "有哪些事等你处理", "帮我看看现在有哪些需要我处理的事情。", "tasks"],
-    ["remind", "设个提醒", "到点给你发消息", "帮我安排一个提醒：", "remind"],
-    ["collect", "记笔记", "把零散的想法记下来", "帮我记一篇笔记：", "collect"],
-    ["begin", "交办任务", "先拟计划，你确认后再做", "我想交办一项任务，请先帮我拟好计划：", "begin"],
-  ]) {
+  prompts.lang = locale;
+  prompts.setAttribute("role", "group");
+  prompts.setAttribute("aria-label", chatText("shortcuts", locale));
+  const buttons = new Map();
+  function shortcut(kind) {
+    if (buttons.has(kind)) return buttons.get(kind);
+    const assign = kind === "single" || kind === "swarm";
+    const label = assign ? taskText(kind, locale) : chatText(kind, locale);
     const button = makeNode(doc, "button", "", "assistant-shortcut");
     button.type = "button";
     button.dataset.kind = kind;
-    const motif = makeNode(doc, "span", "", "assistant-shortcut-icon");
-    motif.setAttribute("aria-hidden", "true");
-    motif.append(createProductIcon(doc, symbol));
-    const copy = makeNode(doc, "span", "", "assistant-shortcut-copy");
-    copy.append(makeNode(doc, "strong", label), makeNode(doc, "span", detail));
-    button.append(motif, copy);
-    button.addEventListener("click", () => onPrompt(prompt));
-    prompts.append(button);
+    if (assign) button.setAttribute("aria-haspopup", "dialog");
+    button.append(createProductIcon(doc, kind === "organize" ? "tasks" : kind), makeNode(doc, "span", label));
+    button.addEventListener("click", () => {
+      if (button.disabled || prompts.hidden || button.parentElement !== prompts) return;
+      if (assign) return onAssign(kind, button);
+      onPrompt(chatText(`${kind}Prompt`, locale));
+    });
+    buttons.set(kind, button);
+    return button;
   }
+  // The page may put these actions below the single, live composer. Keep their nodes stable.
+  // 页面可将这组操作排在同一个真实输入框下方。键入时不重建节点。
+  let mode;
+  welcome.setAvailable = (canAssign, readOnly = false, busy = false) => {
+    const enabled = Boolean(onAssign && canAssign);
+    if (mode !== enabled) {
+      mode = enabled;
+      const actions = enabled ? ["single", "swarm"] : [];
+      if (onPrompt) {
+        if (!enabled) actions.push("organize");
+        actions.push("collect", "remind");
+        if (!onAssign) actions.push("begin");
+      }
+      prompts.replaceChildren(...actions.map(shortcut));
+    }
+    prompts.hidden = Boolean(readOnly) || !prompts.children.length;
+    for (const control of prompts.children) control.disabled = Boolean(readOnly || busy);
+  };
+  welcome.setAvailable(false);
   welcome.append(prompts);
   return welcome;
 }
@@ -258,11 +349,14 @@ export function createChatAssignments({ document: doc = globalThis.document, api
   head.append(title, close);
   const body = node("div", "", "sheet-body"), status = node("p", "", "assignment-status");
   const host = node("div", "", "assignment-host"), discard = node("button", t("discardDraft"), "assistant-button ghost");
+  const retry = node("button", chatText("tryAgain", locale), "assistant-button");
+  retry.type = "button"; retry.hidden = true;
   const media = node("p", t("textOnly"), "assignment-media");
   status.setAttribute("role", "status"); status.hidden = media.hidden = discard.hidden = true;
   discard.type = "button"; discard.name = "discard_draft";
-  body.append(media, host, discard); dialog.append(grip, head, status, body);
+  body.append(media, host, retry, discard); dialog.append(grip, head, status, body);
   let me = null, origin = null, source = "", turn = 0, mounted = false, alive = true, busy = false;
+  let retryLoad = null;
   const context = () => ({ me, space: me?.space_id });
   const identity = data => JSON.stringify([data?.space_id, data?.principal?.id, data?.principal?.authz_version, data?.role]);
   function notice(message, error = false) {
@@ -283,9 +377,9 @@ export function createChatAssignments({ document: doc = globalThis.document, api
     },
   });
   function clear() {
-    turn++; busy = false; origin = null; source = "";
+    turn++; busy = false; origin = retryLoad = null; source = "";
     if (dialog.open) dialog.close();
-    editor.clear(); notice(""); media.hidden = discard.hidden = true;
+    editor.clear(); notice(""); media.hidden = discard.hidden = retry.hidden = true;
   }
   function setContext(next) {
     if (!alive) return;
@@ -297,11 +391,15 @@ export function createChatAssignments({ document: doc = globalThis.document, api
     if (!busy && editor.discardComposer()) { source = ""; dialog.close(); }
   });
   dialog.addEventListener("close", () => {
+    if (dialog.open) return;
     if (alive && me && origin?.isConnected !== false) origin?.focus?.({ preventScroll: true });
-    origin = null;
+    origin = retryLoad = null;
   });
-  async function open(kind, opener, team = null) {
-    if (!alive || !me || busy || dialog.open || (team && !canReuseSwarm(team, me))) return;
+  retry.addEventListener("click", () => {
+    if (!retry.hidden && dialog.open && retryLoad) return open(retryLoad.kind, origin, retryLoad.team, true);
+  });
+  async function open(kind, opener, team = null, retrying = false) {
+    if (!alive || !me || busy || (dialog.open && !retrying) || !["single", "swarm"].includes(kind) || (team && !canReuseSwarm(team, me))) return;
     const input = read();
     if (!input || input.busy) return;
     const text = team ? "" : input.text;
@@ -309,9 +407,9 @@ export function createChatAssignments({ document: doc = globalThis.document, api
     const id = ++turn;
     origin = opener; busy = true; dialog.setAttribute("aria-busy", "true");
     notice(t("loadingAgents")); media.hidden = !input.files || Boolean(team);
-    discard.hidden = host.hidden = true; body.scrollTop = 0;
+    retryLoad = null; retry.hidden = discard.hidden = host.hidden = true; body.scrollTop = 0;
     if (!mounted) { presentSheet(dialog, { document: doc, handles: [grip, head] }); mounted = true; }
-    else dialog.showModal();
+    else if (!dialog.open) dialog.showModal();
     title.focus?.({ preventScroll: true });
     const previous = host.querySelector("form"), hadDraft = editor.hasDraft();
     try {
@@ -324,14 +422,24 @@ export function createChatAssignments({ document: doc = globalThis.document, api
       if (status.textContent === t("loadingAgents")) notice("");
       if (!dialog.open) return;
       const control = name => current.elements.namedItem(name);
-      const target = !control("lookup").hidden ? control("lookup") : !control("title").value.trim() ? control("title")
-        : control("seat_single") || control("seat_member_1") || control("task_kind");
-      target.focus?.({ preventScroll: true });
-      target.scrollIntoView?.({ block: "nearest" });
+      const prompt = control("prompt"), compact = doc.defaultView?.matchMedia?.("(max-width: 600px), (pointer: coarse)")?.matches;
+      // Keep mobile candidates visible. A restored unresolved submission always takes precedence.
+      // 手机首屏避免键盘遮住候选，恢复中的待核查请求始终优先。
+      const target = control("lookup")?.hidden === false ? control("lookup")
+        : !compact && !prompt?.value.trim() ? prompt
+          : current.querySelector?.(".or-suggestions button") || control("pick_single") || control("pick_member_1")
+            || control("seat_single") || control("seat_member_1") || control("task_kind") || prompt;
+      target?.focus?.({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "nearest" });
     } catch (error) {
       if (!alive || turn !== id) return;
       if (error?.name === "AbortError") { dialog.close(); return; }
       notice(t("loadAgentsFailed"), true);
+      if (dialog.open) {
+        retryLoad = { kind, team };
+        retry.hidden = false;
+        retry.focus?.({ preventScroll: true });
+      }
     } finally {
       if (turn === id) { busy = false; dialog.setAttribute("aria-busy", "false"); }
     }
@@ -345,6 +453,8 @@ export function createChatAssignments({ document: doc = globalThis.document, api
   }
   return {
     element: strip, setContext, hasDraft: editor.hasDraft,
+    available: () => alive && Boolean(me),
+    open: (kind, opener) => open(kind, opener),
     account(next) {
       // A refreshed feed may withdraw access. It can never grant edit access by itself.
       // 刷新的卡片可以撤回入口，不能单凭卡片自行授权。
@@ -367,11 +477,18 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   const root = node("section", "", "assistant-inbox");
   root.setAttribute("id", "assistant-inbox");
   root.setAttribute("aria-label", t("needs"));
-  root.dataset.empty = "true";
-  const heading = node("h2", t("needs")), status = node("p", "", "assistant-hint");
+  root.dataset.empty = "true"; root.hidden = true; root.lang = locale;
+  const heading = node("h2", t("needs"), "card-kind"), status = node("p", "", "assistant-hint");
   status.setAttribute("role", "status");
-  const list = node("div", "", "assistant-card-list"), retryButton = button("重试", () => refresh(), "ghost small");
+  const list = node("div", "", "assistant-card-list"), retryButton = button(chatText("tryAgain", locale), () => refresh(), "ghost small");
   retryButton.hidden = true;
+  const pager = node("div", "", "assistant-pager"), position = node("span", "", "assistant-position");
+  pager.setAttribute("role", "group"); pager.setAttribute("aria-label", chatText("switchItem", locale));
+  position.setAttribute("role", "status"); position.setAttribute("aria-atomic", "true");
+  const previous = iconButton(chatText("previousItem", locale), "back", () => moveItem(-1));
+  const next = iconButton(chatText("nextItem", locale), "chevron", () => moveItem(1));
+  pager.append(previous, position, next);
+  pager.addEventListener("keydown", pageKey);
   const header = node("div", "", "assistant-inbox-heading");
   header.append(heading, retryButton); root.append(header, status, list);
 
@@ -384,10 +501,11 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   const board = node("div", "", "task-board");
   board.lang = locale;
   board.dataset.empty = "true"; board.dataset.loading = "true"; board.dataset.pane = "list";
-  const boardStatus = node("p", "正在查看任务…", "assistant-hint task-status");
+  const boardStatus = node("p", chatText("loading", locale), "assistant-hint task-status");
   boardStatus.setAttribute("role", "status");
   const back = button("", () => closeDetail(), "ghost small task-back");
-  back.append(icon("back"), node("span", t("allTasks"))); back.hidden = true;
+  const backLabel = node("span", t("allTasks"));
+  back.append(icon("back"), backLabel); back.hidden = true;
   const refreshButton = iconButton(t("refresh"), "refresh", () => refresh());
   const boardBar = node("div", "", "task-board-bar");
   boardBar.append(back, boardStatus, refreshButton);
@@ -397,10 +515,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   for (let index = 0; index < 3; index += 1) skeleton.append(node("span"));
   const failure = node("div", "", "task-failure");
   failure.hidden = true; failure.setAttribute("role", "alert");
-  failure.append(node("strong", "任务暂时无法更新"), node("p", "请检查网络，再试一次。"), button("重试", () => refresh(), "small"));
+  failure.append(node("strong", chatText("refreshFailed", locale)), node("p", chatText("checkNetwork", locale)), button(chatText("tryAgain", locale), () => refresh(), "small"));
   const emptyNote = node("div", "", "task-empty");
   emptyNote.hidden = true;
-  emptyNote.append(node("strong", TASK_EMPTY[0]), node("p", TASK_EMPTY[1]));
+  emptyNote.append(node("strong", chatText("noTasks", locale)), node("p", chatText("noTasksHint", locale)));
   listPane.append(skeleton, failure);
   const sections = {};
   for (const key of BOARD_SECTIONS) {
@@ -421,19 +539,26 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   detailPane.hidden = true;
   board.append(boardBar, listPane, detailPane);
   board.addEventListener("keydown", event => {
-    if (event.key === "Escape" && board.dataset.pane === "detail") { event.preventDefault?.(); closeDetail(); }
+    if (!composing(event) && !event.defaultPrevented && !event.repeat && event.key === "Escape" && board.dataset.pane === "detail") {
+      event.preventDefault?.(); event.stopPropagation?.(); closeDetail();
+    }
   });
 
   const entries = new Map(), suppressed = new Set(), dialogs = new Set();
-  const inFlight = new Set(), recheckAfter = new Map();
+  const inFlight = new Map(), recheckAfter = new Map(), begun = new Set();
   // Rows for what waits for the person with no task of its own to sit in; the long texts the person
   // opened (a result, a step's brief), which a reread of the same card must not fold up again.
   // 等着这个人处理、却没有自己任务可归的事所对应的行；这个人展开过的长文字（一个成果、一个步骤的说明），
   // 再读一次同一张卡片时，不能把它们又折起来。
   const needRows = new Map(), expanded = new Set();
-  let account = null;
-  let alive = true, reading = false, again = false, me = null, memberNames = null, principalId = "", timer = null, serial = 0;
+  let account = null, epoch = 0;
+  const accountKey = data => JSON.stringify([data?.space_id, data?.principal?.id, data?.principal?.authz_version, data?.role]);
+  const fenced = card => card.kind === "workspace_action" && begun.has(card.id);
+  const available = card => !fenced(card) && actionable(card);
+  let alive = true, reading = false, identified = false, me = null, memberNames = null, principalId = "", timer = null, serial = 0;
+  const queuedReads = [];
   let openId = "", openSignature = "", listTop = 0, titleOf = null, waitingNow = new Map();
+  let queue = [], selected = "", pinned = "", snapshot = null;
 
   function button(label, callback, className = "") {
     const value = node("button", label, `assistant-button ${className}`.trim());
@@ -463,10 +588,18 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   const isTask = card => card.kind === "task_status";
   // The task a card belongs to, when it belongs to one.
   // 一张卡片所属的任务（如果有的话）。
-  const taskKey = card => taskOf(card).id || card.data?.job?.task_id || "";
+  // A private review may concern a job in another space. It cannot be grouped with a local
+  // task, even if both spaces use the same task identifier.
+  // 私人审阅中的电脑作业可能来自其他空间。即使任务编号相同，也不能归入当前空间的任务。
+  const externalReview = card => card.kind === "execution_approval" && card.data?.space_id
+    && account?.space_id && card.data.space_id !== account.space_id;
+  const taskKey = card => externalReview(card) ? "" : taskOf(card).id || card.data?.job?.task_id || "";
   const message = (entry, text, error = false) => { entry.message.textContent = text; entry.message.className = `assistant-hint${error ? " assistant-error" : ""}`; };
-  const current = entry => alive && entry.active && entries.get(entry.card.id) === entry;
+  const sameAccount = entry => alive && entry.epoch === epoch;
+  const current = entry => sameAccount(entry) && entry.active && entries.get(entry.card.id) === entry;
+  const selectedNow = entry => current(entry) && selected === entry.card.id && !entry.node.hidden;
   function lock(entry) {
+    if (doc.activeElement && entry.node.contains?.(doc.activeElement)) entry.node.focus?.({ preventScroll: true });
     entry.busy = true;
     entry.controls.forEach(control => { control.disabled = true; });
     entry.node.setAttribute("aria-busy", "true");
@@ -499,12 +632,87 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     const details = node("details", "", "assistant-disclosure"); details.append(node("summary", label), ...content); return details;
   }
 
+  // The queue owns only selection. Each entry keeps its own form, version and request lock.
+  // 队列只管选中哪一条。每一项独立保管表单、版本和提交锁。
+  function selectItem(id) {
+    selected = id;
+    const index = queue.findIndex(entry => entry.card.id === id);
+    for (const entry of queue) {
+      const hidden = entry.card.id !== id;
+      if (entry.node.hidden !== hidden) entry.node.hidden = entry.node.inert = hidden;
+    }
+    const showPager = queue.length > 1;
+    if (showPager) {
+      if (pager.parentElement !== header) header.append(pager);
+      const number = `${index + 1} / ${queue.length}`;
+      if (position.textContent !== number) position.textContent = number;
+    } else if (pager.parentElement) pager.remove();
+    const item = queue[index];
+    const waiting = item?.active && !item.receipt && available(item.card);
+    const title = !item ? t("needs") : item.receipt ? chatText("updates", locale)
+      : fenced(item.card) ? chatText("waiting", locale) : item.label;
+    const symbol = item?.receipt ? "check" : waiting ? item.symbol : "clock";
+    if (heading.textContent !== title || heading.dataset.icon !== symbol) {
+      heading.dataset.icon = symbol;
+      heading.replaceChildren(icon(symbol), node("span", title));
+    }
+    root.dataset.waiting = String(Boolean(waiting));
+    const name = [position.textContent, title, !item?.receipt && item?.card.title].filter(Boolean).join(" · ");
+    if (showPager && name !== position.getAttribute("aria-label")) position.setAttribute("aria-label", name);
+    header.hidden = Boolean(retryButton.hidden && item?.receipt && !showPager);
+    root.hidden = queue.length === 0 && retryButton.hidden;
+    root.dataset.empty = String(root.hidden);
+  }
+  function moveItem(offset, target = "") {
+    if (!alive || queue.length < 2) return;
+    const index = queue.findIndex(entry => entry.card.id === selected);
+    const at = target === "Home" ? 0 : target === "End" ? queue.length - 1 : (index + offset + queue.length) % queue.length;
+    const held = queue[index]?.node.contains?.(doc.activeElement);
+    pinned = queue[at].card.id;
+    selectItem(pinned);
+    if (held) queue[at].node.focus?.({ preventScroll: true });
+    // Keep the navigation within reach even if the new decision is much taller.
+    // 新待办更长时，切换按钮也留在视野里。
+    root.scrollIntoView?.({ block: "start" });
+  }
+  function pageKey(event) {
+    if (queue.length < 2 || composing(event) || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault?.(); event.stopPropagation?.();
+    moveItem(event.key === "ArrowLeft" ? -1 : 1, event.key);
+  }
+  function syncQueue(items) {
+    const index = queue.findIndex(entry => entry.card.id === selected);
+    const prior = queue[index], held = prior?.node.contains?.(doc.activeElement);
+    const onPager = pager.contains?.(doc.activeElement);
+    // Moving a focused textarea in the DOM ends IME composition. Only the visible item matters
+    // for reading order, so keep each unchanged node mounted even when the feed is reordered.
+    // 移动正在组词的输入框会打断输入法。只有选中项参与阅读顺序，列表重排也不移动未变的节点。
+    const kept = new Set(items.map(item => item.node));
+    for (const child of [...list.children]) if (!kept.has(child)) child.remove();
+    const retained = items.find(entry => entry.card.id === selected);
+    const next = items[Math.min(Math.max(0, index), items.length - 1)];
+    const first = items.find(entry => !entry.receipt && available(entry.card));
+    const keep = retained && (retained.receipt || held || onPager || pinned === selected || available(retained.card));
+    const choice = keep ? retained : next && !next.receipt && available(next.card) ? next : first || retained || next;
+    if (choice !== retained) pinned = "";
+    queue = items;
+    selectItem(choice?.card.id || "");
+    for (const entry of items) if (entry.node.parentElement !== list) list.append(entry.node);
+    if (choice && ((held && prior !== choice) || (onPager && items.length < 2))) {
+      choice.node.focus?.({ preventScroll: true });
+    }
+  }
+
   function disableEntry(entry) {
+    if (!isTask(entry.card) && doc.activeElement && entry.node.contains?.(doc.activeElement)) entry.node.focus?.({ preventScroll: true });
     entry.active = false; entry.controls.forEach(control => { control.disabled = true; });
+    if (entry.detailButton) entry.detailButton.disabled = true;
     entry.privateControls.forEach(control => { control.value = ""; });
-    clearTimeout(entry.hold); clearTimeout(entry.gone);
+    clearTimeout(entry.hold); clearTimeout(entry.gone); clearTimeout(entry.flash);
   }
   function requireFreshReview(entry, text) {
+    if (!sameAccount(entry)) return;
     // A read already in flight may describe the state before this failed request. Only a
     // later successful read may recreate the card, with fresh state and permissions.
     // 一次已经在途中的读取，描述的可能是这次失败请求之前的状态。只有之后成功的读取，才可以重新创建
@@ -515,19 +723,62 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     // 再看一遍不会改变任何东西，所以卡片可以自己修复，不用等这个人来要。
     void refresh();
   }
+  function finishWrite(entry) {
+    if (inFlight.get(entry.card.id) !== entry) return;
+    inFlight.delete(entry.card.id);
+    entry.node.setAttribute("aria-busy", "false");
+  }
+
+  function clearScope() {
+    epoch++;
+    memberNames = me = account = null; principalId = ""; expanded.clear();
+    for (const dialog of [...dialogs]) dialog.clearPrivate();
+    for (const entry of entries.values()) disableEntry(entry);
+    entries.clear(); needRows.clear(); suppressed.clear(); recheckAfter.clear(); inFlight.clear(); begun.clear();
+    selected = pinned = openId = openSignature = ""; snapshot = returnTo = titleOf = null;
+    waitingNow.clear(); syncQueue([]); detailPane.replaceChildren(); showPane("list");
+    for (const { items, section } of Object.values(sections)) { items.replaceChildren(); section.hidden = true; }
+    board.dataset.empty = "true";
+    boardStatus.textContent = "";
+    emptyNote.hidden = true;
+  }
   async function refresh() {
     if (!alive) return;
-    if (reading) { again = true; return; }
+    // A plan just created while an earlier poll is running can only be revealed after a newer
+    // read. Coalesce all waiters into one follow-up read and resolve them together.
+    // 新计划可能在轮询途中才创建。并发刷新共用下一次读取，等它完成后再定位审批卡片。
+    if (reading) return new Promise(resolve => queuedReads.push(resolve));
     reading = true; const turn = ++serial; refreshButton.disabled = true;
     try {
       const response = await api("/api/assistant/cards");
       if (!alive || turn !== serial) return;
-      const feed = (Array.isArray(response.cards) ? response.cards : []).filter(card => card && typeof card.id === "string" && !suppressed.has(card.id));
-      const cards = currentCards(feed, response.role);
+      const scope = accountKey(response);
+      const complete = Boolean(response?.principal?.id && response?.space_id && response?.role);
+      const withdraw = identified && !complete;
+      const changed = account && scope !== accountKey(account);
+      const reopen = changed && !withdraw && account.principal?.id && account.principal.id === response?.principal?.id
+        && account.space_id === response.space_id ? openId : "";
+      if (changed) clearScope();
+      if (withdraw) {
+        onAccount?.(null);
+        throw new Error("Missing account scope");
+      }
+      account = { principal: response?.principal, space_id: response?.space_id, role: response?.role };
+      if (complete) { identified = true; onAccount?.(account); }
+      if (!Array.isArray(response?.cards)) throw new Error("Missing card feed");
+      const feed = response.cards.filter(card => {
+        if (!card || typeof card.id !== "string" || !card.id || !(isTask(card) || Object.hasOwn(CHAT_ACTIONS, card.kind))) return false;
+        if (card.kind === "execution_approval") {
+          const reviewer = card.data?.job?.approver_id;
+          return response.principal?.is_admin !== false && (!reviewer || !response.principal?.id || reviewer === response.principal.id);
+        }
+        if (card.kind === "execution_question" && response.role === "viewer" && card.actions?.length) return false;
+        const space = card.space_id || card.data?.space_id || taskOf(card).space_id;
+        return !space || !response.space_id || space === response.space_id;
+      });
+      if (new Set(feed.map(card => card.id)).size !== feed.length) throw new Error("Duplicate card");
       principalId = response.principal?.id || principalId;
-      account = { principal: response.principal, space_id: response.space_id, role: response.role };
-      if (response.principal?.id && response.space_id && response.role) onAccount?.(account);
-      if (memberNames === null && cards.some(card => ["agent_plan", "agent_result"].includes(card.kind) || card.data?.execution_kind === "agent")) {
+      if (memberNames === null && feed.some(card => ["agent_plan", "agent_result"].includes(card.kind) || card.data?.execution_kind === "agent")) {
         try {
           // Resolve only names visible in this same space, never the private review space.
           // 只解析在这同一个空间里看得见的名字，绝不解析私有的审阅空间。
@@ -536,6 +787,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         } catch { memberNames = new Map(); }
         if (!alive || turn !== serial) return;
       }
+      const cards = currentCards(feed, response.role).filter(card => !suppressed.has(operationKey(card)));
       const wanted = new Set(cards.map(card => card.id));
       // A card the person has just decided stays as its receipt until it fades; any other that is
       // gone from the server's list is gone.
@@ -544,30 +796,38 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const nodeFor = (card, extra = "") => {
         // A task's "how long ago" is part of what it shows, so it is read again once a minute.
         // 一个任务的“多久以前”是它显示内容的一部分，所以每分钟重新读一次。
-        const signature = cardSignature(card) + (isTask(card) ? `|${Math.floor(now() / 60)}|${extra}` : "");
+        const signature = scope + cardSignature(card) + (isTask(card) ? `|${Math.floor(now() / 60)}|${extra}` : "");
         let entry = entries.get(card.id);
         const reviewedAgain = recheckAfter.has(card.id) && turn > recheckAfter.get(card.id) && !inFlight.has(card.id);
         // Keep a form only while the server still advertises exactly the same operation.
         // 只有服务器仍然声明着完全相同的操作时，才保留一个表单。
-        if (!entry || entry.signature !== signature || reviewedAgain) {
+        if (!entry || entry.signature !== signature || reviewedAgain || (!entry.active && !entry.receipt)) {
+          const draft = entry?.signature === signature ? entry.saveDraft?.() : null;
           if (entry) disableEntry(entry);
-          entry = { card, signature, active: true, busy: false, controls: [], privateControls: [], node: isTask(card) ? node("li", "", "task-row") : node("article", "", "assistant-card"), message: node("p", "", "assistant-hint") };
+          entry = { card, signature, epoch, active: true, busy: false, controls: [], privateControls: [], node: isTask(card) ? node("li", "", "task-row") : node("article", "", "assistant-card"), message: node("p", "", "assistant-hint") };
           entry.message.setAttribute("role", "status");
           // 这样“去处理它”就能把人带到它那里
           if (!isTask(card)) entry.node.tabIndex = -1; // so "go and handle it" can bring the person to it
           entries.set(card.id, entry);
           if (isTask(card)) renderRow(entry, waitingOn.get(taskOf(card).id) || []); else renderCard(entry);
+          if (draft) entry.restoreDraft?.(draft);
           if (reviewedAgain) recheckAfter.delete(card.id);
           // Refresh recovery or a new signature cannot unlock a request still being sent.
           // 刷新恢复或者新的签名，都不能解锁一个仍在发送中的请求。
           if (inFlight.has(card.id) || recheckAfter.has(card.id)) lock(entry);
-        }
+          if (fenced(card) && card.status === "proposed") {
+            lock(entry);
+            entry.node.setAttribute("aria-busy", "false");
+            message(entry, "提交结果还没确认，请勿重复操作。", true);
+          }
+        } else entry.card = card;
+        entry.syncContext?.(taskOf(card), boardByTask.get(taskKey(card)));
         return entry.node;
       };
       // The chat gets the cards that wait for a decision, the panel the tasks.
       // 聊天拿到等待决定的卡片，面板拿到任务。
-      const chatCards = cards.filter(card => !isTask(card)), taskCards = cards.filter(isTask);
-      const needy = chatCards.filter(card => (card.actions || []).length && !CLOSED.has(card.status));
+      const taskCards = cards.filter(isTask), boardByTask = new Map(taskCards.map(card => [taskOf(card).id, card.id]));
+      const chatCards = cards.filter(card => !isTask(card)), needy = chatCards.filter(available);
       // What waits for the person, by the task it belongs to: that task is one row, however many
       // things it waits on.
       // 等着这个人处理的事，按它们所属的任务归类：那个任务就是一行，不管它在等几件事。
@@ -593,49 +853,72 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       // 等着你的排最前，其余按最近更新排。
       for (const group of Object.values(groups)) group.sort((a, b) => byUrgency(taskOf(a), taskOf(b)));
       const rowFor = card => nodeFor(card, (waitingOn.get(taskOf(card).id) || []).map(item => item.id).join(","));
-      const chatNodes = chatCards.map(card => nodeFor(card));
+      for (const card of chatCards) nodeFor(card);
+      // Prefer a server-designated seat. A read-only update must not bury an actual decision.
+      // 优先显示服务端指定的步骤，不能让只读状态挡住可以立即处理的待办。
+      const decisions = new Set(needy);
+      const priority = card => {
+        if (!decisions.has(card)) return 2;
+        const step = deliveryOf(taskOf(card))?.step_id;
+        return step && step !== (card.data?.step?.id || card.data?.question?.step_id) ? 1 : 0;
+      };
+      const items = chatCards.sort((a, b) => priority(a) - priority(b)).map(card => entries.get(card.id));
       // A receipt keeps its place in the list until it fades.
       // 回执在列表里保留它的位置，直到它淡出。
-      for (const entry of entries.values()) if (entry.receipt && !wanted.has(entry.card.id)) chatNodes.splice(Math.min(entry.index, chatNodes.length), 0, entry.node);
+      for (const entry of entries.values()) if (entry.receipt && !wanted.has(entry.card.id)) items.splice(Math.min(entry.index, items.length), 0, entry);
       const rows = { needs: [...groups.needs.map(rowFor), ...orphans.map(needRow)], active: groups.active.map(rowFor), done: groups.done.map(rowFor) };
       const seenNeeds = new Set(orphans.map(card => card.id));
       for (const id of [...needRows.keys()]) if (!seenNeeds.has(id)) needRows.delete(id);
-      place(list, chatNodes);
+      status.textContent = ""; retryButton.hidden = true;
+      syncQueue(items);
       for (const key of Object.keys(sections)) {
         place(sections[key].items, rows[key]);
         sections[key].section.hidden = rows[key].length === 0; sections[key].count.textContent = String(rows[key].length);
       }
       const count = needy.length, waiting = rows.needs.length, going = groups.active.length;
-      heading.textContent = count ? `${count} 件事等你处理` : "待处理事项";
-      root.dataset.empty = String(chatNodes.length === 0);
-      status.textContent = ""; retryButton.hidden = true;
       board.dataset.empty = String(waiting + taskCards.length === 0); board.dataset.loading = "false";
+      board.dataset.failed = "false";
       failure.hidden = true; skeleton.hidden = true;
       boardStatus.textContent = [waiting ? `${waiting} 件等你处理` : "", going ? `${going} 件进行中` : ""].filter(Boolean).join(" · ") || (taskCards.length ? "没有进行中的任务" : "");
+      boardStatus.hidden = board.dataset.pane === "detail";
       if (locale !== "zh-CN") boardStatus.textContent = [waiting && `${t("needs")} ${waiting}`, going && `${t("active")} ${going}`].filter(Boolean).join(" · ") || t("allTasks");
       emptyNote.hidden = count + taskCards.length > 0;
       waitingNow = waitingOn;
-      syncDetail(taskCards);
-      onChange(count, { total: chatCards.length, tasks: taskCards.length, active: going, needs: waiting });
+      if (reopen && taskCards.some(card => card.id === reopen)) {
+        openId = reopen; returnTo = "row"; backLabel.textContent = t("allTasks"); showPane("detail");
+      }
+      syncDetail();
+      snapshot = [count, { total: chatCards.length, tasks: taskCards.length, active: going, needs: waiting }];
+      onChange(...snapshot);
     } catch (error) {
       if (!alive || error?.name === "AbortError") return;
-      root.dataset.empty = "false"; board.dataset.loading = "false";
-      status.textContent = "待办暂时无法更新，请稍后重试。";
+      if ([401, 403].includes(error?.status)) { clearScope(); onAccount?.(null); }
+      board.dataset.failed = "true";
+      root.dataset.empty = "false"; root.hidden = header.hidden = false; board.dataset.loading = "false";
+      status.textContent = chatText("readFailed", locale);
       retryButton.hidden = false; skeleton.hidden = true;
       // The failure block only stands in for a list that never loaded (and says it itself, as an alert);
       // a list that did load stays as it was, with one line above it.
       // 失败的提示只替代一个从没加载出来的列表（并由它自己作为提醒说出来）；已经加载出来的，保持原样，上面加一行字。
       const neverLoaded = board.dataset.empty === "true";
       failure.hidden = !neverLoaded;
-      boardStatus.textContent = neverLoaded ? "" : "任务暂时无法更新。";
+      emptyNote.hidden = true;
+      boardStatus.textContent = neverLoaded ? "" : chatText("refreshFailed", locale);
+      boardStatus.hidden = false;
       // Keep the content to review, but never allow an action on an unverified stale view.
       // 保留要审阅的内容，但绝不允许对一个未经验证的过期视图执行操作。
-      for (const entry of entries.values()) { disableEntry(entry); entry.signature = ""; }
+      for (const entry of entries.values()) if (!entry.receipt) disableEntry(entry);
+      for (const row of needRows.values()) row.go.disabled = true;
+      selectItem(selected);
+      syncDetail();
+      snapshot = null;
       onChange(0);
     } finally {
       reading = false;
-      if (alive) refreshButton.disabled = false;
-      if (again && alive) { again = false; void refresh(); }
+      if (alive && queuedReads.length) {
+        const waiters = queuedReads.splice(0), next = refresh();
+        waiters.forEach(resolve => resolve(next));
+      } else if (alive) refreshButton.disabled = false;
     }
   }
 
@@ -677,7 +960,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     entry.open = open;
     item.append(open);
     if (needCards.length && !(taskHref && deliveryOf(task) && thread.need === "check")) {
-      const go = node("button", t("handle"), "task-go");
+      const go = register(entry, node("button", t("handle"), "task-go"));
       go.type = "button"; go.dataset.card = needCards[0].id;
       go.setAttribute("aria-label", `去处理「${title}」${needCards.length > 1 ? `，共 ${needCards.length} 件` : ""}`);
       if (needCards.length > 1) go.append(node("span", String(needCards.length), "task-go-count"));
@@ -711,19 +994,20 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    * 做决定只在对话里那张卡片上。
    */
   function needRow(card) {
-    const signature = `${card.kind}|${card.title}|${card.status}`, known = needRows.get(card.id);
-    if (known && known.signature === signature) return known.node;
+    const signature = JSON.stringify([card.kind, card.title, card.status, card.data?.space_id]), known = needRows.get(card.id);
+    if (known && known.signature === signature) { known.go.disabled = false; return known.node; }
     const item = node("li", "", "task-row"), body = node("div", "", "task-item"), go = node("button", "", "task-open");
     item.dataset.tone = "needs"; item.dataset.kind = card.kind;
     go.type = "button"; go.dataset.kind = card.kind; go.dataset.card = card.id;
     const copy = node("span", "", "task-copy"), sub = node("span", "", "task-sub");
     sub.append(node("span", needLabel(card), "task-state"));
+    if (externalReview(card)) sub.append(node("span", chatText("otherSpace", locale), "task-who"));
     copy.append(node("strong", card.title || taskOf(card).title || "待处理事项", "task-title"), sub);
     const more = node("span", t("handle"), "task-go task-go-label");
     more.setAttribute("aria-hidden", "true");
     go.append(glyph("needs"), copy, more);
     go.addEventListener("click", () => reveal(card.id));
-    body.append(go); item.append(body); needRows.set(card.id, { signature, node: item });
+    body.append(go); item.append(body); needRows.set(card.id, { signature, node: item, go });
     return item;
   }
 
@@ -733,19 +1017,20 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   function showPane(next) {
     board.dataset.pane = next;
     listPane.hidden = next !== "list"; detailPane.hidden = next !== "detail";
-    back.hidden = next !== "detail"; boardStatus.hidden = next === "detail";
+    back.hidden = next !== "detail"; boardStatus.hidden = next === "detail" && board.dataset.failed !== "true";
   }
   let returnTo = null;
-  function openDetail(id, evidence = false) {
+  function openDetail(id, evidence = false, fromCard = null, stepId = "") {
     const entry = entries.get(id);
     if (!alive || !entry || !isTask(entry.card)) return false;
     const view = scroller();
     listTop = view?.scrollTop || 0; openId = id;
-    returnTo = evidence ? "evidence" : "row";
+    returnTo = fromCard || (evidence ? "evidence" : "row");
+    backLabel.textContent = fromCard ? chatText("returnToItem", locale) : t("allTasks");
     buildDetail(entry);
     showPane("detail");
     if (view) view.scrollTop = 0;
-    const focus = evidence && entry.evidence ? entry.evidence : titleOf;
+    const focus = entry.targets?.get(stepId) || (evidence && entry.evidence ? entry.evidence : titleOf);
     focus?.focus?.({ preventScroll: true });
     if (focus !== titleOf) focus.scrollIntoView?.({ block: "center" });
     return true;
@@ -754,22 +1039,30 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     if (board.dataset.pane !== "detail") return;
     // The row may have been built again while the task was open: focus goes back to the one on the page now.
     // 任务打开期间，这一行可能已经重建过：焦点回到页面上现在的这一行。
-    const entry = entries.get(openId);
+    const entry = entries.get(openId), card = typeof returnTo === "object" ? returnTo : null;
     const from = (returnTo === "evidence" && entry?.evidenceButton) || entry?.open;
     returnTo = null;
     openId = ""; openSignature = ""; titleOf = null; detailPane.replaceChildren();
     showPane("list");
     const view = scroller();
     if (view) view.scrollTop = listTop;
-    from?.focus?.({ preventScroll: true });
+    if (card && card.card.id === selected && entries.get(selected) === card) {
+      onShow("chat");
+      (card.active ? card.detailButton || card.node : retryButton).focus?.({ preventScroll: true });
+    } else from?.focus?.({ preventScroll: true });
   }
   // The person is reading a task while the board is read again: build it again only when it changed,
   // and let go of it when the task is gone.
   // 这个人正在读一个任务，面板又被读了一次：只有它变了才重建，任务没了就放手。
-  function syncDetail(taskCards) {
+  function syncDetail() {
     if (!openId) return;
-    const card = taskCards.find(item => item.id === openId), entry = entries.get(openId);
-    if (!card || !entry) { closeDetail(); onNotice("这个任务已经不在列表里了。"); return; }
+    if (returnTo && typeof returnTo === "object" && !selectedNow(returnTo)) {
+      const replacement = entries.get(selected);
+      if (replacement && !replacement.receipt && replacement.signature === returnTo.signature) returnTo = replacement;
+      else { returnTo = "row"; backLabel.textContent = t("allTasks"); }
+    }
+    const entry = entries.get(openId);
+    if (!entry || !isTask(entry.card)) { closeDetail(); onNotice("这个任务已经不在列表里了。"); return; }
     if (signatureOf(entry) !== openSignature) {
       const view = scroller(), top = view?.scrollTop || 0;
       // Focus inside the old view goes with it, so it lands on the title of the new one.
@@ -780,8 +1073,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       if (held) titleOf?.focus?.({ preventScroll: true });
     }
   }
-  const waitingOf = entry => waitingNow.get(taskOf(entry.card).id) || [];
-  const signatureOf = entry => `${canReuseSwarm(taskOf(entry.card), account)}|${entry.signature}|${waitingOf(entry).map(item => item.id).join(",")}`;
+  const waitingOf = entry => entry.active && waitingNow.get(taskOf(entry.card).id) || [];
+  const signatureOf = entry => `${entry.active}|${canReuseSwarm(taskOf(entry.card), account)}|${entry.signature}|${waitingOf(entry).map(item => item.id).join(",")}`;
   function buildDetail(entry) {
     const built = renderDetail(entry, waitingOf(entry));
     titleOf = built.title; openSignature = signatureOf(entry);
@@ -795,15 +1088,18 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    */
   function reveal(id) {
     const entry = entries.get(id);
-    if (!alive || !entry || isTask(entry.card) || entry.receipt) return false;
+    if (!entry || !current(entry) || isTask(entry.card) || entry.receipt || !queue.includes(entry)) return false;
+    pinned = id;
+    selectItem(id);
     onShow("chat");
     const go = () => {
-      if (!alive) return;
+      if (!selectedNow(entry) || entry.receipt) return;
       const calm = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-      entry.node.scrollIntoView?.({ block: entry.card.kind === "agent_plan" ? "start" : "center", behavior: calm ? "auto" : "smooth" });
+      root.scrollIntoView?.({ block: "start", behavior: calm ? "auto" : "smooth" });
       entry.node.focus?.({ preventScroll: true });
       entry.node.classList.add("flash");
-      setTimeout(() => entry.node.classList.remove("flash"), 1600);
+      clearTimeout(entry.flash);
+      entry.flash = setTimeout(() => entry.node.classList.remove("flash"), 220);
     };
     // The chat may have been behind a tab a moment ago: let it take its place first.
     // 聊天刚才可能还在一个标签页的后面：先让它回到原位。
@@ -813,23 +1109,31 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   }
 
   async function nativeAction(entry, action, values = {}) {
-    if (!current(entry) || entry.busy || inFlight.has(entry.card.id) || recheckAfter.has(entry.card.id)) return;
+    if (!selectedNow(entry) || entry.busy || inFlight.has(entry.card.id) || recheckAfter.has(entry.card.id)) return;
+    if (entry.stage && entry.stage !== ({ cancel: "confirm", reject: "reject" }[action] || "main")) return;
     let request;
     try { request = nativeCardRequest(entry.card, action, values); }
     catch (error) { message(entry, error.message, true); return; }
-    lock(entry); inFlight.add(entry.card.id); message(entry, t("sending"));
+    lock(entry); inFlight.set(entry.card.id, entry); message(entry, t("sending"));
     try {
       await api(request.path, { method: request.method, json: request.json });
-      if (!alive) return;
-      suppressed.add(entry.card.id);
+      if (!sameAccount(entry)) return;
+      finishWrite(entry);
+      const key = operationKey(entry.card), latest = entries.get(entry.card.id);
+      suppressed.add(key);
       const translated = locale !== "zh-CN" && DECISIONS.has(entry.card.kind)
         && t({ approve: "approvedNotice", cancel: "cancelNotice", accept: "acceptedNotice", reject: "rejectedNotice", answer: "answerSent" }[action]);
-      receipt(entry, translated || RECEIPT[`${entry.card.kind}:${action}`] || "已处理。");
+      const done = translated || RECEIPT[`${entry.card.kind}:${action}`] || "已处理。";
+      if (latest && operationKey(latest.card) === key) receipt(latest, done);
+      else {
+        onNotice(done);
+        if (latest) recheckAfter.set(entry.card.id, serial);
+      }
       await refresh();
     } catch (error) {
       if (!alive || error?.name === "AbortError") return;
       requireFreshReview(entry, error.status >= 400 && error.status < 500 ? "这条待办已经变化，正在重新读取。" : "没收到结果，正在重新读取，请先别重复操作。");
-    } finally { inFlight.delete(entry.card.id); entry.node.setAttribute("aria-busy", "false"); }
+    } finally { finishWrite(entry); }
   }
 
   /**
@@ -840,15 +1144,18 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    */
   function receipt(entry, text) {
     entry.receipt = true; entry.active = false;
-    entry.index = Math.max([...list.children].indexOf(entry.node), 0);
+    entry.node.setAttribute("aria-busy", "false");
+    entry.index = Math.max(queue.indexOf(entry), 0);
     entry.controls.forEach(control => { control.disabled = true; });
     entry.privateControls.forEach(control => { control.value = ""; });
     entry.node.replaceChildren();
+    entry.node.setAttribute("aria-label", text);
     entry.node.dataset.done = "true"; delete entry.node.dataset.stage;
     const line = node("p", "", "card-receipt");
     line.setAttribute("role", "status");
     line.append(icon("check"), node("span", text));
     entry.node.append(line);
+    if (entry.node.hidden) onNotice(text);
     entry.hold = setTimeout(() => leave(entry), RECEIPT_MS);
     entry.hold.unref?.();
   }
@@ -856,9 +1163,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     if (!alive) return;
     entry.node.dataset.leaving = "true";
     entry.gone = setTimeout(() => {
-      if (entries.get(entry.card.id) === entry) entries.delete(entry.card.id);
-      entry.node.remove();
-      root.dataset.empty = String(list.children.length === 0);
+      if (!alive || entries.get(entry.card.id) !== entry) return;
+      entries.delete(entry.card.id);
+      syncQueue(queue.filter(item => item !== entry));
+      if (root.hidden && snapshot) onChange(...snapshot);
     }, LEAVE_MS);
     entry.gone.unref?.();
   }
@@ -879,18 +1187,76 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    *
    * 卡片的页头：这是哪一种决定、属于哪个任务、等了多久。
    */
-  function frame(entry, { context = "", at = 0 } = {}) {
+  function frame(entry, { context = "", at = 0, actor } = {}) {
     const { card } = entry, task = taskOf(card), [symbol, label] = KINDS[card.kind] || ["chat", "待处理"];
     entry.node.dataset.kind = card.kind;
-    const head = node("header", "", "card-head"), kind = node("span", "", "card-kind");
+    const head = node("header", "", "card-head");
     const local = locale !== "zh-CN" && DECISIONS.has(card.kind);
     if (local) entry.node.lang = locale;
-    kind.append(icon(symbol), node("span", local ? needLabel(card) : label));
-    head.append(kind);
-    const ago = local ? date(at) : at ? agoLabel(Number(at), now()) : "";
-    if (ago) head.append(node("span", ago, "card-when"));
-    entry.node.append(head, node("h3", card.title || task.title || "待处理事项", "card-title"));
-    if (context) entry.node.append(node("p", context, "card-context"));
+    const readOnly = !available(card);
+    const pending = fenced(card) || ["executing", "uncertain"].includes(card.status);
+    const name = readOnly ? pending ? chatText("waiting", locale) : t("readOnly") : local ? needLabel(card) : label;
+    const title = card.title || task.title || t("needs");
+    entry.label = name; entry.symbol = symbol;
+    entry.node.setAttribute("aria-label", [name, title].join(" · "));
+    head.append(node("h3", title, "card-title"));
+    const when = node("span", "", "card-when");
+    if (at) head.append(when);
+    entry.node.append(head);
+    let line;
+    if (context) {
+      line = node("p", "", "card-context");
+      if (actor?.agent_kind) line.append(createAgentAvatar(doc, actor.agent_kind, "card-avatar"));
+      line.append(node("span", context));
+      entry.node.append(line);
+    }
+    const updateProgress = ["agent_result", "agent_question"].includes(card.kind) ? decisionProgress(entry, line) : null;
+    entry.syncContext = (latest, boardId) => {
+      const ago = local ? date(at) : at ? agoLabel(Number(at), now()) : "";
+      if (when.textContent !== ago) when.textContent = ago;
+      updateProgress?.(latest, boardId);
+      entry.updateDeadline?.();
+    };
+  }
+
+  // Refresh the task summary independently. A different seat reporting progress must never
+  // recreate the question field or change which attempt a rejection is about.
+  // 任务摘要单独刷新。其他成员交回成果时，不重建回答输入框，也不改变拒绝绑定的执行代次。
+  function decisionProgress(entry, context) {
+    const line = node("div", "", "decision-progress"), summary = node("span", "", "decision-facts");
+    const control = button("", () => {
+      if (!selectedNow(entry) || !entry.boardId || !entries.has(entry.boardId)) return;
+      onShow("tasks");
+      openDetail(entry.boardId, Boolean(entry.evidenceStep), entry, entry.evidenceStep);
+    }, "ghost small decision-detail");
+    const label = node("span");
+    control.append(label, icon("chevron"));
+    line.append(summary);
+    (context || line).append(control);
+    entry.node.append(line);
+    return (task, boardId) => {
+      const parts = [], swarm = swarmOf(task);
+      const step = task.steps?.find(item => item.id === entry.card.data.step?.id);
+      const evidence = step && evidenceOf(task, step);
+      if (swarm && Array.isArray(swarm.received_step_ids) && Array.isArray(swarm.accepted_step_ids)) {
+        const count = ids => swarm.members.filter(seat => ids.includes(seat.id)).length;
+        parts.push(t("memberProgress", count(swarm.received_step_ids), swarm.members.length, count(swarm.accepted_step_ids)));
+      } else if (task.steps?.length > 1) {
+        const progress = progressOf(task);
+        parts.push(t("progress", progress.finished, progress.total));
+      }
+      if (evidence) parts.push(reportLabel(evidence, locale));
+      const facts = parts.join(" · ");
+      if (summary.textContent !== facts) summary.textContent = facts;
+      summary.hidden = !facts;
+      entry.boardId = boardId;
+      entry.evidenceStep = evidence ? step.id : "";
+      entry.detailButton = boardId ? control : null;
+      const text = evidence ? t("view_evidence") : chatText("viewProgress", locale);
+      if (label.textContent !== text) label.textContent = text;
+      control.hidden = !boardId;
+      line.hidden = !facts && (!boardId || Boolean(context));
+    };
   }
   /** A labelled block of a card.  卡片里带标签的一块。 */
   function block(label, ...content) {
@@ -901,58 +1267,110 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   /** A line that is a warning or a fact the person should not miss.  一行不该被错过的警告或事实。 */
   const notice = (text, tone = "") => node("p", text, `card-notice${tone ? ` ${tone}` : ""}`);
 
-  /**
-   * A button that opens a long text in full and folds it again. What the person opened stays open
-   * when the same card is read again.
-   *
-   * 一个把长文字展开成全文、再折回去的按钮。这个人展开过的，在同一张卡片再被读一次时，仍然是展开的。
-   */
-  function foldToggle(key, target, more = t("full"), less = t("fold")) {
-    const toggle = button("", null, "ghost small fold-toggle");
-    const sync = () => {
-      const folded = target.dataset.clamped === "true";
-      toggle.textContent = folded ? more : less; toggle.setAttribute("aria-expanded", String(!folded));
-    };
-    toggle.addEventListener("click", () => {
-      const folded = target.dataset.clamped === "true";
-      if (folded) expanded.add(key); else expanded.delete(key);
-      target.dataset.clamped = String(!folded); sync();
-    });
-    sync();
-    return toggle;
+  // A table's cell text cannot be concatenated: the amounts in adjacent cells may look like
+  // one number. Retain row, list and cell boundaries even in the short preview.
+  // 表格相邻列的数字直接相连会被误读。短预览也要保留行、列表和单元格的分隔。
+  function previewText(item) {
+    if (item.tagName === "BR") return "\n";
+    if (item.tagName === "BUTTON") return "";
+    if (item.className === "host") return ` (${item.textContent})`;
+    const children = item.childNodes || item.children;
+    if (!children?.length) return item.textContent;
+    const separator = item.tagName === "TR" ? " · "
+      : item.nodeType === 11 || ["TABLE", "THEAD", "TBODY", "OL", "UL", "BLOCKQUOTE"].includes(item.tagName) ? "\n" : "";
+    return [...children].map(previewText).join(separator);
   }
-  /**
-   * Text that folds when it is long. `extras` are buttons that sit in the same row as the fold button.
-   *
-   * 文字太长就折起来。extras 是和折叠按钮放在同一行里的其他按钮。
-   */
-  function foldable(key, content, long, labels = [], extras = []) {
-    const wrap = node("div", "", "fold");
-    wrap.dataset.clamped = String(long && !expanded.has(key));
+  // Render interactive Markdown only in the open body. A clipped document would leave invisible links
+  // in the tab order. The preview contains text only, and copy always uses the full source.
+  // 仅在正文展开时渲染 Markdown，避免不可见链接仍可被 Tab 键选中。预览只放文字，复制始终使用完整原文。
+  function foldable(key, content, long, labels = [], source = "") {
+    const wrap = node("div", "", "fold"), bar = node("div", "", "fold-bar");
+    const originalKey = "source:" + key;
+    const format = source && source.length <= MAX_CHARS && doc.createDocumentFragment && doc.createTextNode;
+    const [more = t("full"), less = t("fold")] = labels;
+    let raw = !format || expanded.has(originalKey);
+    let preview, toggle, switchView;
+    content.tabIndex = -1;
     wrap.append(content);
-    if (long || extras.length) {
-      const bar = node("div", "", "fold-bar");
-      if (long) bar.append(foldToggle(key, wrap, ...labels));
-      bar.append(...extras);
-      wrap.append(bar);
+    function draw(focus = false) {
+      const folded = long && !expanded.has(key);
+      wrap.dataset.clamped = String(folded);
+      content.hidden = folded;
+      if (toggle) {
+        preview.hidden = !folded;
+        toggle.textContent = folded ? more : less;
+        toggle.setAttribute("aria-expanded", String(!folded));
+      }
+      if (switchView) switchView.textContent = t(raw ? "formatted" : "original");
+      if (source) {
+        content.replaceChildren();
+        if (!folded) content.append(raw ? node("pre", source, "assistant-original") : renderMarkdown(doc, source));
+      }
+      if (!focus) return;
+      if (folded) toggle.scrollIntoView?.({ block: "nearest" });
+      else {
+        content.focus?.({ preventScroll: true });
+        content.scrollIntoView?.({ block: "start" });
+      }
     }
+    if (long) {
+      const sample = Array.from((source || content.textContent).trim().slice(0, 800)).slice(0, 400).join("");
+      const text = format ? previewText(renderMarkdown(doc, sample)) : sample;
+      preview = node("p", (text || sample).replace(/\s*\n\s*/g, "\n").trimEnd() + "…", "fold-preview");
+      wrap.append(preview);
+      toggle = button("", () => {
+        if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+        draw(true);
+      }, "ghost small fold-toggle");
+      bar.append(toggle);
+    }
+    function showSource() {
+      raw = true;
+      expanded.add(originalKey); expanded.add(key); draw(true);
+    }
+    if (format) {
+      switchView = button("", () => {
+        if (!raw) return showSource();
+        raw = false;
+        expanded.delete(originalKey); expanded.add(key); draw(true);
+      }, "ghost small source-toggle");
+      bar.append(switchView);
+    }
+    if (source) {
+      const copy = copyButton(source, () => {
+        showSource();
+        const selection = doc.getSelection?.();
+        if (!selection || !doc.createRange) return false;
+        const range = doc.createRange();
+        range.selectNodeContents(content);
+        selection.removeAllRanges(); selection.addRange(range);
+        return true;
+      });
+      if (long) copy.setAttribute("aria-label", t("copyFull"));
+      bar.append(copy);
+    }
+    if (bar.children.length) wrap.append(bar);
+    draw();
     return wrap;
   }
-  function copyButton(text, label = t("copy")) {
+  function copyButton(text, fallback) {
+    const label = t("copy");
     const copy = button(label, async () => {
-      try { await globalThis.navigator.clipboard.writeText(text); copy.textContent = t("copied"); }
-      catch { copy.textContent = t("copyFailed"); }
+      const valid = () => alive && copy.isConnected !== false && !copy.closest?.("[hidden],[inert]");
+      if (!valid()) return;
+      try {
+        await (doc.defaultView?.navigator || globalThis.navigator).clipboard.writeText(text);
+        if (valid()) copy.textContent = t("copied");
+      } catch {
+        if (!valid()) return;
+        if (fallback?.()) { onNotice(t("selectedText")); return; }
+        copy.textContent = t("copyFailed");
+      }
       setTimeout(() => { copy.textContent = label; }, 1400);
     }, "ghost small");
     return copy;
   }
 
-  /**
-   * A result in words: set like the rest of the conversation, folded when long, and copyable in
-   * one press.
-   *
-   * 用文字写的结果：排版和对话的其余部分一样，太长就折起来，一次按键就能复制。
-   */
   function renderResult(parent, result, key) {
     const text = resultText(result);
     if (!text) {
@@ -960,8 +1378,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       return;
     }
     const body = node("div", "", "body assistant-result");
-    body.append(renderMarkdown(doc, text));
-    const part = foldable(key, body, isLong(text), [], [copyButton(text)]);
+    body.dir = "auto";
+    const part = foldable(key, body, isLong(text), [], text);
     part.classList.add("result");
     parent.append(part);
   }
@@ -975,7 +1393,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const name = artifact.name || artifact.filename || t("file");
       if (!path || !downloadArtifact) { files.append(node("p", `${name} · ${t("noDownload")}`, "assistant-hint")); continue; }
       const control = button(t("download", name), async () => {
-        if (!alive || control.disabled) return; control.disabled = true;
+        if (!alive || control.disabled || control.isConnected === false || control.closest?.("[hidden]")) return;
+        control.disabled = true;
         try { await downloadArtifact(path, name); }
         catch { if (alive) onNotice("文件暂时无法下载，请稍后重试。", true); }
         finally { if (alive) control.disabled = false; }
@@ -1003,8 +1422,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     entry.node.append(wrap);
     return wrap;
   }
-  function stage(entry, name, from = null) {
-    if (!entry.stages?.[name] || entry.busy) return;
+  function showStage(entry, name, from) {
     // The button that opened a panel is where focus goes back to when the panel closes: the control
     // that had it is hidden by then, and a browser drops focus to the page when that happens.
     // 打开一个面板的那个按钮，就是这个面板关上时焦点要回去的地方：原来有焦点的那个控件到那时已经被
@@ -1012,6 +1430,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     if (name !== "main" && from) entry.opener = from;
     entry.stage = name; entry.node.dataset.stage = name;
     for (const [key, panel] of Object.entries(entry.stages)) panel.hidden = key !== name;
+  }
+  function stage(entry, name, from = null) {
+    if (!selectedNow(entry) || !entry.stages?.[name] || entry.busy) return;
+    showStage(entry, name, from);
     (name === "main" ? entry.opener : entry.focusOn?.[name])?.focus?.();
   }
   /** A panel that asks "are you sure", with what would happen.  一个问「确定吗」的面板，附带会发生什么。 */
@@ -1027,8 +1449,24 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   }
 
   function planList(entry, task) {
-    const steps = node("ol", "", "plan-steps"), swarm = swarmOf(task);
-    for (const [index, step] of (task.steps || []).entries()) {
+    const review = node("div", "", "plan-review"), steps = node("ol", "", "plan-steps"), swarm = swarmOf(task);
+    const briefs = task.steps || [], compact = briefs.length > 2 || briefs.some(step =>
+      isLong(step.prompt, { chars: 110, lines: 3 }) || isLong(step.acceptance, { chars: 80, lines: 2 }));
+    // Only remove a repeated prefix from the preview if every recipient has this exact preamble
+    // from the composer. The full view always shows each unmodified server-frozen brief.
+    // 仅当每位收件人的正文都包含交办编辑器写入的同一段前缀时，才在摘要中合并它。展开后逐份显示原文。
+    const first = txt(briefs[0]?.prompt);
+    const separator = ["zh-CN", "zh-TW", "en", "ja"].map(lang =>
+      `\n\n${taskText("instruction", lang)}${lang === "en" ? "" : "："}\n`).find(value => first.includes(value));
+    const boundary = separator ? first.indexOf(separator) : -1;
+    const prefix = boundary > 0 ? first.slice(0, boundary + separator.length) : "";
+    const shared = compact && prefix && briefs.every(step => txt(step.prompt).startsWith(prefix)) ? first.slice(0, boundary) : "";
+    const previews = [], originals = [];
+    if (shared && shared !== (entry.card.title || task.title)) {
+      const goal = node("p", shared, "plan-excerpt plan-goal");
+      previews.push(goal); review.append(goal);
+    }
+    for (const [index, step] of briefs.entries()) {
       const item = node("li", "", "plan-step"), name = step.agent_name ? stepConnection(task, step) : AGENT_KINDS[step.agent_kind] || "已连接的助手";
       const number = node("span", String(index + 1), "plan-num");
       number.setAttribute("aria-hidden", "true");
@@ -1036,7 +1474,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       head.append(node("strong", name));
       const kind = AGENT_KINDS[step.agent_kind];
       const seat = swarm?.members[index] || swarm?.synthesis;
-      const facts = [kind && kind !== name && kind, seat && (seat === swarm.synthesis ? t("gatherer") : t("seat", index + 1)), seat?.pinned && t("pinned")];
+      const facts = [kind && kind !== name && kind, seat && (seat === swarm.synthesis ? t("gatherer") : t("seat", index + 1)),
+        seat?.pinned && t("pinned"), step.shared_environment && t("routeShared")];
       if (facts.some(Boolean)) head.append(node("span", facts.filter(Boolean).join(" · "), "plan-kind"));
       body.append(head);
       if (step.depends_on?.length && swarm) body.append(node("p", t("handoffAll"), "plan-after"));
@@ -1048,11 +1487,37 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         line.append(node("b", label), node("span", txt(text), "assistant-prewrap"));
         lines.append(line);
       }
-      const long = isLong(step.prompt, { chars: 150, lines: swarm ? 6 : 3 }) || isLong(step.acceptance, { chars: 110, lines: 2 });
-      body.append(foldable(`${entry.card.id}:${step.id}`, lines, long, [t("expand"), t("fold")]));
+      if (compact && txt(step.prompt).trim()) {
+        const excerpt = node("p", shared ? step.prompt.slice(prefix.length) : step.prompt, "plan-excerpt");
+        previews.push(excerpt); body.append(excerpt);
+      }
+      if (lines.children.length) { originals.push(lines); body.append(lines); }
       item.append(number, body); steps.append(item);
     }
-    return steps;
+    review.append(steps);
+    if (compact && originals.length) {
+      const toggle = button("", null, "ghost small plan-toggle"), label = node("span");
+      steps.tabIndex = -1;
+      toggle.append(label, icon("down"));
+      const update = open => {
+        toggle.setAttribute("aria-expanded", String(open));
+        label.textContent = open ? t("fold") : chatText("fullPlan", locale);
+        for (const item of previews) item.hidden = open;
+        for (const item of originals) item.hidden = !open;
+      };
+      toggle.addEventListener("click", () => {
+        const open = toggle.getAttribute("aria-expanded") !== "true";
+        update(open);
+        if (open) {
+          steps.focus?.({ preventScroll: true });
+          steps.scrollIntoView?.({ block: "start" });
+        }
+        else toggle.scrollIntoView?.({ block: "nearest" });
+      });
+      update(false);
+      review.append(toggle);
+    }
+    return review;
   }
 
   function questionForm(entry, question) {
@@ -1061,13 +1526,13 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     const submit = register(entry, button(t("sendAnswer"), null, "primary"));
     submit.type = "submit";
     let read = () => "", ready = () => false;
-    const sync = () => { if (!entry.busy) submit.disabled = !ready(); };
+    const sync = () => { if (current(entry) && !entry.busy) submit.disabled = !ready(); };
     if (choices.length) {
       let picked = -1;
       const group = node("div", "", "choice-list"), options = [];
       group.setAttribute("role", "radiogroup"); group.setAttribute("aria-label", t("choices"));
-      const pick = (index, focus = false) => {
-        if (entry.busy || index < 0 || index >= options.length) return;
+      const pick = (index, focus = false, restoring = false) => {
+        if ((!restoring && !selectedNow(entry)) || entry.busy || index < 0 || index >= options.length) return;
         picked = index;
         options.forEach((option, at) => { option.setAttribute("aria-checked", String(at === index)); option.tabIndex = at === index ? 0 : -1; });
         if (focus) options[index].focus?.();
@@ -1076,31 +1541,39 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       for (const [index, choice] of choices.entries()) {
         const option = register(entry, node("button", "", "choice"));
         option.type = "button"; option.setAttribute("role", "radio"); option.setAttribute("aria-checked", "false"); option.tabIndex = index === 0 ? 0 : -1;
-        option.append(node("span", String(index + 1), "choice-key"), node("span", String(choice), "choice-label"));
+        option.append(node("span", String(index + 1), "choice-key"), node("span", String(choice), "choice-label"), icon("check"));
         option.addEventListener("click", () => pick(index));
         options.push(option); group.append(option);
       }
       // As with any group of radio buttons, the arrows move the choice.
       // 和任何一组单选按钮一样，方向键移动选择。
       group.addEventListener("keydown", event => {
+        if (composing(event) || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || !selectedNow(entry)) return;
         const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
-        if (!step) return;
-        event.preventDefault?.();
-        pick((Math.max(picked, 0) + step + options.length) % options.length, true);
+        if (!step && !["Home", "End"].includes(event.key)) return;
+        event.preventDefault?.(); event.stopPropagation?.();
+        pick(event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : (Math.max(picked, 0) + step + options.length) % options.length, true);
       });
       entry.pickChoice = index => pick(index, true);
+      entry.saveDraft = () => picked < 0 ? null : { picked };
+      entry.restoreDraft = draft => pick(draft.picked, false, true);
       read = () => picked < 0 ? "" : choices[picked];
       ready = () => picked >= 0;
       form.append(group);
     } else {
       const answer = input(entry, "answer", t("answerLabel"), "", { required: true, multiline: true, maxLength: entry.card.kind === "execution_question" ? 4000 : 8000, rows: 3, placeholder: locale === "zh-CN" ? "写下你的回答…" : "" });
       answer.control.addEventListener("input", sync);
+      answer.control.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
       // The way a message is sent in the rest of the page.
       // 和页面其余地方发送消息一样的方式。
       answer.control.addEventListener("keydown", event => {
-        if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented && (event.metaKey || event.ctrlKey)) { event.preventDefault?.(); void send(); }
+        if (event.key === "Enter" && !composing(event) && !event.repeat && !event.defaultPrevented && (event.metaKey || event.ctrlKey)) {
+          event.preventDefault?.(); event.stopPropagation?.(); void send();
+        }
       });
       read = () => answer.read(); ready = () => answer.read().trim() !== "";
+      entry.saveDraft = () => ({ answer: answer.read() });
+      entry.restoreDraft = draft => { answer.control.value = draft.answer; sync(); };
       form.append(answer.element);
     }
     const send = () => nativeAction(entry, "answer", { answer: read() });
@@ -1114,20 +1587,23 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     const { card } = entry, data = card.data || {}, task = taskOf(card);
     if (card.kind === "workspace_action") {
       frame(entry);
-      if (card.summary) entry.node.append(node("p", card.summary, "card-summary assistant-prewrap"));
+      if (card.summary && card.summary !== "表单已经预填好了。改一改就能提交。") entry.node.append(node("p", card.summary, "card-summary assistant-prewrap"));
       if (["executing", "uncertain"].includes(card.status) && !card.summary) entry.node.append(notice("这项操作已经提交，结果还没确认。"));
       const open = can(card, "open") ? register(entry, button("填写", () => openWorkspaceForm(entry), "primary")) : null;
-      const dismiss = can(card, "open") ? register(entry, button("暂不处理", async () => {
-        if (!current(entry) || entry.busy || inFlight.has(card.id) || recheckAfter.has(card.id)) return;
-        lock(entry); inFlight.add(card.id);
-        try { await api(`/api/assistant/cards/${identifier(card.id)}/dismiss`, { method: "POST", json: {} }); if (alive) { suppressed.add(card.id); await refresh(); } }
-        catch (error) { if (alive && error?.name !== "AbortError") requireFreshReview(entry, "没收起来，正在重新读取。"); }
-        finally { inFlight.delete(card.id); entry.node.setAttribute("aria-busy", "false"); }
+      const dismiss = can(card, "dismiss") ? register(entry, button("暂不处理", async () => {
+        if (!selectedNow(entry) || entry.busy || inFlight.has(card.id) || recheckAfter.has(card.id)) return;
+        lock(entry); inFlight.set(card.id, entry);
+        try {
+          await api(`/api/assistant/cards/${identifier(card.id)}/dismiss`, { method: "POST", json: {} });
+          if (sameAccount(entry)) { suppressed.add(operationKey(card)); await refresh(); }
+        } catch (error) { if (error?.name !== "AbortError") requireFreshReview(entry, "没收起来，正在重新读取。"); }
+        finally { finishWrite(entry); }
       })) : null;
       entry.openButton = open;
       foot(entry, [dismiss, open]);
     } else if (card.kind === "execution_approval") {
       frame(entry, { context: "批准之后，才会在电脑上运行。" });
+      if (externalReview(card)) entry.node.append(notice(`${chatText("otherSpace", locale)} · ${data.space_id}`, "warn"));
       const command = node("div", "", "command-box");
       command.append(node("pre", data.command || "", "assistant-command"), copyButton(data.command || ""));
       entry.node.append(block("将要运行", command));
@@ -1143,10 +1619,20 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       }
       foot(entry, [actionButton(entry, "deny", "拒绝"), actionButton(entry, "approve", "批准执行", { className: "primary" })]);
     } else if (card.kind === "agent_plan") {
-      const facts = planFacts(task, locale), when = Number(task.deadline_at) - now();
-      frame(entry, { context: swarmLabel(task, locale) || [locale === "zh-CN" && facts.count ? `${facts.count} 步` : "", facts.names.join(locale === "en" ? ", " : "、"), facts.order].filter(Boolean).join(" · "), at: task.created_at });
+      const facts = planFacts(task, locale), team = swarmOf(task);
+      const order = team ? `Swarm · ${t("memberCount", team.members.length)} → ${t(team.synthesis ? "gatherer" : "noGatherer")}`
+        : [locale === "zh-CN" && facts.count > 1 && `${facts.count} 步`, facts.count === 2 && facts.names.join(locale === "en" ? ", " : "、"), facts.order].filter(Boolean).join(" · ");
+      const scope = ["private", "space"].includes(task.visibility) && t(task.visibility);
+      frame(entry, { context: [order, scope].filter(Boolean).join(" · "), at: task.created_at });
       entry.node.append(planList(entry, task));
-      entry.node.append(notice(locale !== "zh-CN" ? [t("approveEffect"), date(task.deadline_at)].filter(Boolean).join(" · ") : `批准后，每一步的内容会发给对应的助手。${when > 0 ? `任务期限还剩 ${expiresIn(Number(task.deadline_at), now())}。` : ""}`));
+      const effect = notice("");
+      entry.updateDeadline = () => {
+        const deadline = Number(task.deadline_at), clock = now();
+        const limit = locale === "zh-CN" && deadline > clock ? `任务期限还剩 ${expiresIn(deadline, clock)}。` : date(deadline);
+        const text = [t("approveEffect"), limit].filter(Boolean).join(" ");
+        if (effect.textContent !== text) effect.textContent = text;
+      };
+      entry.node.append(effect);
       const cancel = can(card, "cancel") ? register(entry, button(t("cancelPlan"), () => stage(entry, "confirm", cancel))) : null;
       const sure = can(card, "cancel") ? confirmPanel(entry, t("cancelPlanEffect"), () => nativeAction(entry, "cancel"), t("confirmCancel")) : null;
       foot(entry, [cancel, actionButton(entry, "approve", t("approveNow"), { className: "primary" })], sure ? { confirm: sure } : {});
@@ -1154,33 +1640,42 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const step = data.step || {}, attempt = data.attempt || currentAttempt(step) || {};
       const result = (deliveryOf(task) ? attempt.result : step.result || attempt.result) || {};
       const steps = task.steps || [], at = steps.findIndex(item => item.id === step.id), name = step.agent_name ? stepConnection(task, step) : AGENT_KINDS[step.agent_kind] || "助手";
-      frame(entry, { context: locale !== "zh-CN" ? [name, steps.length > 1 && at >= 0 && t("step", at + 1)].filter(Boolean).join(" · ") : `${name} 交回了结果${steps.length > 1 && at >= 0 ? ` · 第 ${at + 1} 步 / 共 ${steps.length} 步` : ""}`, at: attempt.result_received_at || attempt.finished_at });
+      const team = swarmOf(task);
+      const role = team ? step.id === team.synthesis?.id ? t("gatherer") : t("seat", at + 1)
+        : steps.length > 1 && at >= 0 ? t("step", at + 1) : "";
+      const context = locale === "zh-CN" && !deliveryOf(task) ? `${name} 交回了结果${role ? ` · ${role}` : ""}` : [name, role].filter(Boolean).join(" · ");
+      frame(entry, { context, actor: step, at: attempt.result_received_at || attempt.finished_at });
       if (txt(step.acceptance).trim()) {
         const criteria = node("p", step.acceptance, "assistant-prewrap");
-        entry.node.append(block(t("expected"), foldable(`${card.id}:criteria`, criteria, isLong(step.acceptance, { chars: 140, lines: 3 }), [t("expand"), t("fold")])));
+        const expected = block(t("expected"), foldable(`${card.id}:criteria`, criteria, isLong(step.acceptance, { chars: 140, lines: 3 }), [t("expand"), t("fold")]));
+        expected.classList.add("review-expected");
+        entry.node.append(expected);
       }
       const delivered = block(t("delivered"));
-      renderResult(delivered, result, `${card.id}:result`);
+      renderResult(delivered, result, `${card.id}:${attempt.id || ""}:${attempt.generation ?? ""}:result`);
       renderArtifacts(delivered, result.artifacts || []);
       entry.node.append(delivered);
-      if (result.outcome === "failed") entry.node.append(notice(locale === "zh-CN" ? "执行端报告没有完成。" : t("reportFailed"), "warn"));
-      const reject = can(card, "reject") ? rejectPanel(entry, task, step) : null;
+      if (result.outcome === "failed") entry.node.append(notice(failurePending(task) ? t("claimsPaused") : locale === "zh-CN" ? "执行端报告没有完成。" : t("reportFailed"), "warn"));
       const no = can(card, "reject") ? register(entry, button(t("reject"), () => stage(entry, "reject", no))) : null;
+      const reject = no ? rejectPanel(entry, task, step, no) : null;
       foot(entry, [no, actionButton(entry, "accept", t("accept"), { className: "primary" })], reject ? { reject } : {});
     } else if (["execution_question", "agent_question"].includes(card.kind)) {
       const question = data.question || {}, asker = card.kind === "agent_question" ? askerOf(task, question) : "";
-      frame(entry, { context: locale !== "zh-CN" ? asker : asker ? `${asker} 想先确认一件事` : "", at: question.created_at });
+      frame(entry, { context: locale !== "zh-CN" || deliveryOf(task) ? asker : asker ? `${asker} 想先确认一件事` : "", actor: task.steps?.find(item => item.id === question.step_id), at: question.created_at });
       entry.node.append(node("p", question.text || question.question || "", "question-text assistant-prewrap"));
       if (can(card, "answer")) entry.node.append(questionForm(entry, question));
     }
     entry.node.append(entry.message);
     entry.node.addEventListener("keydown", event => {
-      if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (!selectedNow(entry) || event.defaultPrevented || composing(event) || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.target === entry.node) pageKey(event);
       // Esc steps back out of a confirmation or a reason; a digit picks the choice with that number.
       // Esc 从一次确认或一个理由里退回来；数字键选中对应编号的选项。
-      if (event.key === "Escape" && entry.stage && entry.stage !== "main" && !entry.busy) { event.preventDefault?.(); stage(entry, "main"); return; }
+      if (event.key === "Escape" && !event.repeat && entry.stage && entry.stage !== "main" && !entry.busy) {
+        event.preventDefault?.(); event.stopPropagation?.(); stage(entry, "main"); return;
+      }
       const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(String(event.target?.tagName || "").toUpperCase());
-      if (!typing && entry.pickChoice && /^[1-9]$/.test(event.key)) { event.preventDefault?.(); entry.pickChoice(Number(event.key) - 1); }
+      if (!typing && !event.shiftKey && entry.pickChoice && /^[1-9]$/.test(event.key)) { event.preventDefault?.(); entry.pickChoice(Number(event.key) - 1); }
     });
   }
 
@@ -1190,9 +1685,16 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    *
    * 拒绝一个成果：为什么，用这个人自己的话（点一下就写上常见的几种），以及它会造成什么，在做之前就说清楚。
    */
-  function rejectPanel(entry, task, step) {
+  function rejectPanel(entry, task, step, opener) {
     const form = node("form", "", "reject-form");
     const reason = input(entry, "reason", locale === "zh-CN" ? "哪里没做到位？" : t("reason"), "", { multiline: true, required: true, maxLength: 2000, rows: 3, placeholder: locale === "zh-CN" ? "写一句哪里不对，会记录下来。" : "" });
+    entry.saveDraft = () => ({ reason: reason.read(), reviewing: entry.stage === "reject" });
+    entry.restoreDraft = draft => {
+      reason.control.value = draft.reason;
+      // Put a pending reason back in view without stealing focus on reconnect.
+      // 重连后显示尚未提交的理由，不抢走当前焦点。
+      if (draft.reviewing && draft.reason.trim()) showStage(entry, "reject", opener);
+    };
     const chips = node("div", "", "reason-chips");
     for (const key of REASONS) {
       const text = t(key);
@@ -1221,7 +1723,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
    * 这个人打开一个任务时看到的：它处在哪、做到哪了、什么在等他、以及每一个步骤说过什么、交回了什么。
    */
   function renderDetail(entry, needCards) {
-    const { card } = entry, data = card.data || {}, task = data.task || {}, kind = data.execution_kind;
+    const { card } = entry, kind = card.data?.execution_kind;
+    // Offline evidence stays readable. Rebuild controls against the fresh entry on reconnect.
+    // 断线时保留证据可读。重连后把操作绑定到重新核实的任务。
+    const task = entry.active ? taskOf(card) : taskForRole(taskOf(card), "viewer");
     const thread = threadFor(task, kind, locale), tone = toneOf(task, thread), progress = progressOf(task, kind), who = whoOf(task, kind, locale);
     const detail = node("article", "", "task-view");
     detail.dataset.tone = tone; detail.dataset.phase = thread.phase;
@@ -1239,8 +1744,9 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     if (facts.length) meta.append(node("span", facts.join(" · ")));
     detail.append(title, meta);
     const targets = new Map();
+    entry.targets = targets;
     const team = swarmPanel(doc, task, locale, (id, action) => {
-      if (!current(entry) || openId !== card.id) return;
+      if (!sameAccount(entry) || entries.get(card.id) !== entry || openId !== card.id) return;
       if (action === "answer") {
         const card = needCards.find(item => item.kind === "agent_question" && item.data.question?.step_id === id);
         if (card && reveal(card.id)) return;
@@ -1248,7 +1754,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const target = targets.get(id);
       target?.focus?.({ preventScroll: true });
       target?.scrollIntoView?.({ block: "center" });
-    }, onReuseSwarm && canReuseSwarm(task, account) ? opener => {
+    }, entry.active && onReuseSwarm && canReuseSwarm(task, account) ? opener => {
       if (current(entry) && openId === card.id && canReuseSwarm(task, account)) onReuseSwarm(task, opener);
     } : null);
     if (team) detail.append(team);
@@ -1258,7 +1764,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       detail.append(line);
     }
     if (!deliveryOf(task) && task.state === "uncertain") detail.append(notice("不确定有没有执行成功。", "warn"));
-    const toPage = Boolean(taskHref) && (thread.need === "check" || (!needCards.length && deliveryOf(task) && thread.need));
+    const toPage = entry.active && Boolean(taskHref) && (thread.need === "check" || (!needCards.length && deliveryOf(task) && thread.need));
     if (needCards.length || toPage) {
       const needs = node("section", "", "task-needs");
       needs.setAttribute("aria-label", t("needs"));
@@ -1267,7 +1773,11 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         const seat = waiting.data?.step?.id || waiting.data?.question?.step_id;
         const member = team && task.steps.find(step => step.id === seat);
         const person = member && stepConnection(task, member);
-        line.append(node("span", [person, needLabel(waiting)].filter(Boolean).join(" · ")), button(t("handle"), () => reveal(waiting.id), "small primary"));
+        const next = waiting === needCards[0] && !toPage;
+        const go = button(t("handle"), () => reveal(waiting.id), next ? "small primary" : "small");
+        const label = [person, needLabel(waiting)].filter(Boolean).join(" · ");
+        go.setAttribute("aria-label", `${go.textContent} · ${label}`);
+        line.append(node("span", label), go);
         needs.append(line);
       }
       if (toPage) {
@@ -1317,7 +1827,10 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         body.append(heading);
         if (!result) body.append(node("p", t("unavailable"), "tl-sub"));
       }
-      if (result) { renderResult(body, result, `${entry.card.id}:${step.id}:result`); renderArtifacts(body, result.artifacts || []); }
+      if (result) {
+        renderResult(body, result, `${entry.card.id}:${step.id}:${attempt?.id || ""}:${attempt?.generation ?? ""}:result`);
+        renderArtifacts(body, result.artifacts || []);
+      }
       if (step.rejection_reason) body.append(block(t("reason"), node("p", step.rejection_reason, "assistant-prewrap")));
       body.append(disclosure(t(txt(step.acceptance).trim() ? "plan" : "instructions"), node("p", step.prompt || "", "assistant-prewrap"), ...(txt(step.acceptance).trim() ? [node("h5", t("expected")), node("p", step.acceptance, "assistant-prewrap")] : [])));
       item.append(dot, body); timeline.append(item);
@@ -1352,8 +1865,16 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   // 工作区表单和执行栅栏在下面。
   async function context() {
     if (!me) {
+      const start = epoch;
       const response = await api("/api/v3/me");
-      if (alive) me = response;
+      if (!alive || start !== epoch) throw new DOMException("身份已变化", "AbortError");
+      if (account?.space_id && response.space_id !== account.space_id
+        || account?.principal?.id && response.principal?.id !== account.principal.id
+        || account?.role && account.role !== response.role
+        || account?.principal?.authz_version != null && response.principal?.authz_version !== account.principal.authz_version) {
+        throw new Error("身份已变化，请刷新。");
+      }
+      me = response;
     }
     if (!alive) throw new DOMException("页面已关闭", "AbortError");
     return me;
@@ -1430,13 +1951,16 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   }
 
   async function executeWorkspace(entry, payload, privateFields = null) {
-    if (!current(entry) || entry.busy || !can(entry.card, "open")) return;
+    if (!selectedNow(entry) || entry.busy || fenced(entry.card) || !can(entry.card, "open")) return;
     const base = `/api/assistant/cards/${identifier(entry.card.id)}`;
+    // Do not issue another begin if polling drops the form during an uncertain write.
+    // 提交期间轮询可能丢失表单。结果未知时不能因此再次发起执行。
+    begun.add(entry.card.id);
     lock(entry); message(entry, "正在提交…");
     let execution = null, received = false;
     try {
       execution = await api(`${base}/begin`, { method: "POST", json: { payload } });
-      if (!alive) return;
+      if (!sameAccount(entry)) return;
       if (!execution.execution_id || execution.action !== entry.card.data.action || (execution.target_id || "") !== (entry.card.data.target_id || "")) throw new Error("操作确认已变化。");
       const request = workspaceRequest(execution.action, execution.target_id, execution.payload, execution.routing);
       if (execution.action === "accept_project_invite") {
@@ -1445,7 +1969,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       }
       const response = await api(request.path, { method: request.method, json: request.json });
       received = true;
-      if (!alive) return;
+      if (!sameAccount(entry)) return;
       const changedOwnMembership = execution.action === "change_member" && execution.payload.principal_id === me?.principal?.id;
       // Taking an invitation lands them in a project: say which, and (below) go there.
       // 接受一个邀请，会把他们带进一个项目：说明是哪个，并且（在下面）去那里。
@@ -1455,31 +1979,33 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       // 响应里可能含有凭据。它们绝不会被放进 complete 或 chat。
       showSecret(execution.action, response || {});
       me = null; memberNames = null;
-      receipt(entry, done); onNotice(done);
+      const latest = entries.get(entry.card.id);
+      if (latest && latest.card.kind === "workspace_action") receipt(latest, done);
+      onNotice(done);
       // The old proposal's membership snapshot is intentionally no longer authorized.
       // Do not issue a guaranteed forbidden complete/read from a space the user has left.
       // 旧提议的成员快照，有意不再被授权。不要从用户已经离开的空间，发出一个注定被禁止的 complete
       // 或读取。
       if (changedOwnMembership) {
-        suppressed.add(entry.card.id);
+        suppressed.add(operationKey(entry.card));
         if (execution.payload.revoke) { destroy(); onContextChanged({ leftSpace: true }); }
         else { onContextChanged({ roleChanged: true }); await refresh(); }
         return;
       }
       try { await api(`${base}/complete`, { method: "POST", json: { execution_id: execution.execution_id, outcome: "succeeded" } }); }
-      catch { if (alive) onNotice("操作已经完成，待办列表还没更新，刷新一下就行。"); }
-      if (alive) {
-        suppressed.add(entry.card.id);
+      catch { if (sameAccount(entry)) onNotice("操作已经完成，待办列表还没更新，刷新一下就行。"); }
+      if (sameAccount(entry)) {
+        suppressed.add(operationKey(entry.card));
         onContextChanged(project ? { joinedSpace: project.space, role: project.role, joined: project.joined } : undefined);
         await refresh();
       }
     } catch (error) {
-      if (!alive || error?.name === "AbortError") return;
+      if (!sameAccount(entry) || error?.name === "AbortError") return;
       const definite = !received && error.status >= 400 && error.status < 500;
       if (execution?.execution_id) {
         try { await api(`${base}/complete`, { method: "POST", json: { execution_id: execution.execution_id, outcome: definite ? "failed" : "uncertain" } }); } catch { /* The persisted begin still prevents a second execution. / 已经持久化的 begin，仍然会阻止第二次执行。 */ }
       }
-      message(entry, definite ? "没有完成，请刷新看看。要改的话，告诉助理重新准备。" : "没收到结果，请刷新看看。", true);
+      if (sameAccount(entry)) message(entry, definite ? "没有完成，请刷新看看。要改的话，告诉助理重新准备。" : "没收到结果，请刷新看看。", true);
     } finally {
       if (privateFields) { privateFields.code = ""; privateFields.display_name = ""; }
       entry.privateControls.forEach(control => { control.value = ""; });
@@ -1488,7 +2014,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   }
 
   async function openWorkspaceForm(entry) {
-    if (!current(entry) || entry.busy || entry.opened) return;
+    if (!selectedNow(entry) || entry.busy || entry.opened || fenced(entry.card) || !can(entry.card, "open")) return;
     entry.opened = true; message(entry, "正在打开表单…");
     try {
       const form = await workspaceForm(entry);
@@ -1497,7 +2023,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       // The form takes over from the button that opened it, and the person starts typing in it.
       // 表单接替打开它的那个按钮，这个人直接在里面开始输入。
       if (entry.openButton) entry.openButton.hidden = true;
-      entry.controls.find(control => control.tagName !== "BUTTON" && !control.disabled)?.focus?.();
+      if (selectedNow(entry)) entry.controls.find(control => control.tagName !== "BUTTON" && !control.disabled)?.focus?.();
     } catch (error) { if (current(entry)) { entry.opened = false; message(entry, error?.name === "AbortError" ? "" : "表单暂时打不开，请刷新后再试。", true); } }
   }
 
@@ -1532,7 +2058,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       case "change_member": {
         const members = await api("/api/v3/members"), member = (members.members || []).find(item => (item.principal_id || item.id) === target);
         if (!member) throw new Error("成员已变化。");
-        note(`成员：${member.display_name || "当前项目成员"}`);
+        note(`变更将立即影响「${member.display_name || "当前项目成员"}」的权限。移出后对方将无法访问此项目。`);
         const mode = field("mode", "调整方式", draft.revoke ? "revoke" : "role", { options: [["role", "修改角色"], ["revoke", "移出当前项目"]] });
         const role = field("role", "新的项目角色", draft.role || member.role || "member", { options: ROLES });
         read = () => mode.read() === "revoke" ? { principal_id: target, revoke: true } : { principal_id: target, role: role.read() }; label = "保存"; break;
@@ -1580,9 +2106,12 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       case "revise_execution_task": {
         const title = field("title", "新的任务名称", draft.title, { ...required, maxLength: 200 }); note("修改后需要重新批准。"); read = () => ({ revision: draft.revision, title: title.read().trim() }); label = "保存修改"; break;
       }
-      case "cancel_execution_task": case "cancel_agent_task": label = "取消任务"; break;
+      case "cancel_execution_task": case "cancel_agent_task": {
+        note("将请求取消这项任务。已执行的操作无法撤销，正在运行的步骤可能仍需核查。");
+        label = "取消任务"; break;
+      }
       case "confirm_agent_stopped": case "confirm_wake_stopped": {
-        note("确认对方已经停止，释放占用。");
+        note(t(action === "confirm_wake_stopped" ? "wakeEffect" : "releaseEffect"));
         read = () => action === "confirm_wake_stopped" ? { note: "已确认停止" } : { step_id: draft.step_id, attempt_id: draft.attempt_id, note: "已确认停止" }; label = "确认已停止"; break;
       }
       case "create_agent": case "edit_agent": read = await agentForm(entry, form, ctx, draft, target); label = action === "create_agent" ? "保存连接并生成凭据" : "保存连接修改"; break;
@@ -1592,7 +2121,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     const submit = register(entry, button(label, null, "primary")); submit.type = "submit"; form.append(submit);
     form.addEventListener("submit", event => {
       event.preventDefault();
-      if (!current(entry) || entry.busy) return;
+      if (!selectedNow(entry) || entry.busy) return;
       if (typeof form.reportValidity === "function" && !form.reportValidity()) return;
       try { const payload = read(); return executeWorkspace(entry, payload, readPrivate()); } catch (error) { message(entry, error.message, true); }
     });
@@ -1702,16 +2231,21 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
 
   if (pollMs > 0) timer = setInterval(() => { if (!doc.hidden) void refresh(); }, pollMs);
   function destroy() {
-    alive = false; serial += 1; clearInterval(timer); entries.forEach(disableEntry); entries.clear(); suppressed.clear(); inFlight.clear(); recheckAfter.clear(); needRows.clear(); expanded.clear(); waitingNow = new Map(); openId = ""; openSignature = ""; titleOf = null; me = null; memberNames = null; principalId = "";
-    for (const dialog of [...dialogs]) dialog.clearPrivate();
-    list.replaceChildren(); detailPane.replaceChildren(); for (const { items } of Object.values(sections)) items.replaceChildren();
+    alive = false; serial += 1; clearInterval(timer); clearScope();
+    queuedReads.splice(0).forEach(resolve => resolve());
+    root.dataset.empty = "true"; root.hidden = true;
     onChange(0);
   }
   // Deep links ("/#assistant-inbox") and "go and see": the waiting cards when there are some,
   // otherwise the board.
   // 深链接（「/#assistant-inbox」）和「去看看」：有等你处理的卡片就去卡片，否则去任务面板。
   function focus() {
+    if (!alive) return;
     if (root.dataset.empty === "true") return onShow("tasks");
+    if (!retryButton.hidden) { onShow("chat"); retryButton.focus?.(); return; }
+    const entry = queue.find(item => item.card.id === selected && !item.receipt && available(item.card))
+      || queue.find(item => !item.receipt && available(item.card)) || queue.find(item => !item.receipt);
+    if (entry) return reveal(entry.card.id);
     onShow("chat");
     root.scrollIntoView?.({ block: "start", behavior: globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth" });
   }

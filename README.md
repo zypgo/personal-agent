@@ -18,10 +18,10 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.18.0" src="https://img.shields.io/badge/version-0.18.0-2c5545">
-  <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
-  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2c5545">
-  <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
+  <img alt="Version 0.19.0" src="https://img.shields.io/badge/version-0.19.0-4549da">
+  <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-4549da">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-4549da">
+  <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-4549da">
 </p>
 
 <p align="center">
@@ -75,16 +75,16 @@ The project name, the `personal_agent` package, the `~/.personal-agent` data dir
 
 | Page | What it is for |
 | --- | --- |
-| **Chat** | The home page and the first item in the menu. Ask for things as you would in conversation. What needs your decision is a card: approve, answer or accept it there. Tasks sit beside the chat. |
-| **Tasks** | Work done by assistants and by your computers, one line per task. What waits for you comes first, and a task folds away 24 hours after it finishes. Approve plans, follow progress, look at files and results. |
-| **Knowledge base** | Search, create and edit notes and see earlier versions. It is the same folder Obsidian opens, see [Knowledge base](docs/KNOWLEDGE_BASE.md). |
-| **Assistants and connections** | Connect and manage Grok, Muse and your own agents, and set how they run. |
-| **Projects and members** | Create projects, invite members, set permissions. |
-| **Devices and account** | Manage the computers that run tasks, signed-in devices, chat accounts and ways to recover. |
+| **Chat** | Start here to ask a question, choose an assistant or draft a Swarm plan. Review decisions alongside the conversation. |
+| **Tasks** | Find a task by name or assistant, follow its progress and review files. Completed assistant tasks are archived after 24 hours by default. |
+| **Knowledge** | Search and edit notes in the [current space](docs/KNOWLEDGE_BASE.md) and review older versions. The instance owner can also choose an Obsidian source in their personal space. |
+| **Assistants & connections** | Find a connection by name or ID and select **Assign** to start a draft. Manage how Grok, Muse, Codex, Cursor and your own agents pick up work. |
+| **Projects & members** | Create projects, invite members, set permissions. |
+| **Devices & account** | Manage the computers that run tasks, signed-in devices, chat accounts and ways to recover. |
 
-On a computer the menu can be folded away; on a phone it slides in from the left. The space you are in stays the same when you change page. Everything that used to be in the workbench is on these pages, and the old `/workspace` address still works.
+Open **Search commands** with **⌘K** on Mac or **Ctrl+K** on other keyboards. On a phone, open it from the menu. It lists actions available on the current page. Switching pages keeps you in the same space. The existing `/workspace` address still works.
 
-**Tasks beside the chat.** The chat keeps only what needs a decision from you: confirm a plan, answer a question, accept a result, approve a run. The tasks themselves live next to it. On a wide screen they are a panel docked on the right that you can fold away; on a phone or a narrow window they are a second tab, "Chat | Tasks", under the header. What waits for you is listed first, and "Go to it" takes you to its card in the chat. A task's result can be plain text; it is shown as Markdown and can be copied in one tap.
+**Follow a task.** Open the panel beside the chat, or use the Tasks tab on a narrow screen. Items that need a decision come first. Open one to check the plan, answer a question or review a result. In a Swarm, you can see which results have arrived and which you have accepted.
 
 Knowledge, tasks and connections can all be started by saying so in the chat.
 
@@ -172,7 +172,7 @@ The pages below are written in Chinese.
 - [Using Qixu](docs/PERSONAL_AGENT.md): how to use it once it is open and how to handle cards.
 - [Command-line guide](docs/CLI.md): background running, skills and MCP, Telegram, the web page, webhooks, memory and dreaming, the knowledge base, launchd, evals, database size.
 - [Knowledge base, with Obsidian](docs/KNOWLEDGE_BASE.md): one folder of notes shared by several assistants.
-- [Connecting Obsidian](docs/OBSIDIAN.md): Obsidian's own command line and official skills, so Qixu can work with your vault. Changes wait for your yes.
+- [Use Obsidian on Railway or your desktop](docs/OBSIDIAN.md). Railway can open Markdown notes on its persistent volume or access an approved remote subfolder on demand. Remote access is disabled by default. Once configured, it starts in read-only mode. The two sources never sync automatically. The desktop CLI remains available.
 - [Connecting MCP servers](docs/MCP.md): the 2026-07-28 protocol, what is supported, sign-in with OAuth (in a browser, pasted back on a machine with none, or as the agent itself), and the questions a server may ask you mid-call.
 - [Phone and browser connection](docs/MOBILE.md): LAN, Tailscale, pairing and troubleshooting.
 - [DingTalk](docs/DINGTALK.md) · [Models, speech and search](docs/PROVIDERS.md) · [Files sent to you](docs/ARTIFACTS.md)
@@ -189,7 +189,7 @@ The pages below are written in Chinese.
 
 **Design and research**
 - [Architecture](docs/ARCHITECTURE.md): how far each feature goes is written here too.
-- [Interface design and interaction](docs/DESIGN.md)
+- [Product flows and acceptance checks](docs/PRODUCT_DESIGN.md) · [Interface components and styles](docs/DESIGN.md)
 - [Distilled Anthropic guidance](docs/research/anthropic-guidance.md) · [Comparison with similar open-source projects](docs/research/reference-analysis.md) · [Review of the reference projects](docs/REFERENCE_REVIEW.md)
 - [V3 design](docs/V3.md) · [0.2.0 design](docs/V0_2.md)
 

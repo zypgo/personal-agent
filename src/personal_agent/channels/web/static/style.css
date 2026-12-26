@@ -1,10 +1,5 @@
-/* The conversation page. Tokens and the base live in tokens.css; this file is what is specific to
-   chatting: a glass header and composer floating over a scrolling log, your words in a pale leaf
-   tint, answers typeset like a document, requests for a yes, and the sheets the page opens.
-
-   对话页面。token 和基础样式在 tokens.css 里；这个文件只放聊天特有的部分：浮在滚动日志之上的毛玻璃页头
-   和输入框、浅叶色的你自己的话、排成文档样子的回答、请求一个“可以”的卡片，以及页面打开的各种面板。 */
-
+/* The header and composer take their actual height. Only the conversation scrolls.
+   页头和输入区按实际高度排版，滚动只发生在对话正文中。 */
 html,
 body {
   height: 100%;
@@ -17,44 +12,31 @@ body {
   height: 100dvh;
 }
 
-/* ---- the first moment, before any script ------------------------------------------------------ */
-/* ---- 第一眼，在任何脚本运行之前 ---- */
 .boot {
   display: grid;
   place-content: center;
   justify-items: center;
-  gap: 1.1rem;
+  gap: var(--space-4);
   height: 100%;
-  color: var(--ink-3);
-  font-size: var(--fs-footnote);
+  color: var(--ink-2);
+  font-size: var(--fs-label);
 }
 
-.boot .product-mark {
-  --mark-size: 3.5rem;
-}
+.boot .product-mark { --mark-size: 3.5rem; }
 
-/* ---- the frame: log underneath, glass above and below ------------------------------------------ */
-/* ---- 外框：下面是日志，上下两侧是毛玻璃 ---- */
-/* Two columns: the chat, and beside it the task board. The board's column is closed (0) until the
-   page says the room is wide enough and the person has not folded it away; narrow, there is one
-   column and the board covers the chat from under the header when its tab is the one in front.
-
-   两列：聊天，和它旁边的任务看板。看板这一列是关着的（0），直到页面说空间够宽、而且这个人没有把它收起；
-   窄屏时只有一列，看板的标签页在前面时，它从页头下面盖住聊天。 */
 .chat {
-  --bar-h: calc(3.5rem + var(--safe-top));
-  --composer-h: 6.25rem;
-  --tasks-w: clamp(22rem, 24vw, 25rem);
-  --avatar: 2rem;
-  --bubble-r: 1.25rem; /* a bubble's corner / 气泡的一个角 */
-  --bubble-tight: 0.375rem; /* the corner on the speaker's side, where bubbles of a group meet / 说话人这一侧的角，一组气泡在这里相接 */
+  --bar-h: calc(3.75rem + var(--safe-top));
+  --tasks-w: clamp(22rem, 25vw, 25rem);
+  --reading: 46rem;
+  --avatar: 1.75rem;
+  --gutter: clamp(1rem, 3vw, 2rem);
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 0;
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  font-family: var(--font);
   transition: grid-template-columns var(--t-slow) var(--ease-ios);
 }
 
@@ -62,282 +44,174 @@ body {
   grid-template-columns: minmax(0, 1fr) var(--tasks-w);
 }
 
-.chat[data-layout="tabs"] {
-  display: block;
-}
+.chat[data-layout="tabs"] { display: block; }
+.chat[data-layout="tabs"][data-view="tasks"] .chat-view { visibility: hidden; }
 
-.chat-main {
+.chat-main,
+.chat-view {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  height: 100%;
   min-height: 0;
 }
 
-/* The conversation and its composer, as one piece the tabs can put away.  对话和它的输入框，作为一个整体，标签页可以把它们收起来。 */
-.chat-view {
-  position: absolute;
-  inset: 0;
+.chat-main {
+  height: 100%;
+  container: conversation / size;
 }
 
-.chat[data-layout="tabs"][data-view="tasks"] .chat-view {
-  visibility: hidden;
-}
+.chat-view { flex: 1; }
 
 .bar {
-  position: absolute;
-  inset: 0 0 auto 0;
+  position: relative;
   z-index: 6;
   display: grid;
+  flex: none;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: 0.5rem;
-  min-height: calc(3.5rem + var(--safe-top));
-  padding: calc(var(--safe-top) + 0.5rem) calc(var(--safe-right) + 0.75rem) 0.5rem calc(var(--safe-left) + 0.75rem);
-  border-bottom: 0.5px solid transparent;
-  background: var(--glass);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  transition: border-color var(--t-base) var(--ease-out);
+  min-height: calc(3.75rem + var(--safe-top));
+  padding: calc(var(--safe-top) + var(--space-2)) calc(var(--safe-right) + var(--space-4))
+    var(--space-2) calc(var(--safe-left) + var(--space-4));
+  background: var(--canvas);
 }
 
-.chat[data-scrolled="true"] .bar {
-  border-bottom-color: var(--hairline);
-}
+.bar > .product-menu-toggle { grid-area: 1 / 1; }
 
-.bar > .product-menu-toggle {
-  justify-self: start;
-}
-
+.who,
 .bar-actions {
   display: flex;
   align-items: center;
-  justify-self: end;
-  gap: 0.375rem;
-  min-width: 0;
+  gap: var(--space-1);
 }
 
 .who {
-  display: flex;
-  align-items: center;
-  justify-self: start;
-  gap: 0.625rem;
+  grid-area: 1 / 2;
+  gap: var(--space-2);
   min-width: 0;
-  max-width: 100%;
-  padding-left: 0.125rem;
+  padding-inline: var(--space-2);
 }
 
-.who .product-mark {
-  --mark-size: 1.9rem;
-}
+.bar-actions { grid-area: 1 / 3; }
+.who-copy { min-width: 0; }
+.who .chat-brand-mark { --mark-size: 1.625rem; }
+.chat-empty .chat-brand-mark { display: none; }
 
-.who-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
+.who h1,
+.who .state {
+  display: block;
+  overflow: hidden;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .who h1 {
-  max-width: 100%;
-  margin: 0;
-  overflow: hidden;
   font-size: var(--fs-body);
-  font-weight: var(--w-medium);
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: var(--w-strong);
+  line-height: 1.4;
 }
 
-.chat-presence {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  min-width: 0;
-  max-width: 100%;
+.who .state {
   color: var(--ink-2);
-}
-
-.state {
-  overflow: hidden;
   font-size: var(--fs-caption);
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
 }
 
-.lamp {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
-  transition: background-color var(--t-base);
-}
+.who .state:empty { display: none; }
+.bar:has(.chat-tabs:not([hidden])) { padding-bottom: 0; }
 
-.lamp.on {
-  background: var(--accent);
-  animation: pulse 1.6s ease-in-out infinite;
-}
-
-.lamp.down {
+.tasks-toggle,
+.waiting,
+.chat-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--r-m);
   background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--ink-3);
+  color: var(--ink-2);
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+  transition: color var(--t-fast), background-color var(--t-fast);
 }
 
 .waiting {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-height: var(--control-h-small);
-  padding: 0 0.875rem;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
+  flex-shrink: 0;
+  background: var(--warn-bg);
+  color: var(--warn);
   font-size: var(--fs-footnote);
-  font-weight: var(--w-medium);
-  white-space: nowrap;
-  animation: pop-in var(--t-slow) var(--spring) both;
-  transition: transform var(--t-fast) var(--ease-out);
-}
-
-.waiting::before {
-  content: "";
-  width: 0.4rem;
-  height: 0.4rem;
-  border-radius: 50%;
-  background: var(--leaf);
-  animation: pulse 1.8s ease-in-out infinite;
-}
-
-/* The pill is drawn 36px tall; a finger needs 44px, so the part that answers a tap is taller.
-   胶囊画出来是 36px 高，手指需要 44px，所以能响应点击的范围更高。 */
-.waiting::after {
-  content: "";
-  position: absolute;
-  inset: -0.25rem 0;
-}
-
-.waiting:active {
-  transform: scale(0.95);
-}
-
-/* ---- the way into the task board: a button in the header, or tabs under it ---------------------- */
-/* ---- 通往任务看板的路：页头里的一个按钮，或者它下面的标签页 ---- */
-.tasks-toggle {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  min-height: var(--control-h-small);
-  padding: 0 0.7rem 0 0.6rem;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: transparent;
-  color: var(--ink-2);
-  font-size: var(--fs-footnote);
-  font-weight: var(--w-medium);
-  white-space: nowrap;
-  transition: background-color var(--t-fast), color var(--t-fast), transform var(--t-fast) var(--ease-out);
-}
-
-.tasks-toggle::after {
-  content: "";
-  position: absolute;
-  inset: -0.25rem -0.125rem; /* a pointer needs more than the drawn button / 鼠标指针需要比画出来的按钮更大的区域 */
-}
-
-.tasks-toggle .icon {
-  width: 1.125rem;
-  height: 1.125rem;
 }
 
 .tasks-toggle[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  background: var(--surface-2);
   color: var(--ink);
 }
 
-.tasks-toggle:active {
-  transform: scale(0.96);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .tasks-toggle:hover {
-    background: color-mix(in srgb, var(--ink) 6%, transparent);
-    color: var(--ink);
-  }
-}
-
-/* How many tasks are going. Quiet: what needs the person already has the header's capsule.  有多少任务在进行。安静地：等这个人处理的，页头的胶囊已经说了。 */
 .tasks-badge {
-  display: inline-grid;
-  place-items: center;
   min-width: 1.25rem;
-  height: 1.25rem;
-  padding: 0 0.35rem;
-  border-radius: var(--r-pill);
+  padding: 0 var(--space-1);
+  border-radius: var(--r-xs);
   background: var(--surface-3);
   color: var(--ink-2);
-  font-size: 0.6875rem;
-  font-weight: var(--w-strong);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
+  font-size: var(--fs-caption);
+  line-height: 1.5;
 }
 
 .chat-tabs {
   grid-column: 1 / -1;
   display: flex;
-  margin: 0.25rem -0.25rem -0.5rem;
+  justify-content: center;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--hairline);
 }
 
 .chat-tab {
-  position: relative;
-  display: inline-flex;
-  flex: 1 1 0;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  min-height: 2.75rem;
-  padding: 0 0.75rem;
-  border: 0;
-  background: none;
-  color: var(--ink-2);
-  font-size: var(--fs-subhead);
-  font-weight: var(--w-medium);
-  transition: color var(--t-fast);
+  min-width: min(8rem, 45%);
+  border-radius: var(--r-s) var(--r-s) 0 0;
 }
 
 .chat-tab[aria-selected="true"] {
-  color: var(--ink);
+  color: var(--accent);
+  font-weight: var(--w-strong);
+  box-shadow: inset 0 -2px currentColor;
 }
 
-.chat-tab::after {
-  content: "";
-  position: absolute;
-  inset: auto 1.5rem 0;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-  opacity: 0;
-  transform: scaleX(0.4);
-  transition: opacity var(--t-base) var(--ease-out), transform var(--t-base) var(--ease-out);
+@media (hover: hover) and (pointer: fine) {
+  .tasks-toggle:hover,
+  .chat-tab:hover { background: var(--hover); }
+  .waiting:hover { text-decoration: underline; text-underline-offset: 3px; }
 }
 
-.chat-tab[aria-selected="true"]::after {
-  opacity: 1;
-  transform: none;
+@media (min-width: 821px) {
+  .product-layout[data-drawer-open="true"] .bar :is(.product-command-button, .chat-settings, .chat-brand-mark) { display: none; }
 }
 
-/* With room to spare the two tabs sit together in the middle instead of far apart.  空间宽裕时，两个标签页靠拢在中间，而不是离得很远。 */
-@media (min-width: 600px) {
-  .chat-tabs {
-    justify-content: center;
+@container conversation (max-width: 39rem) {
+  .bar {
+    min-height: calc(3.25rem + var(--safe-top));
+    padding: calc(var(--safe-top) + var(--space-1)) calc(var(--safe-right) + var(--space-2))
+      var(--space-1) calc(var(--safe-left) + var(--space-2));
   }
+  .bar-actions { gap: 0; }
+  .who .chat-brand-mark { display: none; }
+  .waiting { padding-inline: var(--space-2); }
+}
 
-  .chat-tab {
-    flex: 0 0 8.5rem;
-  }
+@container conversation (max-width: 24rem) {
+  .bar .chat-settings { display: none; }
+  .who { padding-left: var(--space-1); }
+  .bar-actions:has(.waiting:not([hidden])) .product-command-button { display: none; }
+}
+
+@container conversation (max-height: 30rem) and (min-width: 36rem) {
+  .bar { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .chat-tabs { grid-area: 1 / 3; border: 0; gap: 0; }
+  .bar-actions { grid-area: 1 / 4; }
+  .chat-tab { min-width: var(--control-h); }
 }
 
 /* ---- the task board's frame ------------------------------------------------------------------------ */
@@ -351,7 +225,7 @@ body {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface-2);
+  background: var(--sidebar);
 }
 
 @supports (color: light-dark(#000, #fff)) {
@@ -435,13 +309,12 @@ body {
   text-decoration-color: currentcolor;
 }
 
-/* Narrow: the board is the other tab. It starts under the header and its rows slide beneath the
-   glass the way the conversation does.
-
-   窄屏：看板是另一个标签页。它从页头下面开始，它的行从毛玻璃下面滑过，就像对话那样。 */
+/* Leave the header and the tab switch reachable when reading tasks.
+   浏览任务时，保留页头与标签切换的操作区。 */
 .chat[data-layout="tabs"] .tasks-panel {
   position: absolute;
-  inset: 0;
+  inset: var(--bar-h) 0 0;
+  height: auto;
   z-index: 4;
   background: var(--canvas);
   visibility: hidden;
@@ -460,95 +333,114 @@ body {
 }
 
 .chat[data-layout="tabs"] .tasks-panel-body {
-  padding-top: calc(var(--bar-h) + 0.75rem);
+  padding-top: var(--space-3);
   padding-left: max(1rem, calc(var(--safe-left) + 1rem), calc((100% - var(--column)) / 2));
   padding-right: max(1rem, calc(var(--safe-right) + 1rem), calc((100% - var(--column)) / 2));
 }
 
-/* ---- the buttons that sit on glass ------------------------------------------------------------ */
-/* ---- 放在毛玻璃上的按钮 ---- */
-.icon {
-  width: 1.375rem;
-  height: 1.375rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
+/* Buttons have a real hit box, including the file-based voice fallback.
+   按钮本身就是触控区域，语音文件入口也保留完整的操作空间。 */
 .icon-button {
-  position: relative;
-  display: grid;
+  display: inline-grid;
   flex: none;
   place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
+  width: var(--control-h);
+  min-height: var(--control-h);
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--r-m);
   background: transparent;
   color: var(--ink-2);
-  transition: transform var(--t-fast) var(--ease-out), background-color var(--t-fast), color var(--t-fast), opacity var(--t-base);
+  transition: background-color var(--t-fast), color var(--t-fast), transform var(--t-fast);
 }
 
-/* A finger needs 44pt even when the drawn button is smaller.  手指需要 44pt，即使画出来的按钮更小。 */
-.icon-button::after {
-  content: "";
-  position: absolute;
-  inset: -0.25rem;
-}
-
-.icon-button:active:not(:disabled) {
-  transform: scale(0.9);
-}
-
-.icon-button:disabled {
-  opacity: 0.4;
-}
+.icon-button:active:not(:disabled) { transform: scale(0.96); }
+.icon-button:disabled { opacity: 0.46; }
 
 @media (hover: hover) and (pointer: fine) {
   .icon-button:hover:not(:disabled):not(.send) {
-    background: color-mix(in srgb, var(--ink) 6%, transparent);
+    background: var(--hover);
     color: var(--ink);
   }
 }
 
-/* ---- notices float under the header ------------------------------------------------------------ */
-/* ---- 通知浮在页头下面 ---- */
 .banner,
 .update {
-  position: absolute;
-  top: calc(var(--bar-h) + 0.5rem);
-  left: 50%;
-  z-index: 5;
-  max-width: calc(100% - 2rem);
-  padding: 0.4rem 0.9rem;
+  flex: none;
+  padding: var(--space-2) calc(var(--safe-right) + var(--space-4)) var(--space-2) calc(var(--safe-left) + var(--space-4));
   border: 0;
-  border-radius: var(--r-pill);
-  font-size: var(--fs-footnote);
-  font-weight: var(--w-medium);
-  text-align: center;
-  transform: translateX(-50%);
-  box-shadow: var(--shadow-1);
-  animation: drop-in var(--t-slow) var(--ease-out) both;
-}
-
-.banner {
   background: var(--warn-bg);
   color: var(--warn);
+  text-align: center;
+  font-size: var(--fs-label);
 }
 
 .update {
+  min-height: var(--control-h);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
-/* ---- the log ----------------------------------------------------------------------------------- */
-/* ---- 日志 ---- */
+.history-search {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) repeat(3, var(--control-h));
+  width: min(100%, calc(var(--reading) + 2 * var(--gutter)));
+  margin-inline: auto;
+  padding: var(--space-2) max(var(--safe-right), var(--space-2)) 0 max(var(--safe-left), var(--gutter));
+  border-bottom: 1px solid var(--hairline);
+}
+
+.history-query {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-h);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-m);
+  background: var(--surface);
+  font-size: max(16px, var(--fs-body));
+}
+
+.history-meta {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 2.125rem;
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+}
+
+.history-more,
+.earlier,
+.link {
+  min-height: var(--control-h);
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  color: var(--accent);
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+}
+
+.history-notice { margin: 0; color: var(--danger); text-align: center; font-size: var(--fs-label); }
+.history-notice:empty { display: none; }
+.chat-history-error .log { justify-content: safe center; gap: var(--space-2); }
+.chat-history-error .earlier { padding-inline: var(--space-4); background: var(--surface-2); }
+.history-more { flex: none; font-size: inherit; }
+.earlier { align-self: center; margin-bottom: var(--space-2); }
+.link:hover,
+.history-more:hover,
+.earlier:hover { text-decoration: underline; text-underline-offset: 3px; }
+
 .stage {
-  position: absolute;
-  inset: 0;
+  position: relative;
+  flex: 1;
+  min-height: 0;
 }
 
 .log {
@@ -556,120 +448,67 @@ body {
   inset: 0;
   display: flex;
   flex-direction: column;
-  overflow-y: auto;
+  padding: var(--space-5) max(calc(var(--gutter) + var(--safe-right)), calc((100% - var(--reading)) / 2))
+    var(--space-2) max(calc(var(--gutter) + var(--safe-left)), calc((100% - var(--reading)) / 2));
+  overflow: hidden auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  padding-top: calc(var(--bar-h) + 1rem);
-  padding-bottom: calc(var(--composer-h) + 1.25rem);
-  padding-left: max(calc(1.125rem + var(--safe-left)), calc((100% - var(--column)) / 2));
-  padding-right: max(calc(1.125rem + var(--safe-right)), calc((100% - var(--column)) / 2));
-  scroll-padding-top: var(--bar-h);
-  scroll-padding-bottom: calc(var(--composer-h) + 0.5rem);
+  scroll-padding-block: var(--space-4) 4rem;
   scrollbar-width: thin;
   scrollbar-color: var(--hairline-strong) transparent;
 }
 
-.log > * {
-  flex: none;
-}
+.log:focus-visible { outline-offset: -2px; }
+.log > * { flex: none; min-width: 0; }
+.chat-empty .assistant-welcome { margin-block: auto; }
+.chat-empty .assignment-shortcuts { display: none; }
 
-.log:focus {
-  outline: none;
-}
-
-.log:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
-  outline-offset: -3px;
-}
-
-.chat-empty .log {
-  justify-content: center;
-  padding-top: calc(var(--bar-h) + 0.5rem);
-}
-
-.earlier {
-  align-self: center;
-  margin: 0.25rem 0 0.75rem;
-  padding: 0.4rem 0.9rem;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  color: var(--ink-2);
-  font-size: var(--fs-footnote);
-  font-weight: var(--w-medium);
-  transition: transform var(--t-fast) var(--ease-out), opacity var(--t-base);
-}
-
-.earlier:active:not(:disabled) {
-  transform: scale(0.95);
-}
-
-.earlier:disabled {
-  opacity: 0.5;
+/* Keep the welcome and the one live input together when the keyboard is away.
+   键盘收起、有足够空间时，让欢迎标志紧挨着同一个真实输入框。 */
+@container conversation (min-height: 32rem) {
+  .chat-empty .chat-view { justify-content: center; padding-bottom: 8cqh; }
+  .chat-empty .stage { flex: 0 0 auto; }
+  .chat-empty .log { position: relative; padding-block: var(--space-4) var(--space-6); }
 }
 
 .day {
-  align-self: center;
-  margin: 1.25rem 0 1rem;
-}
-
-.day span {
-  display: inline-block;
-  padding: 0.2rem 0.75rem;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  margin-block: 0 var(--space-5);
   color: var(--ink-2);
-  font-size: var(--fs-caption);
-  font-weight: var(--w-medium);
+  font-size: var(--fs-footnote);
 }
 
-/* ---- turns: bubbles ------------------------------------------------------------------------------- */
-/* ---- 轮次：气泡 ---- */
-/* Lines from the same person, close together, are one group: the first carries a face and a name,
-   the last the time. Inside a group the bubbles sit nearly touching and their inner corners are
-   tight, so a stack reads as one speaker; between groups there is air.
-   Mine are on the right in the leaf tint. The agent's and other people's are on the left, on a
-   surface a little lighter than the page, with a hairline so they hold their edge in both themes.
-
-   同一个人说的、挨得近的几行是一组：第一行带头像和名字，最后一行带时间。组内的气泡几乎贴在一起，里侧的
-   圆角收得很紧，所以一叠读起来是同一个人在说；组与组之间有空隙。我的在右边，浅叶色。智能体的和别人的在
-   左边，落在一个比页面稍浅的面上，带一条细线，这样两种主题下它们都能守住自己的边缘。 */
 .turn {
-  margin: 0 0 0.1875rem;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--r-m);
+  overflow-wrap: anywhere;
+  scroll-margin-block: var(--space-4);
 }
 
-.turn.last {
-  margin-bottom: 1.125rem;
+.turn + .turn.first { margin-top: var(--space-4); }
+.turn.last + .day { margin-top: var(--space-6); }
+.turn.fresh { animation: arrive var(--t-base) var(--ease-out) both; }
+.turn.located,
+.turn.search-match {
+  outline: 2px solid var(--accent);
+  outline-offset: var(--space-1);
 }
+.turn.search-match { background: color-mix(in srgb, var(--accent-soft) 38%, transparent); }
+::highlight(conversation-match) { background-color: var(--accent); color: var(--accent-ink); }
+.turn .body > :first-child { margin-top: 0; }
+.turn .body > :last-child { margin-bottom: 0; }
 
-.turn.fresh {
-  animation: arrive var(--t-slow) var(--ease-out) both;
-}
-
-.turn.mine.fresh {
-  transform-origin: 100% 100%;
-  animation-name: bubble-in;
-}
-
-.turn .body > :first-child {
-  margin-top: 0;
-}
-
-.turn .body > :last-child {
-  margin-bottom: 0;
-}
-
-/* the left: the agent and the other people in a project / 左边：智能体，和项目里的其他人 */
 .turn.agent,
 .turn.other {
   display: grid;
   grid-template-columns: var(--avatar) minmax(0, 1fr);
-  grid-template-areas:
-    "avatar speaker"
-    "avatar body"
-    "avatar meta";
-  column-gap: 0.625rem;
-  align-items: start;
+  grid-template-areas: "avatar speaker" ". body" ". meta";
+  align-items: center;
+  column-gap: var(--space-2);
 }
 
 .turn .avatar {
@@ -678,222 +517,104 @@ body {
   place-items: center;
   width: var(--avatar);
   height: var(--avatar);
-  margin-top: 0.0625rem;
-  border-radius: 50%;
-  background: var(--surface);
-  box-shadow: inset 0 0 0 0.5px var(--hairline-strong);
+  border-radius: var(--r-s);
 }
 
-.turn .avatar .product-mark {
-  --mark-size: 1.375rem;
-}
+.turn .avatar .product-mark { --mark-size: 1.375rem; }
 
-/* someone else's face: their initial. A few quiet tints, and the name is always beside it.  别人的头像：他们的首字。几种安静的色调，名字始终在旁边。 */
 .turn .avatar.person {
   background: var(--accent-soft);
-  box-shadow: none;
-  color: var(--accent);
+  color: var(--accent-strong);
   font-size: var(--fs-footnote);
   font-weight: var(--w-strong);
   line-height: 1;
 }
 
-.turn .avatar.person[data-tone="1"] {
-  background: var(--ok-soft);
-  color: var(--ok);
-}
-
-.turn .avatar.person[data-tone="2"] {
-  background: var(--warn-bg);
-  color: var(--warn);
-}
-
-.turn .avatar.person[data-tone="3"] {
-  background: var(--surface-3);
-  color: var(--ink-2);
-}
+.turn .avatar.person[data-tone="1"] { background: var(--ok-soft); color: var(--ok); }
+.turn .avatar.person[data-tone="2"] { background: var(--warn-bg); color: var(--warn); }
+.turn .avatar.person[data-tone="3"] { background: var(--surface-3); color: var(--ink-2); }
 
 .speaker {
   grid-area: speaker;
-  margin: 0.125rem 0 0.3rem 0.125rem;
-  color: var(--ink-2);
-  font-size: var(--fs-footnote);
-  font-weight: var(--w-medium);
-  line-height: 1.3;
+  min-width: 0;
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-strong);
+  line-height: 1.4;
 }
 
-.turn.agent .body,
-.turn.other .body {
+.turn .body {
   grid-area: body;
-  justify-self: start;
   min-width: 0;
-  max-width: min(100%, 42rem);
-  padding: 0.7rem 1rem;
-  border-radius: var(--bubble-r) var(--bubble-r) var(--bubble-r) var(--bubble-tight);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 0.5px var(--hairline-strong), var(--shadow-1);
+  max-width: 100%;
   color: var(--ink);
-  font-size: var(--fs-chat);
-  line-height: 1.65;
+  font-size: var(--fs-body);
+  line-height: 1.75;
   overflow-wrap: anywhere;
 }
 
-.turn.agent:not(.first) .body,
-.turn.other:not(.first) .body {
-  border-top-left-radius: var(--bubble-tight);
-}
+.turn.first:not(.mine) .body { margin-top: var(--space-2); }
 
-/* someone else in the project: a quieter bubble than the agent's, so the agent still stands out / 项目里的其他人：比智能体的气泡更安静，这样智能体仍然显眼 */
-.turn.other .body {
-  background: var(--surface-2);
-  box-shadow: none;
-  line-height: 1.55;
-}
+.turn.agent .body > :is(p, ul, ol, blockquote) { max-inline-size: 40ic; }
+.turn.agent .body:lang(en) > :is(p, ul, ol, blockquote) { max-inline-size: 65ch; }
 
-.turn.agent .meta,
-.turn.other .meta {
-  grid-area: meta;
-  margin-left: 0.125rem;
-}
-
-/* the right: me / 右边：我 */
 .turn.mine {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
 }
 
-.turn.mine .body {
-  max-width: min(82%, 34rem);
-  padding: 0.6rem 1rem;
-  border-radius: var(--bubble-r) var(--bubble-r) var(--bubble-tight) var(--bubble-r);
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--ink);
-  font-size: var(--fs-chat);
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-
-.turn.mine:not(.first) .body {
-  border-top-right-radius: var(--bubble-tight);
-}
-
-/* Boxes the agent writes into its reply are one step off the bubble they sit in.  智能体写进回复里的盒子，比它所在的气泡再偏一档。 */
-.turn .code,
-.turn .table-wrap,
-.turn .artifact,
-.turn .approval {
+.turn.mine .body,
+.turn.other .body {
+  justify-self: start;
+  max-width: min(92%, 39rem);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--r-l);
   background: var(--surface-2);
-  box-shadow: none;
+  line-height: 1.625;
 }
 
-.turn .code-bar,
-.turn .body th {
-  background: var(--surface-3);
-}
-
-.turn.mine .body a {
-  color: inherit;
-}
-
-.words {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.words.command {
-  font: 0.9375rem/1.5 var(--mono);
-}
-
-.words.voice-note {
-  opacity: 0.85;
-}
+.turn.other .body { border: 1px solid var(--hairline); background: var(--surface); }
+.words { white-space: pre-wrap; }
+.words.command { font: var(--fs-label)/1.6 var(--mono); }
+.voice-note { color: var(--ink-2); }
 
 .meta {
+  grid-area: meta;
   display: flex;
-  gap: 0.5em;
-  align-items: baseline;
-  margin-top: 0.3rem;
-  color: var(--ink-3);
-  font-size: 0.6875rem;
-  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  min-width: 0;
+  min-height: var(--control-h);
+  color: var(--ink-2);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
 }
 
-.turn.mine .meta {
-  justify-content: flex-end;
+.turn.mine .meta { justify-content: flex-end; }
+.meta .time { white-space: nowrap; }
+.turn-actions,
+.pending-actions { display: inline-flex; align-items: center; flex-wrap: wrap; }
+.turn-actions .icon-button .product-icon { width: 1rem; height: 1rem; }
+
+@media (hover: hover) and (pointer: fine) {
+  .turn-actions { opacity: 0; transition: opacity var(--t-fast); }
+  .turn.mine .meta .time { order: 1; }
+  .turn:is(:hover, :focus-within) .turn-actions { opacity: 1; }
+  .turn-actions .icon-button { width: 2.125rem; min-height: 2.125rem; }
+  .meta { min-height: 2.25rem; }
 }
 
-/* The time belongs to the group, so it is under the last line. A line still being sent or one that
-   failed always says so.
+.turn.pending:is(.failed, .rejected) .body { box-shadow: inset 0 0 0 1px var(--danger); }
+.meta.error { color: var(--danger); font-size: var(--fs-footnote); }
+.chat[data-readonly="true"] :is(.write-action, .pending-actions .retry) { display: none; }
 
-   时间属于这一组，所以放在最后一行的下面。仍在发送的、或者失败了的一行，总会这么说明。 */
-.turn:not(.last):not(.pending) .meta {
-  display: none;
-}
-
-.meta .tag::before {
-  content: "· ";
-}
-
-/* Copy the message: out of sight until a pointer is over it or the keyboard has reached it, and
-   not at all on a touch screen, where the text can be selected where it is.
-
-   复制消息：看不见，直到鼠标指针停在上面、或者键盘移到了它那里，在触屏上完全不显示，因为在那里可以直接
-   选中文字。 */
-.meta .copy-turn {
-  margin-left: 0.25rem;
-  padding: 0.125rem 0.25rem;
-  color: var(--accent);
-  font-size: 0.6875rem;
-  text-decoration: none;
-  opacity: 0;
-  transition: opacity var(--t-fast);
-}
-
-.turn:hover .copy-turn,
-.turn:focus-within .copy-turn,
-.copy-turn:focus-visible {
-  opacity: 1;
-}
-
-@media (hover: none) {
-  .meta .copy-turn {
-    display: none;
-  }
-}
-
-.meta.error {
-  color: var(--danger);
-}
-
-.pending.sending .body {
-  opacity: 0.62;
-}
-
-.pending.failed .body,
-.pending.rejected .body {
-  background: transparent;
-  color: var(--danger);
-  box-shadow: inset 0 0 0 1px var(--danger);
-}
-
-.pending-actions {
-  display: inline-flex;
-  gap: 0.75rem;
-  margin-left: 0.375rem;
-}
-
-.link {
-  padding: 0.25rem 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font-size: 0.75rem;
-  font-weight: var(--w-medium);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+@container conversation (max-width: 34rem) {
+  .turn.agent,
+  .turn.other { grid-template-areas: "avatar speaker" "body body" "meta meta"; }
+  .turn.mine .body,
+  .turn.other .body { max-width: 94%; }
+  .history-search { padding-left: max(var(--safe-left), var(--space-3)); }
 }
 
 /* ---- what the agent wrote (Markdown), set like a document ------------------------------------- */
@@ -971,8 +692,9 @@ body {
 
 .body blockquote {
   margin: 0.8em 0;
-  padding: 0.15em 0 0.15em 0.9rem;
-  border-left: 2px solid color-mix(in srgb, var(--leaf) 70%, transparent);
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--r-m);
+  background: var(--surface-2);
   color: var(--ink-2);
 }
 
@@ -1001,8 +723,8 @@ body {
   border-radius: var(--r-pill);
   background: var(--surface-2);
   color: var(--ink-2);
-  font-size: 0.72em;
-  white-space: nowrap;
+  font-size: var(--fs-footnote);
+  overflow-wrap: anywhere;
 }
 
 .body .image-ref {
@@ -1031,24 +753,25 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 2.25rem;
+  min-height: var(--control-h);
   padding: 0 0.375rem 0 0.9rem;
   border-bottom: 0.5px solid var(--hairline);
   background: var(--surface-2);
   color: var(--ink-3);
-  font: 500 0.6875rem var(--mono);
+  font: var(--w-medium) var(--fs-caption) var(--mono);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .copy {
-  min-height: 2rem;
+  min-width: var(--control-h);
+  min-height: var(--control-h);
   padding: 0 0.7rem;
   border: 0;
   border-radius: var(--r-pill);
   background: none;
   color: var(--accent);
-  font: 500 0.75rem var(--font);
+  font: var(--w-medium) var(--fs-footnote) var(--font);
   letter-spacing: 0;
   text-transform: none;
   transition: background-color var(--t-fast), transform var(--t-fast) var(--ease-out);
@@ -1058,6 +781,13 @@ body {
   transform: scale(0.94);
   background: var(--surface-3);
 }
+
+.code pre:focus-visible,
+.table-wrap:focus-visible,
+.code .copy:focus-visible { outline-offset: -2px; }
+
+.code pre,
+.table-wrap { overscroll-behavior-inline: contain; }
 
 .code pre {
   margin: 0;
@@ -1080,6 +810,7 @@ body {
 
 .body th,
 .body td {
+  min-width: 5.25rem;
   padding: 0.55rem 0.85rem;
   border-bottom: 0.5px solid var(--hairline);
   text-align: left;
@@ -1168,6 +899,8 @@ body {
 }
 
 .artifact-download {
+  min-height: var(--control-h);
+  min-width: var(--control-h);
   padding: 0;
   border: 0;
   background: none;
@@ -1191,15 +924,16 @@ body {
 .approval {
   margin: 0.9rem 0 0.25rem;
   padding: 1.1rem 1.15rem;
+  border: 1px solid var(--hairline-strong);
   border-radius: var(--r-l);
   background: var(--surface);
-  box-shadow: var(--shadow-1);
+  overflow-wrap: anywhere;
   font-size: var(--fs-body);
   line-height: 1.5;
 }
 
 .approval.flash {
-  animation: flash 1.6s ease;
+  animation: flash var(--t-slow) ease;
 }
 
 .approval-head {
@@ -1271,7 +1005,7 @@ body {
   min-height: var(--control-h);
   padding: 0 var(--control-pad);
   border: 0;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-m);
   font-size: var(--fs-subhead);
   font-weight: var(--w-medium);
   transition: transform var(--t-fast) var(--ease-out), background-color var(--t-fast), opacity var(--t-base);
@@ -1315,6 +1049,7 @@ body {
 }
 
 .note {
+  min-height: var(--control-h);
   width: 100%;
   margin-top: 0.6rem;
   padding: 0.65rem 0.85rem;
@@ -1384,388 +1119,279 @@ body {
   opacity: 0.85;
 }
 
-/* ---- the agent is working ------------------------------------------------------------------------ */
-/* ---- 智能体正在工作 ---- */
+/* Live progress, reading position and composition. / 回复进度、阅读位置与输入。 */
 .working {
-  align-self: flex-start;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 0.6rem;
-  margin: 0.25rem 0 1.25rem;
-  padding: 0.45rem 0.9rem 0.45rem 0.7rem;
-  border-radius: var(--r-pill);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
+  gap: var(--space-3);
+  min-height: 3.5rem;
+  padding-right: 3.5rem;
   color: var(--ink-2);
-  font-size: var(--fs-footnote);
-  font-weight: var(--w-medium);
-  animation: pop-in var(--t-slow) var(--ease-out) both;
-}
-
-.working .product-mark {
-  --mark-size: 1.25rem;
-}
-
-.working-text {
-  animation: arrive var(--t-base) var(--ease-out) both;
-}
-
-.streaming .body {
+  font-size: var(--fs-label);
   overflow-wrap: anywhere;
 }
 
-.streaming .meta {
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.streaming .meta .tag::before {
-  content: none;
-}
-
-.streaming .meta::before {
-  content: "";
-  width: 0.375rem;
-  height: 0.375rem;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: pulse 1.1s ease-in-out infinite;
+.working .product-mark { --mark-size: 1.5rem; }
+.jump,
+.pause-follow {
+  position: absolute;
+  bottom: var(--space-2);
+  min-height: var(--control-h);
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-2);
 }
 
 .jump {
-  position: absolute;
   left: 50%;
-  bottom: calc(var(--composer-h) + 0.75rem);
-  z-index: 4;
   display: flex;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.5rem 0.95rem 0.5rem 0.65rem;
-  border: 0;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
   border-radius: var(--r-pill);
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--shadow-2);
-  color: var(--ink);
-  font-size: var(--fs-footnote);
+  font-size: var(--fs-label);
   font-weight: var(--w-medium);
   transform: translateX(-50%);
-  animation: jump-in var(--t-slow) var(--spring) both;
+  animation: jump-in var(--t-base) var(--ease-out);
 }
 
-.jump:active {
-  transform: translateX(-50%) scale(0.94);
+.pause-follow {
+  right: max(calc(var(--safe-right) + var(--gutter)), calc((100% - var(--reading)) / 2));
+  border-radius: 50%;
 }
 
-.jump .icon {
-  width: 1rem;
-  height: 1rem;
-}
+.log:has(+ .pause-follow:not([hidden])) .streaming .meta { padding-right: 3.5rem; }
 
-/* ---- composing ------------------------------------------------------------------------------------ */
 .composer {
-  position: absolute;
-  inset: auto 0 0 0;
-  z-index: 6;
-  padding: 0.5rem calc(var(--safe-right) + 0.75rem) calc(var(--safe-bottom) + 0.5rem) calc(var(--safe-left) + 0.75rem);
-  background: linear-gradient(to top, var(--canvas) 38%, color-mix(in srgb, var(--canvas) 0%, transparent));
-}
-
-.composer > * {
-  max-width: var(--column);
-  margin-left: auto;
-  margin-right: auto;
-}
-
-.row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: end;
-  gap: 0.25rem;
-  padding: 0.25rem;
-  border-radius: 1.6rem;
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--shadow-2);
-  transition: box-shadow var(--t-base) var(--ease-out);
-}
-
-.row:focus-within {
-  box-shadow: var(--shadow-2), 0 0 0 1.5px color-mix(in srgb, var(--accent) 38%, transparent);
-}
-
-/* A visitor to a project reads it. The box rests, and its words say why.  项目的访客可以读它。输入框静止着，它里面的字说明原因。 */
-.row.readonly {
-  box-shadow: none;
-  background: transparent;
-  border: 1px solid var(--hairline-strong);
-}
-
-.row.readonly .input,
-.row.readonly .icon-button {
-  cursor: default;
-}
-
-.row.readonly .icon-button {
-  opacity: 0.4;
-}
-
-.input {
-  display: block;
-  grid-column: 2;
-  grid-row: 1;
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
   width: 100%;
-  min-height: 2.5rem; /* one line, even before the script has measured it / 一行，即使脚本还没来得及测量 */
-  max-height: 10.5rem;
-  /* The box is 44px to hit, and the row is no taller than before: the extra 2px above and below is
-     padding that the negative margin gives back, so it sits inside the row's own padding.
-     输入框有 44px 可点，行没有变高：上下多出的 2px 是内边距，由负外边距抵消，落在行自己的内边距里。 */
-  margin: -0.125rem 0;
-  padding: calc(0.55rem + 0.125rem) 0.25rem;
-  border: 0;
-  border-radius: 0.5rem;
-  background: transparent;
-  font-size: max(1rem, 16px); /* below 16px iOS zooms the page when the field is focused / 低于 16px 时，iOS 会在输入框获得焦点时缩放页面 */
-  line-height: 1.45;
+  padding: var(--space-3) calc(var(--safe-right) + var(--gutter))
+    max(var(--space-6), calc(var(--safe-bottom) + var(--space-2))) calc(var(--safe-left) + var(--gutter));
+}
+
+.composer > .row,
+.recording {
+  width: min(100%, var(--reading));
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  transition: border-color var(--t-base), box-shadow var(--t-base);
+}
+
+.composer .row:focus-within {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 2px var(--accent-soft), var(--shadow-2);
+}
+
+.composer .input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 3.25rem;
+  max-height: min(10.5rem, 28cqh);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  overflow: auto;
   resize: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  caret-color: var(--accent);
+  font-size: max(16px, var(--fs-body));
+  line-height: 1.55;
+  overscroll-behavior: contain;
 }
 
-.input:focus {
-  outline: none;
+.composer .input:focus { outline: 0; }
+.chat :is(input, textarea)::placeholder,
+.pair input::placeholder { color: var(--ink-2); opacity: 1; }
+
+.composer .row.readonly {
+  border-color: var(--hairline);
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+  box-shadow: none;
 }
 
-.input::placeholder {
-  color: var(--ink-3);
+.row.readonly .input { opacity: 1; }
+.row.readonly .composer-tools,
+.chat-empty .composer .assignment-shortcuts { display: none; }
+
+.composer-tools,
+.row-actions,
+.assignment-shortcuts,
+.recording {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.row-actions { flex: none; margin-left: auto; }
+
+.icon-button.send {
+  flex: none;
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+  border-radius: var(--r-l);
+}
+
+.icon-button.send:disabled {
+  background: var(--surface-2);
+  color: var(--ink-2);
   opacity: 1;
 }
 
-.row .attach {
-  grid-column: 1;
-  grid-row: 1;
-}
-
-.composer-tools {
-  display: contents;
-}
-
-.row-actions {
-  position: relative;
-  display: grid;
-  grid-column: 3;
-  grid-row: 1;
-  place-items: center;
-  width: 2.5rem;
-  height: 2.5rem;
-}
-
-.row-actions > .icon-button {
-  grid-area: 1 / 1;
-}
-
-.icon-button.send {
-  display: grid;
-  padding: 0;
-  min-height: 0;
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-
-.icon-button.send[hidden],
-.icon-button.mic[hidden] {
-  display: grid !important;
-  opacity: 0;
-  pointer-events: none;
-  transform: scale(0.5);
-  visibility: hidden;
-  transition: transform var(--t-base) var(--ease-ios), opacity var(--t-fast), visibility 0s linear var(--t-base);
-}
-
-.icon-button.send,
-.icon-button.mic {
-  transition: transform var(--t-slow) var(--spring), opacity var(--t-base), background-color var(--t-fast);
-}
-
-.icon-button.mic {
-  color: var(--ink-2);
-}
-
-.composer-prompt {
-  display: none;
-}
-
-.assignment-shortcuts:not([hidden]) {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0 0.2rem;
-}
+.icon-button.mic { color: var(--ink); }
 
 .assignment-start {
-  position: relative;
-  background: transparent;
-  border: 0;
-  border-radius: var(--r-pill);
-  cursor: pointer;
   display: inline-flex;
-  justify-content: center;
   align-items: center;
-  gap: 0.4rem;
+  justify-content: center;
+  gap: var(--space-2);
   min-width: var(--control-h);
   min-height: var(--control-h);
-  padding: 0 0.85rem;
-  color: var(--accent);
-  font-size: var(--fs-footnote);
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  border-radius: var(--r-m);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-label);
   font-weight: var(--w-medium);
-  isolation: isolate;
+  line-height: 1.35;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  transition: color var(--t-fast), background-color var(--t-fast);
 }
 
-.assignment-start::before {
-  position: absolute;
-  z-index: -1;
-  inset: 0.3rem 0;
-  border-radius: var(--r-pill);
-  background: var(--glass-strong);
-  box-shadow: var(--shadow-1);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  content: "";
-}
-
-.assignment-start:active::before,
-.assignment-start:hover::before {
-  background: var(--accent-soft);
-}
-
-.assignment-start .product-icon {
-  width: 1rem;
-  height: 1rem;
-}
-
+.assignment-start:is(:active, :hover):not(:disabled) { background: var(--hover); color: var(--ink); }
+.assignment-start:disabled { opacity: 0.6; }
+.assignment-start .product-icon { width: 1.125rem; height: 1.125rem; }
 
 .chips {
   display: flex;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-  padding: 0.25rem 0.25rem 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2);
+  overflow: auto hidden;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
 }
 
 .chip {
   position: relative;
+  display: inline-flex;
   flex: none;
   width: 4.5rem;
   height: 4.5rem;
-  animation: pop-in var(--t-slow) var(--spring) both;
+  align-items: end;
 }
 
 .chip img {
-  width: 100%;
-  height: 100%;
-  border-radius: var(--r-m);
-  box-shadow: inset 0 0 0 0.5px var(--hairline);
+  width: 4rem;
+  height: 4rem;
+  border-radius: var(--r-s);
   object-fit: cover;
 }
 
 .chip-remove {
   position: absolute;
-  top: -0.25rem;
-  right: -0.25rem;
-  display: grid;
-  place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  padding: 0;
-  border: 2px solid var(--canvas);
+  top: -3px;
+  right: -3px;
+  display: flex;
+  justify-content: flex-end;
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 3px;
+  border: 0;
+  background: transparent;
+}
+
+.chip-remove .icon {
+  width: 1.375rem;
+  height: 1.375rem;
+  padding: var(--space-1);
   border-radius: 50%;
   background: var(--ink);
   color: var(--canvas);
 }
 
-.chip-remove::after {
-  content: "";
-  position: absolute;
-  inset: -0.6rem;
-}
-
-.chip-remove .icon {
-  width: 0.7rem;
-  height: 0.7rem;
-  stroke-width: 3;
-}
-
 .hints {
+  position: absolute;
+  bottom: calc(100% - var(--space-1));
+  z-index: 2;
   display: grid;
-  margin-bottom: 0.5rem;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(var(--reading), calc(100% - 2 * var(--gutter) - var(--safe-left) - var(--safe-right)));
+  max-height: min(17rem, 36cqh);
+  overflow: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--hairline);
   border-radius: var(--r-l);
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--shadow-2);
-  overflow: hidden;
-  animation: pop-in var(--t-base) var(--ease-out) both;
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  overscroll-behavior: contain;
 }
 
-.hint {
-  display: flex;
-  gap: 0.75rem;
-  align-items: baseline;
-  padding: 0.7rem 1rem;
-  border: 0;
-  border-bottom: 0.5px solid var(--hairline);
-  background: none;
-  text-align: left;
-}
-
-.hint:last-child {
-  border-bottom: 0;
-}
-
-.hint:active {
-  background: var(--surface-2);
-}
-
-.hint b {
-  color: var(--accent);
-  font: 500 0.875rem var(--mono);
-}
-
-.hint span {
-  color: var(--ink-2);
-  font-size: var(--fs-subhead);
-}
-
-.recording {
+.hints .hint {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  min-height: 3rem;
-  padding: 0.25rem;
-  border-radius: 1.6rem;
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: var(--shadow-2);
+  gap: var(--space-3);
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--r-m);
+  background: transparent;
+  text-align: left;
+  font-size: var(--fs-label);
 }
 
-.recording .discard {
-  color: var(--ink-2);
+.hints .hint b { min-width: 5rem; font: var(--w-medium) var(--fs-label)/1.4 var(--mono); }
+.hints .hint span { overflow-wrap: anywhere; }
+.hints .hint:hover { background: var(--hover); }
+.hints .hint[aria-selected="true"] { background: var(--accent-soft); color: var(--accent-strong); }
+.recording { justify-content: space-between; }
+.rec-dot { width: 0.625rem; height: 0.625rem; border-radius: 50%; background: var(--danger); }
+.rec-clock { flex: 1; padding-left: var(--space-2); font-variant-numeric: tabular-nums; }
+
+@container conversation (min-height: 32rem) {
+  .chat-empty .hints { max-height: clamp(4rem, calc(50cqh - 12rem), 17rem); }
 }
 
-.rec-dot {
-  width: 0.75rem;
-  height: 0.75rem;
-  border-radius: 50%;
-  background: var(--danger);
-  animation: pulse 1s ease-in-out infinite;
+@container conversation (max-width: 32rem) {
+  .composer {
+    padding: var(--space-2) calc(var(--safe-right) + var(--space-3))
+      max(var(--space-3), var(--safe-bottom)) calc(var(--safe-left) + var(--space-3));
+  }
+  .composer .input { padding-inline: var(--space-2); min-height: 2.875rem; }
+  .assignment-start { gap: var(--space-1); padding-inline: var(--space-2); font-size: var(--fs-footnote); }
+  .assignment-start .product-icon { width: 1rem; height: 1rem; }
 }
 
-.rec-clock {
-  flex: 1;
-  font: 500 var(--fs-subhead) var(--mono);
-  font-variant-numeric: tabular-nums;
+@container conversation (max-width: 23rem) {
+  .composer-tools, .assignment-shortcuts { gap: 0; }
+  .assignment-start .product-icon { display: none; }
+  .assignment-start { padding-inline: var(--space-1); }
+}
+
+@container conversation (max-height: 30rem) {
+  .composer { gap: var(--space-1); padding-block: var(--space-1) max(var(--safe-bottom), var(--space-1)); }
+  .composer .row { padding: var(--space-1); }
+  .composer .input { min-height: 2.5rem; max-height: 24cqh; padding-block: var(--space-1); }
+  .composer .assistant-shortcuts { display: none; }
+  .chat-empty .composer .assignment-shortcuts:not([hidden]) { display: flex; }
+  .chat-view:has(.history-search:not([hidden])) .composer { display: none; }
+  .chip, .chip img { width: 3rem; height: 3rem; }
 }
 
 /* ---- toasts ---------------------------------------------------------------------------------------- */
@@ -1789,10 +1415,9 @@ body {
   gap: 0.6rem;
   max-width: min(92vw, 28rem);
   padding: 0.6rem 1.1rem;
-  border-radius: var(--r-pill);
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  border-radius: var(--r-m);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
   color: var(--ink);
   font-size: var(--fs-subhead);
   font-weight: var(--w-medium);
@@ -1802,15 +1427,6 @@ body {
   animation: drop-in var(--t-slow) var(--ease-out) both;
 }
 
-.toast::before {
-  content: "";
-  flex: none;
-  width: 0.45rem;
-  height: 0.45rem;
-  border-radius: 50%;
-  background: var(--leaf);
-}
-
 .toast.leaving {
   animation: drop-out var(--t-base) var(--ease-ios) both;
 }
@@ -1818,10 +1434,6 @@ body {
 .toast.error {
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-.toast.error::before {
-  background: var(--danger);
 }
 
 /* ---- sheets and pictures -------------------------------------------------------------------------- */
@@ -1856,7 +1468,7 @@ dialog.closing::backdrop {
   background: var(--canvas);
   box-shadow: var(--shadow-3);
   overflow: hidden;
-  animation: sheet-in 440ms var(--ease-ios) backwards;
+  animation: sheet-in var(--t-slow) var(--ease-ios) backwards;
 }
 
 .sheet[open] {
@@ -1873,7 +1485,7 @@ dialog.closing::backdrop {
   .sheet {
     margin: auto;
     border-radius: var(--r-xl);
-    animation: dialog-in 440ms var(--spring) backwards;
+    animation: dialog-in var(--t-slow) var(--spring) backwards;
   }
 
   .sheet.closing {
@@ -1925,8 +1537,10 @@ dialog.closing::backdrop {
   padding: 0.65rem 0.8rem;
   color: var(--ink);
   font: inherit;
+  font-size: max(16px, var(--fs-body));
   font-weight: var(--w-regular);
-  border: 0;
+  min-height: var(--control-h);
+  border: 1px solid var(--hairline-strong);
   border-radius: var(--r-m);
   background: var(--surface);
 }
@@ -1948,12 +1562,13 @@ dialog.closing::backdrop {
 }
 
 .assignment-sheet form button {
+  min-height: var(--control-h);
   border: 0;
   background: var(--surface);
   cursor: pointer;
   justify-self: start;
   padding: 0.45rem var(--control-pad);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-m);
   color: var(--accent);
   font-size: var(--fs-subhead);
   font-weight: var(--w-medium);
@@ -2037,6 +1652,7 @@ dialog.closing::backdrop {
 
 .group > button {
   display: block;
+  min-height: var(--control-h);
   width: 100%;
   border-left: 0;
   border-right: 0;
@@ -2094,7 +1710,7 @@ dialog.closing::backdrop {
   grid-auto-columns: 1fr;
   margin: 0.75rem 0;
   padding: 3px;
-  border-radius: var(--r-pill);
+  border-radius: var(--r-m);
   background: var(--surface-2);
 }
 
@@ -2105,7 +1721,7 @@ dialog.closing::backdrop {
   bottom: 3px;
   left: 3px;
   width: calc((100% - 6px) / var(--n, 3));
-  border-radius: var(--r-pill);
+  border-radius: var(--r-s);
   background: var(--surface);
   box-shadow: var(--shadow-1);
   transform: translateX(calc(var(--i, 0) * 100%));
@@ -2114,7 +1730,7 @@ dialog.closing::backdrop {
 
 .segments button {
   position: relative;
-  min-height: 2.25rem;
+  min-height: var(--control-h);
   border: 0;
   background: transparent;
   font-size: var(--fs-subhead);
@@ -2135,7 +1751,9 @@ dialog.closing::backdrop {
 }
 
 .settings-link {
-  display: block;
+  display: flex;
+  align-items: center;
+  min-height: var(--control-h);
   margin: 0.5rem 0 1rem;
   color: var(--accent);
   font-size: var(--fs-subhead);
@@ -2171,154 +1789,165 @@ dialog.closing::backdrop {
   box-shadow: var(--shadow-2);
 }
 
-/* ---- the sign-in page ------------------------------------------------------------------------------ */
-/* ---- 登录页面 ---- */
+/* Pairing. Only the signed-out entry loads the decorative illustration.
+   仅未登录的配对入口加载装饰插图。 */
 .pair {
-  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
-  max-width: 34rem;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-5);
+  width: 100%;
   min-height: 100%;
-  margin: 0 auto;
-  padding: calc(var(--safe-top) + 9vh) 1.5rem calc(var(--safe-bottom) + 2rem);
-  font-family: var(--font);
-}
-
-.pair > * {
-  animation: arrive var(--t-slow) var(--ease-out) both;
-}
-
-.pair > :nth-child(2) { animation-delay: 40ms; }
-.pair > :nth-child(3) { animation-delay: 80ms; }
-.pair > :nth-child(4) { animation-delay: 120ms; }
-.pair > :nth-child(5) { animation-delay: 160ms; }
-.pair > :nth-child(6) { animation-delay: 200ms; }
-.pair > :nth-child(n + 7) { animation-delay: 240ms; }
-
-.pair::before {
-  /* a soft glow behind the mark, the only decoration on the page / 标记后面一团柔和的光，是页面上唯一的装饰 */
-  content: "";
-  position: absolute;
-  inset: -4rem -2rem auto;
-  z-index: -1;
-  height: 22rem;
-  background: radial-gradient(closest-side at 30% 42%, var(--halo), transparent);
-  filter: blur(18px);
-  pointer-events: none;
-}
-
-.pair .pair-brand-mark {
-  --mark-size: 4.5rem;
-  margin-bottom: 0.5rem;
+  margin-inline: auto;
+  padding: calc(var(--safe-top) + var(--space-6)) calc(var(--safe-right) + var(--space-6))
+    calc(var(--safe-bottom) + var(--space-6)) calc(var(--safe-left) + var(--space-6));
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .pair h1 {
   margin: 0;
-  font-size: var(--fs-display);
+  font-size: clamp(1.625rem, 3vw, 2rem);
   font-weight: var(--w-strong);
-  line-height: 1.2;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
 }
+
+.pair-start {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(20rem, 24rem);
+  grid-template-rows: auto 1fr;
+  column-gap: clamp(3rem, 8vw, 8rem);
+  max-width: 70rem;
+  padding: calc(var(--safe-top) + clamp(2rem, 6vh, 4rem)) calc(var(--safe-right) + 3rem)
+    calc(var(--safe-bottom) + clamp(4rem, 11vh, 7rem)) calc(var(--safe-left) + 3rem);
+  text-align: left;
+}
+
+.pair-wordmark {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--ink);
+  font-size: var(--fs-title2);
+}
+
+.pair .pair-brand-mark { --mark-size: 2.375rem; }
+.pair-wordmark strong { font-weight: var(--w-strong); }
+
+.pair-art {
+  display: block;
+  justify-self: center;
+  width: min(100%, 22.5rem);
+  aspect-ratio: 1;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+}
+
+.pair-login { width: 100%; min-width: 0; }
+.pair-start:has(.pair-art[hidden]) { grid-template-columns: minmax(0, 24rem); }
 
 .lede {
   margin: 0;
   color: var(--ink-2);
-  font-size: var(--fs-chat);
+  font-size: var(--fs-subhead);
   line-height: 1.65;
 }
 
-.steps {
-  display: grid;
-  gap: 0.6rem;
-  margin: 0.25rem 0;
-  padding-left: 1.4em;
-  color: var(--ink-2);
-  font-size: var(--fs-subhead);
-  line-height: 1.6;
-}
+.pair-login .lede { margin-block: var(--space-3) var(--space-6); }
+.pair-form { display: grid; gap: var(--space-3); }
 
-.steps li::marker {
-  color: var(--accent);
-  font-weight: var(--w-medium);
-}
-
-.steps code,
-.pair code {
-  padding: 0.12em 0.45em;
-  border-radius: var(--r-xs);
-  background: var(--surface-2);
-  font-size: 0.88em;
-}
-
-.pair-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1.1rem;
-  margin-top: 0.25rem;
-  font-size: var(--fs-subhead);
-}
-
-.pair-options a {
-  color: var(--accent);
-  text-underline-offset: 4px;
-}
-
-.pair details {
-  color: var(--ink-2);
-  font-size: var(--fs-subhead);
-  line-height: 1.7;
-}
-
-.pair summary {
-  min-height: 2.25rem;
-  cursor: pointer;
-}
-
-.pair-form {
-  display: grid;
-  gap: 0.75rem;
-  margin-top: 0.5rem;
-  padding: 1rem;
-  border-radius: var(--r-l);
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
+.pair-form input,
+.pair-form .primary {
+  width: 100%;
+  min-height: 3rem;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--r-m);
+  font-size: max(16px, var(--fs-body));
 }
 
 .pair-form input {
-  width: 100%;
-  min-height: var(--control-h);
-  padding: 0 1rem;
-  border: 0;
-  border-radius: var(--r-m);
-  background: var(--surface-2);
-  font-size: max(1rem, 16px);
+  min-width: 0;
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface);
 }
 
 .pair-form input:focus {
-  outline: 1.5px solid color-mix(in srgb, var(--accent) 50%, transparent);
-  outline-offset: 0;
+  border-color: var(--focus);
+  outline: 2px solid var(--accent-soft);
 }
 
-.form-error {
-  min-height: 1.4em;
-  margin: 0;
-  color: var(--danger);
-  font-size: var(--fs-subhead);
-}
+.pair-form input[aria-invalid="true"] { border-color: var(--danger); }
+.form-error { margin: var(--space-3) 0 0; color: var(--danger); font-size: var(--fs-label); }
+.form-error:empty { display: none; }
 
 .fine-print {
-  margin: 0.5rem 0 0;
-  color: var(--ink-3);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+  color: var(--ink-2);
   font-size: var(--fs-footnote);
-  line-height: 1.6;
 }
 
-/* ---- motion ---------------------------------------------------------------------------------------- */
-@keyframes bubble-in {
-  from {
-    opacity: 0;
-    transform: translateY(0.4rem) scale(0.95);
+.fine-print .icon { width: 1rem; height: 1rem; }
+.pair-options {
+  margin-top: var(--space-6);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.pair-options a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  color: var(--accent);
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+  text-decoration: none;
+}
+
+.pair-options a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pair-options .icon { width: 1.125rem; height: 1.125rem; }
+.pair details { color: var(--ink-2); font-size: var(--fs-label); }
+.pair summary {
+  min-height: var(--control-h);
+  padding-block: var(--space-3);
+  cursor: pointer;
+}
+.pair details p { margin: 0; line-height: 1.75; }
+.pair code { color: var(--ink); padding: 0.15em 0.35em; border-radius: var(--r-xs); background: var(--surface-2); }
+
+@media (max-width: 820px) {
+  .pair-start {
+    grid-template-columns: minmax(0, 24rem);
+    grid-template-rows: auto 1fr auto 1fr;
+    gap: var(--space-3);
+    padding: calc(var(--safe-top) + var(--space-6)) calc(var(--safe-right) + var(--space-6))
+      calc(var(--safe-bottom) + var(--space-6)) calc(var(--safe-left) + var(--space-6));
   }
+  .pair-art { align-self: end; width: min(18dvh, 10rem); }
+  .pair-login { grid-row: 3; }
+  .pair .pair-brand-mark { --mark-size: 2rem; }
+  .pair-wordmark { gap: var(--space-2); font-size: var(--fs-title3); }
+  .pair-login .lede { margin-block: var(--space-2) var(--space-5); }
+  .pair-login h1 { font-size: 1.625rem; }
+}
+
+@media (max-height: 680px) and (max-width: 820px), (max-height: 520px) {
+  .pair-art { display: none; }
+  .pair-start {
+    grid-template-columns: minmax(0, 24rem);
+    grid-template-rows: auto auto;
+    row-gap: var(--space-6);
+    padding-block: calc(var(--safe-top) + var(--space-4)) calc(var(--safe-bottom) + var(--space-3));
+  }
+  .pair-login { grid-row: 2; }
+  .pair-options { margin-top: var(--space-4); }
 }
 
 @keyframes pop-in {
@@ -2331,7 +1960,7 @@ dialog.closing::backdrop {
 @keyframes drop-in {
   from {
     opacity: 0;
-    transform: translate(var(--drop-x, 0), -0.6rem) scale(0.97);
+    transform: translateY(-0.5rem);
   }
 }
 
@@ -2387,12 +2016,6 @@ dialog.closing::backdrop {
   }
 }
 
-@keyframes pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-
 @keyframes flash {
   0%,
   60% {
@@ -2400,37 +2023,9 @@ dialog.closing::backdrop {
   }
 }
 
-.banner,
-.update {
-  --drop-x: -50%;
-}
-
-/* ---- a narrow screen: the same page with less air ----------------------------------------------------- */
-/* ---- 窄屏：同一个页面，留白更少 ---- */
-@media (max-width: 600px) {
-  .chat {
-    --avatar: 1.75rem;
-    --bubble-r: 1.125rem;
-  }
-
-  .turn.agent,
-  .turn.other {
-    column-gap: 0.5rem;
-  }
-
-  .turn .avatar .product-mark {
-    --mark-size: 1.2rem;
-  }
-
-  .turn.agent .body,
-  .turn.other .body {
-    padding: 0.65rem 0.9rem;
-  }
-
-  .turn.mine .body {
-    max-width: 88%;
-    padding: 0.55rem 0.9rem;
-  }
+@media (forced-colors: active) {
+  .chat-tab[aria-selected="true"] { border-bottom: 2px solid Highlight; }
+  .row, .hints .hint[aria-selected="true"], .turn.mine .body { border: 1px solid ButtonText; }
 }
 
 @media (max-width: 340px) {

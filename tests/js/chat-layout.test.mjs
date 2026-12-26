@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FakeElement, elements, find } from "./fake_dom.mjs";
-import { DOCK_MIN_PX, createChatLayout } from "../../src/personal_agent/channels/web/static/chat-layout.js";
+import { DOCK_MIN_PX, createChatLayout, createConversationSearch, recentQuestions } from "../../src/personal_agent/channels/web/static/chat-layout.js";
 
 class Element extends FakeElement {
-  constructor(tag) { super(tag); this.dataset = {}; this.hidden = false; this.inert = false; this.tabIndex = 0; this.id = ""; }
+  constructor(tag) { super(tag); this.dataset = {}; this.hidden = false; this.inert = false; this.tabIndex = 0; this.id = ""; this.value = ""; }
+  get childNodes() { return this.children; }
+  select() { this.selected = true; }
   removeAttribute(name) { this.attrs.delete(name); }
   contains(other) { return other === this || elements(this).includes(other); }
   focus() { this.ownerDocument.activeElement = this; }
@@ -221,4 +223,152 @@ test("a value it did not write is not taken for a choice", () => {
   const p = page({ stored: "banana" });
   p.layout.resize(1200); p.layout.update(busy);
   assert.equal(p.layout.open, true);
+});
+
+test("keyboard tab navigation leaves active input composition and handled keys alone", () => {
+  const { layout } = page();
+  layout.resize(390);
+  layout.update(busy);
+  for (const data of [{ isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
+    press(layout.tabs, "keydown", { key: "ArrowRight", ...data });
+    assert.equal(layout.view, "chat");
+  }
+});
+
+function historyPage(load = async () => true) {
+  const { document, memory } = page();
+  const highlights = new Map(), rows = [], jumps = [];
+  document.defaultView.CSS = { highlights };
+  document.defaultView.Highlight = class { constructor(range) { this.range = range; } };
+  document.createRange = () => ({
+    setStart(node, offset) { this.start = [node.textContent, offset]; },
+    setEnd(node, offset) { this.end = [node.textContent, offset]; },
+  });
+  const make = (name, text = "", cls = "") => {
+    const node = document.createElement(name);
+    node.value = ""; node.textContent = text; node.className = cls;
+    return node;
+  };
+  const row = (id, ...content) => {
+    const node = make("article"), body = make("div", "", "body");
+    node.isConnected = true;
+    node.querySelector = selector => selector === ".body" ? body : null;
+    node.classList = new Set();
+    node.classList.remove = node.classList.delete;
+    body.append(...content);
+    node.append(body, make("span", "不应检索的时间戳", "meta"));
+    rows.push({ id, node });
+    return node;
+  };
+  const session = { document, memory, highlights, rows, jumps, make, row, more: true };
+  const search = createConversationSearch({
+    document, rows: () => rows, hasMore: () => session.more,
+    loadMore: () => load(session), locate: (...args) => jumps.push(args),
+  });
+  const [field, previous, next, close] = search.element.children;
+  const [count, older] = search.element.children.at(-1).children;
+  const query = text => { field.value = text; press(field, "input"); };
+  const key = (key, data = {}) => press(search.element, "keydown", { key, target: field, ...data });
+  const origin = make("button");
+  search.open(origin);
+  return { ...session, search, field, previous, next, close, count, older, query, key, origin };
+}
+
+test("find stays in visible message text and reaches a match across inline formatting", () => {
+  const h = historyPage(), { make } = h;
+  const hidden = make("p", "隐藏段落"); hidden.hidden = true;
+  const link = make("a", "网页"); link.setAttribute("href", "https://secret.invalid");
+  const newest = h.row(7, "开头", make("strong", "核对"), "清单和核对清单", link,
+    make("button", "复制代码"), hidden, make("div", "待审批", "approval"), make("section", "文档名", "artifact"));
+  const oldest = h.row(3, "请核对清单");
+  assert.equal(h.document.activeElement, h.field);
+  for (const text of ["隐藏段落", "复制代码", "secret.invalid", "不应检索", "待审批", "文档名"]) {
+    h.query(text);
+    assert.equal(h.jumps.length, 0);
+    assert.match(h.count.textContent, /未找到/);
+  }
+  h.query("核对清单");
+  assert.equal(h.count.textContent, "第 1 条，共 2 条");
+  assert.equal(h.jumps[0][0], newest);
+  assert.deepEqual(h.highlights.get("conversation-match").range.start, ["核对", 0]);
+  assert.deepEqual(h.jumps[0][2].end, ["清单和核对清单", 2]);
+  for (const flag of [{ keyCode: 229 }, { isComposing: true }, { repeat: true }, { defaultPrevented: true }]) h.key("Enter", flag);
+  assert.equal(h.jumps.length, 1);
+  h.key("Enter");
+  assert.equal(h.jumps.at(-1)[0], oldest);
+  h.key("Enter", { shiftKey: true });
+  assert.equal(h.jumps.at(-1)[0], newest);
+  press(h.previous);
+  assert.ok(oldest.classList.has("search-match"));
+  press(h.next);
+  assert.ok(newest.classList.has("search-match"));
+  h.key("Escape");
+  assert.equal(h.jumps.at(-1)[1], true);
+  assert.equal(h.field.value, "");
+  assert.equal(h.highlights.size, 0);
+  assert.ok(!newest.classList.has("search-match"));
+  assert.equal(h.search.element.hidden, true);
+  assert.equal(h.memory.size, 0);
+});
+
+test("earlier history is explicit and a late page cannot steal a new search or a closed view", async () => {
+  let finish, calls = 0;
+  const h = historyPage(() => { calls++; return new Promise(resolve => { finish = resolve; }); });
+  const first = h.row(6, "Project notes");
+  h.query("project");
+  assert.equal(calls, 0);
+  const page1 = press(h.older);
+  await press(h.older);
+  assert.equal(calls, 1);
+  const second = h.row(2, "PROJECT minutes");
+  finish(true);
+  await page1;
+  assert.equal(h.jumps.at(-1)[0], second);
+  const page2 = press(h.older);
+  h.query("notes");
+  h.row(1, "More notes");
+  finish(true); await page2;
+  assert.equal(h.jumps.at(-1)[0], first);
+  const page3 = press(h.older);
+  h.search.destroy();
+  finish(true); await page3;
+  press(h.next);
+  h.search.open(h.origin);
+  assert.equal(h.jumps.length, 3);
+  assert.equal(h.highlights.size, 0);
+  assert.equal(h.search.element.hidden, true);
+  assert.equal(h.count.textContent, "");
+});
+
+test("failed history lookup is retryable in place and restores the trigger without a hit", async () => {
+  const h = historyPage(async () => false);
+  h.query("missing");
+  await press(h.older);
+  assert.equal(h.older.disabled, false);
+  assert.match(h.count.textContent, /重试/);
+  press(h.close);
+  assert.equal(h.document.activeElement, h.origin);
+});
+
+test("recent questions require an explicit author, a known message shape and plain prose", () => {
+  const store = { principalId: "alice", order: [], turns: new Map() };
+  const push = (text, meta = {}, fields = {}) => {
+    const id = store.order.push(store.order.length + 1);
+    store.turns.set(id, { id, text, direction: "in", kind: "message", channel: "web",
+      meta: { principal_id: "alice", ...meta }, ...fields });
+  };
+  for (let i = 1; i <= 6; i++) push("行程 " + i, { membership_version: 1, principal_version: 2, client_request_id: "web-" + i });
+  push("  分工   与日程  ");
+  push("需要按周梳理的项目准备工作和主持人及记录人确认的事项清单请再复核一遍");
+  for (const text of ["/approve 1", "密钥", "配对码", "PIN 2345", "API key", "SECRET", "123456", "ab1234567890abcdef",
+    "https://private.invalid", "private.invalid", "138 1234 5678", "恢复码小写", "多行\n不显示", "正文".repeat(150)]) push(text);
+  for (const meta of [{ principal_id: "bob" }, { principal_id: "" }, { voice: true }, { forwarded: true },
+    { attachments: [{}] }, { hidden: true }, { unknown: "other" }]) push("不可见", meta);
+  for (const fields of [{ direction: "out" }, { channel: "telegram" }, { hidden: true }, { private: true }, { meta: null }, { kind: "notice" }, { approvals: [{}] }]) push("不可见", {}, fields);
+  assert.deepEqual(recentQuestions(store, "bob"), []);
+  const labels = recentQuestions(store, "alice");
+  assert.deepEqual(labels.map(row => row.id), [8, 7, 6, 5, 4]);
+  assert.match(labels[0].label, /…$/);
+  assert.equal(labels[1].label, "分工 与日程");
+  assert.equal(JSON.stringify(labels).includes("web-"), false);
 });

@@ -5,7 +5,7 @@
  */
 export type Role = "owner" | "member" | "viewer";
 export interface Principal { id: string; display_name: string; is_admin: boolean; authz_version?: number; }
-export interface Space { id: string; name: string; kind: "personal" | "project"; }
+export interface Space { id: string; name: string; kind: "personal" | "project"; owner_id?: string; }
 export interface IdentityResponse { principal: Principal; spaces: Space[]; space_id: string; role: Role; }
 export interface Member { principal_id: string; display_name: string; role: Role; version: number; }
 export interface OneTimeCode { code: string; expires_at: number; }
@@ -52,7 +52,7 @@ export interface VaultNote {
 export interface VaultNoteWrite { path: string; text: string; mode: "create" | "replace" | "append"; rev?: string; }
 export interface VaultVersion { id: number; action: string; actor: string; created_at: number; restorable: boolean; text: string; truncated: boolean; }
 export interface VaultIssue { kind: string; path: string; detail: string; }
-export interface ApiOptions { method?: "GET" | "POST"; body?: object; }
+export interface ApiOptions { method?: "GET" | "POST"; body?: object; signal?: AbortSignal; }
 
 export interface ApiResponses {
   "/api/v3/me": IdentityResponse;
@@ -69,5 +69,6 @@ export interface ApiResponses {
   "/api/v3/vault/notes": { folder: string; query: string; folders: VaultFolder[]; notes: VaultEntry[] };
   "/api/v3/vault/note": { note: VaultNote; notice: string };
   "/api/v3/vault/history": { path: string; versions: VaultVersion[] };
+  "/api/v3/vault/restore": { path: string };
   "/api/v3/vault/lint": { issues: VaultIssue[]; counts: Record<string, number> };
 }

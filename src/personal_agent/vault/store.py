@@ -35,7 +35,7 @@ import stat
 import tempfile
 import threading
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -496,6 +496,8 @@ class Vault:
         rev: str | None = None,
         heading: str = "",
         origin: str | None = None,
+        log_change: bool = True,
+        before_save: Callable[[str | None, str], None] | None = None,
     ) -> Written:
         """Make or change one note.
 
@@ -504,11 +506,16 @@ class Vault:
         needs `rev`, the revision that was read, so that a change made in Obsidian meanwhile is
         never lost silently.
 
+        A caller authorised for just one file can disable the separate wiki log and
+        recheck the exact change under the write lock before any history or file write.
+
         创建或修改一条笔记。
 
         `create` 在笔记已存在时失败。`append` 加到末尾（或者加到叫 `heading` 的那一节的末尾）。
         `section` 替换那一节。`replace` 重写整条笔记，并且需要 `rev`，也就是读到的那个修订版本，这样
         期间在 Obsidian 里做的改动，绝不会悄悄丢失。
+
+        只获准写入单个文件时，可关闭另写的日志，并在写锁内、记录历史前复核这次变更。
         """
         if mode not in ("create", "append", "section", "replace"):
             raise VaultError("mode 只能是 create、append、section 或 replace。")
@@ -552,8 +559,10 @@ class Vault:
             if new == old:
                 return Written(path, revision(new), False, None, "内容没有变化。")
             self._check_text(new, Actor.SYSTEM)
+            if before_save is not None:
+                before_save(old, new)
             result = self._save(path, mode, actor, run_id, old, new, history=True)
-            if path.startswith(("wiki/", "raw/")):
+            if log_change and path.startswith(("wiki/", "raw/")):
                 try:
                     self.note_change(path, "新增" if old is None else "改了", actor)
                 except (VaultError, OSError):

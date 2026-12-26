@@ -23,7 +23,7 @@ function plain(nodes) {
     .join("");
 }
 
-function inlineNodes(doc, nodes) {
+function inlineNodes(doc, nodes, plainLinks) {
   const out = [];
   for (const node of nodes) {
     switch (node.t) {
@@ -42,11 +42,15 @@ function inlineNodes(doc, nodes) {
       case "strong":
       case "em":
       case "del":
-        out.push(el(doc, node.t, "", ...inlineNodes(doc, node.kids)));
+        out.push(el(doc, node.t, "", ...inlineNodes(doc, node.kids, plainLinks)));
         break;
       case "link": {
+        if (plainLinks) {
+          out.push(text(doc, plain(node.kids)));
+          break;
+        }
         const href = safeUrl(node.href);
-        const kids = inlineNodes(doc, node.kids);
+        const kids = inlineNodes(doc, node.kids, plainLinks);
         if (href === null) {
           out.push(...kids);
           break;
@@ -67,6 +71,10 @@ function inlineNodes(doc, nodes) {
         break;
       }
       case "image": {
+        if (plainLinks) {
+          out.push(text(doc, node.alt || "图片"));
+          break;
+        }
         // never loaded: only said what it was, and where
         // 从不加载：只说明它是什么，和它在哪里
         const href = safeUrl(node.href);
@@ -90,21 +98,21 @@ function inlineNodes(doc, nodes) {
   return out;
 }
 
-function blockNodes(doc, blocks) {
+function blockNodes(doc, blocks, plainLinks) {
   const out = [];
   for (const block of blocks) {
     switch (block.type) {
       case "p":
-        out.push(el(doc, "p", "", ...inlineNodes(doc, block.inline)));
+        out.push(el(doc, "p", "", ...inlineNodes(doc, block.inline, plainLinks)));
         break;
       case "h":
-        out.push(el(doc, `h${Math.min(block.level + 1, 6)}`, "", ...inlineNodes(doc, block.inline)));
+        out.push(el(doc, `h${Math.min(block.level + 1, 6)}`, "", ...inlineNodes(doc, block.inline, plainLinks)));
         break;
       case "hr":
         out.push(el(doc, "hr"));
         break;
       case "quote":
-        out.push(el(doc, "blockquote", "", ...blockNodes(doc, block.blocks)));
+        out.push(el(doc, "blockquote", "", ...blockNodes(doc, block.blocks, plainLinks)));
         break;
       case "code": {
         const bar = el(doc, "div", "code-bar");
@@ -118,14 +126,17 @@ function blockNodes(doc, blocks) {
         bar.append(lang, copy);
         const code = el(doc, "code", "");
         code.textContent = block.text;
-        out.push(el(doc, "div", "code", bar, el(doc, "pre", "", code)));
+        const pre = el(doc, "pre", "", code);
+        pre.setAttribute("tabindex", "0");
+        pre.setAttribute("aria-label", "代码");
+        out.push(el(doc, "div", "code", bar, pre));
         break;
       }
       case "list": {
         const list = el(doc, block.ordered ? "ol" : "ul", "");
         if (block.ordered && block.start !== 1) list.setAttribute("start", String(block.start));
         for (const item of block.items) {
-          const li = el(doc, "li", item.task ? `task ${item.task}` : "", ...blockNodes(doc, item.blocks));
+          const li = el(doc, "li", item.task ? `task ${item.task}` : "", ...blockNodes(doc, item.blocks, plainLinks));
           if (item.task) li.setAttribute("data-task", item.task);
           list.append(li);
         }
@@ -135,19 +146,26 @@ function blockNodes(doc, blocks) {
       case "table": {
         const head = el(doc, "tr", "");
         block.head.forEach((cell, i) => {
-          const th = el(doc, "th", block.align[i] ? `al-${block.align[i]}` : "", ...inlineNodes(doc, cell));
+          const th = el(doc, "th", block.align[i] ? `al-${block.align[i]}` : "", ...inlineNodes(doc, cell, plainLinks));
+          th.setAttribute("scope", "col");
           head.append(th);
         });
         const body = el(doc, "tbody", "");
         for (const row of block.rows) {
           const tr = el(doc, "tr", "");
           row.forEach((cell, i) => {
-            tr.append(el(doc, "td", block.align[i] ? `al-${block.align[i]}` : "", ...inlineNodes(doc, cell)));
+            tr.append(el(doc, "td", block.align[i] ? `al-${block.align[i]}` : "", ...inlineNodes(doc, cell, plainLinks)));
           });
           body.append(tr);
         }
         const table = el(doc, "table", "", el(doc, "thead", "", head), body);
-        out.push(el(doc, "div", "table-wrap", table));
+        // Horizontal scrolling stays inside this focusable region, including on a narrow phone.
+        // 窄屏时横向滚动留在这个可聚焦的区域内。
+        const wrap = el(doc, "div", "table-wrap", table);
+        wrap.setAttribute("tabindex", "0");
+        wrap.setAttribute("role", "region");
+        wrap.setAttribute("aria-label", "数据表");
+        out.push(wrap);
         break;
       }
       case "cut": {
@@ -165,11 +183,13 @@ function blockNodes(doc, blocks) {
 
 /**
  * A fragment of `doc` showing `source`. Nothing in it can run, load or navigate on its own.
+ * In plainLinks mode, link labels and image alternatives are text and never produce a URL element.
  *
  * `doc` 的一个片段，显示 `source`。其中没有任何东西能自己运行、加载或导航。
+ * plainLinks 模式下，链接标题和图片替代文字均为文本，不构造带网址的元素。
  */
-export function renderMarkdown(doc, source) {
+export function renderMarkdown(doc, source, { plainLinks = false } = {}) {
   const fragment = doc.createDocumentFragment();
-  for (const node of blockNodes(doc, parseMarkdown(source))) fragment.append(node);
+  for (const node of blockNodes(doc, parseMarkdown(source), plainLinks)) fragment.append(node);
   return fragment;
 }

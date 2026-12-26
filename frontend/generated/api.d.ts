@@ -397,6 +397,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/obsidian": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Schema Only Endpoint */
+        get: operations["v3_obsidian_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/obsidian/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Schema Only Endpoint */
+        post: operations["v3_obsidian_query_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/obsidian/write": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Schema Only Endpoint */
+        post: operations["v3_obsidian_write_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/recover": {
         parameters: {
             query?: never;
@@ -1130,6 +1181,249 @@ export interface components {
              * @default
              */
             stdout: string;
+        };
+        /** ObsidianCheck */
+        ObsidianCheck: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "check";
+            /** Readable */
+            readable: boolean;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "remote";
+            /**
+             * Write
+             * @enum {string}
+             */
+            write: "off" | "ask";
+        };
+        /** ObsidianFolder */
+        ObsidianFolder: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "folder";
+            /** Path */
+            path: string;
+            /** Title */
+            title: string;
+        };
+        /** ObsidianNote */
+        ObsidianNote: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "read" | "daily";
+            /** Backlinks */
+            backlinks?: string[];
+            /** Links */
+            links?: string[];
+            /** Path */
+            path: string;
+            /** Rev */
+            rev: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "remote";
+            /** Tags */
+            tags?: string[];
+            /** Text */
+            text: string;
+            /** Title */
+            title: string;
+            /** Truncated */
+            truncated: boolean;
+            /** Writable */
+            writable: boolean;
+        };
+        /** ObsidianNoteItem */
+        ObsidianNoteItem: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "note";
+            /** Path */
+            path: string;
+            /**
+             * Snippet
+             * @default
+             */
+            snippet: string;
+            /** Title */
+            title: string;
+        };
+        /** ObsidianPage */
+        ObsidianPage: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "list" | "search" | "backlinks" | "tags" | "tasks";
+            /** Items */
+            items: (components["schemas"]["ObsidianFolder"] | components["schemas"]["ObsidianNoteItem"] | components["schemas"]["ObsidianTag"] | components["schemas"]["ObsidianTask"])[];
+            /** Next Offset */
+            next_offset: number | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "remote";
+            /** Truncated */
+            truncated: boolean;
+        };
+        /**
+         * ObsidianQuery
+         * @description Owner only. Search needs query. Read and backlinks need a note path.
+         *     Only list, search, backlinks, tags and tasks take pagination fields.
+         */
+        ObsidianQuery: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "check" | "list" | "search" | "read" | "backlinks" | "tags" | "tasks" | "daily";
+            /**
+             * Limit
+             * @default 20
+             */
+            limit: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Query
+             * @default
+             */
+            query: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "remote";
+        };
+        /** ObsidianQueryResult */
+        ObsidianQueryResult: components["schemas"]["ObsidianCheck"] | components["schemas"]["ObsidianPage"] | components["schemas"]["ObsidianNote"];
+        /** ObsidianReceipt */
+        ObsidianReceipt: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "create" | "append";
+            /** Created */
+            created: boolean;
+            /** Path */
+            path: string;
+            /** Rev */
+            rev: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "remote";
+        };
+        /** ObsidianSourceStatus */
+        ObsidianSourceStatus: {
+            /** Actions */
+            actions: ("check" | "list" | "search" | "read" | "backlinks" | "tags" | "tasks" | "daily")[];
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "remote";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "configured" | "disabled" | "unconfigured" | "incomplete";
+            /**
+             * Write
+             * @enum {string}
+             */
+            write: "off" | "ask";
+        };
+        /** ObsidianStatus */
+        ObsidianStatus: {
+            /** Sources */
+            sources: components["schemas"]["ObsidianSourceStatus"][];
+        };
+        /** ObsidianTag */
+        ObsidianTag: {
+            /** Count */
+            count: number;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "tag";
+            /** Title */
+            title: string;
+        };
+        /** ObsidianTask */
+        ObsidianTask: {
+            /** Done */
+            done: boolean;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "task";
+            /** Line */
+            line: number;
+            /** Path */
+            path: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * ObsidianWrite
+         * @description Owner only. Confirm one creation or append to the revision just read.
+         */
+        ObsidianWrite: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "create" | "append";
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Path */
+            path: string;
+            /**
+             * Rev
+             * @default
+             */
+            rev: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "local" | "remote";
+            /**
+             * Text
+             * @description At most 65536 UTF-8 bytes.
+             */
+            text: string;
         };
         /** OkResponse */
         OkResponse: {
@@ -3940,6 +4234,357 @@ export interface operations {
             };
             /** @description Internal Server Error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    v3_obsidian_status_get: {
+        parameters: {
+            query?: {
+                /** @description Only the instance owner's personal space. No other query parameters. */
+                space?: "personal-owner";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObsidianStatus"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    v3_obsidian_query_post: {
+        parameters: {
+            query?: {
+                /** @description Only the instance owner's personal space. No other query parameters. */
+                space?: "personal-owner";
+            };
+            header: {
+                "X-PA": "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObsidianQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObsidianQueryResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    v3_obsidian_write_post: {
+        parameters: {
+            query?: {
+                /** @description Only the instance owner's personal space. No other query parameters. */
+                space?: "personal-owner";
+            };
+            header: {
+                "X-PA": "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ObsidianWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObsidianReceipt"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway Timeout */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
