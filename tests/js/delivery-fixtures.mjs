@@ -78,6 +78,23 @@ export function taskSummary(task) {
 }
 
 export function routePreview(policy) {
+  if (policy.seats) {
+    return {
+      ...structuredClone(policy), as_of: 100, preview_id: "b".repeat(64), requires_human_approval: true, reasons: [], blocked_steps: {},
+      steps: policy.seats.map(({ id, role, agent_id }, index) => {
+        const pinned = agent_id !== "auto";
+        const depends_on = policy.task_kind === "swarm"
+          ? id === "synthesis" ? policy.seats.slice(0, index).map(seat => seat.id) : []
+          : index ? [policy.seats[index - 1].id] : [];
+        return {
+          id, role, pinned, depends_on, agent_id: pinned ? agent_id : `match-${id}`, agent_generation: 2,
+          agent_name: pinned ? `已指定助手 ${index + 1}` : `候选助手 ${index + 1}`,
+          agent_kind: "muse", cost: "included", contact: "recent", shared_environment: false,
+          wake_mode: "manual", warnings: role === "general" ? ["specialty_unconfirmed"] : [], fallback_reasons: [], fit: "declared",
+        };
+      }),
+    };
+  }
   const workflow = {
     research_synthesis_verify: ["research", "synthesis", "verify"],
     research_synthesis_review: ["research", "synthesis", "review"],
@@ -93,4 +110,63 @@ export function routePreview(policy) {
       warnings: [], fallback_reasons: [], fit: "declared",
     })),
   };
+}
+
+export function swarmTask({ self = false, count = 2, phase = "parallel", ...fields } = {}) {
+  const task = deliveryTask(phase === "awaiting_approval" ? phase : "awaiting_acceptance", {
+    id: "swarm-demo", space_id: "space-a", title: "校对每周数据", ...fields,
+  });
+  const seats = Array.from({ length: count }, (_, i) => ({
+    id: `member_${i + 1}`, agent_id: `agent-${i + 1}`, agent_name: ["每日研究", "独立检查"][i] || `校对 ${i + 1}`,
+    role: i === 0 ? "research" : "general", pinned: i === 0, stage: i === 0 ? "awaiting_acceptance" : "running",
+    waiting_for: i === 0 ? "acceptance" : "execution", next_action: i === 0 ? "review_result" : "wait", question_ids: [],
+  }));
+  const synthesis = self ? null : { id: "synthesis", agent_id: "final", agent_name: "报告汇总", role: "synthesis",
+    pinned: false, stage: "blocked", waiting_for: "dependencies", next_action: "wait", question_ids: [] };
+  const plan = phase === "awaiting_approval", ids = seats.map(seat => seat.id);
+  task.swarm = {
+    phase, members: seats, synthesis, running_step_ids: plan ? [] : ids.slice(1), received_step_ids: plan ? [] : ids.slice(0, 1),
+    accepted_step_ids: [], blocking_step_ids: ids, synthesis_unlocked: false, synthesis_ready: false,
+    blocked_reason: plan ? "approval_required" : "waiting_results",
+  };
+  task.steps = [...seats, ...(synthesis ? [synthesis] : [])].map((seat, index) => {
+    const step = deliveryTask(plan ? "awaiting_approval" : seat === synthesis ? "unclaimed" : seat.stage).steps[0];
+    if (plan) Object.assign(seat, { stage: "awaiting_approval", waiting_for: "approval", next_action: "approve" });
+    if (step.attempt) {
+      Object.assign(step.attempt, { id: `run-${index + 1}`, step_id: seat.id, agent_id: seat.agent_id, task_id: task.id });
+      step.current_attempt = step.attempt.id;
+    }
+    return { ...step, id: seat.id, agent_id: seat.agent_id, agent_name: seat.agent_name, depends_on: seat === synthesis ? ids : [],
+      delivery_stage: seat.stage, prompt: `原始任务 ${index + 1}`, acceptance: "原始验收标准" };
+  });
+  if (!plan) {
+    task.delivery.step_id = "member_1";
+    Object.assign(task.delivery.evidence[0], { step_id: "member_1", attempt_id: "run-1" });
+  }
+  return task;
+}
+
+/** The server's receipt contains the concrete connections and their generations, not the route policy. */
+export function assignmentReceipt(body, agents = []) {
+  const task = deliveryTask("awaiting_approval", {
+    id: "new-plan", request_id: body.client_request_id, title: body.title, actor_id: "alice",
+    space_id: "space-a", visibility: body.visibility,
+  });
+  const plan = routePreview(body.routing);
+  task.steps = body.steps.map((step, i) => {
+    const agent = agents.find(item => item.id === step.agent_id);
+    return { ...task.steps[0], ...structuredClone(step), agent_generation: plan.steps[i].agent_generation,
+      agent_name: agent?.name || plan.steps[i].agent_name, agent_kind: agent?.kind || plan.steps[i].agent_kind };
+  });
+  if (body.routing.task_kind === "swarm") {
+    const seats = task.steps.map((step, i) => ({
+      id: step.id, agent_id: step.agent_id, agent_name: step.agent_name, role: plan.steps[i].role, pinned: plan.steps[i].pinned,
+      stage: "awaiting_approval", waiting_for: "approval", next_action: "approve", question_ids: [],
+    }));
+    const synthesis = seats.at(-1).id === "synthesis" ? seats.pop() : null;
+    task.swarm = { phase: "awaiting_approval", members: seats, synthesis, running_step_ids: [], received_step_ids: [],
+      accepted_step_ids: [], blocking_step_ids: seats.map(seat => seat.id), synthesis_unlocked: false, synthesis_ready: false,
+      blocked_reason: "approval_required" };
+  }
+  return task;
 }

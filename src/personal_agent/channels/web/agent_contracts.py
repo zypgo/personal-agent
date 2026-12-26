@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field
 
 from personal_agent.channels.web.contracts import RequestModel
-from personal_agent.tools.agent_routing import CostLimit, TaskKind
+from personal_agent.tools.agent_routing import CostLimit, RoutingPolicy, RoutingSeat, TaskKind
 
 Identifier = Annotated[str, Field(min_length=1, max_length=128)]
 AgentKind = Literal["grok", "muse", "personal_agent", "codex", "cursor"]
@@ -45,6 +45,12 @@ class RoutingPreviewInput(RequestModel):
     max_cost: CostLimit = "any"
     require_recent: bool = False
     visibility: Literal["private", "space"] = "private"
+    seats: Annotated[list[RoutingSeat], Field(min_length=1, max_length=6)] | None = None
+
+    def policy(self) -> RoutingPolicy:
+        return RoutingPolicy.from_args(
+            self.task_kind, self.max_cost, self.require_recent, None, self.seats
+        )
 
 
 class RoutingInput(RoutingPreviewInput):
@@ -58,6 +64,13 @@ class TaskInput(RequestModel):
     timeout_s: Annotated[float, Field(ge=60, le=604800, allow_inf_nan=False)] = 86400
     visibility: Literal["private", "space"] = "private"
     routing: RoutingInput | None = None
+
+
+class RoutedTaskInput(TaskInput):
+    """A client using the routed endpoint cannot accidentally submit a plain task."""
+
+    model_config = ConfigDict(extra="forbid")
+    routing: RoutingInput
 
 
 class PlanDecision(RequestModel):

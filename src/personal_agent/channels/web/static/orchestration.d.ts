@@ -57,7 +57,7 @@ export interface Task {
   id: string; title: string; actor_id: string; request_id?: string; space_id?: string; visibility: "private" | "space"; revision: number; plan_hash: string;
   state: string; steps: Step[]; questions: Question[]; created_at: number; updated_at: number;
   can_manage?: boolean; can_approve?: boolean; can_accept?: boolean;
-  wakes?: Wake[]; thread?: Thread; delivery?: Delivery; deadline_at?: number; desired_state?: string;
+  wakes?: Wake[]; thread?: Thread; delivery?: Delivery; swarm?: Swarm; deadline_at?: number; desired_state?: string;
 }
 export type TaskSummary = Omit<Task,"steps" | "questions"> & {
   steps: (Omit<Step,"prompt" | "acceptance" | "result" | "attempt"> & {
@@ -65,13 +65,27 @@ export type TaskSummary = Omit<Task,"steps" | "questions"> & {
   })[];
   questions: Omit<Question,"text" | "answer" | "choices">[];
 };
-export type Workflow = "research_synthesis_verify" | "research_synthesis_review" | "independent_review";
+export type MemberRole = "general" | "research" | "synthesis" | "verify" | "review" | "coding";
+export interface SeatChoice { id: string; role: MemberRole | "draft"; agent_id: string; }
+export interface SwarmSeat {
+  id: string; agent_id: string; agent_name: string; role: MemberRole; pinned: boolean;
+  stage: Step["delivery_stage"]; next_action: Delivery["next_action"]; question_ids: string[];
+  waiting_for: "approval" | "claim" | "execution" | "answer" | "acceptance" | "dependencies" | "verification" | "availability" | null;
+}
+export interface Swarm {
+  phase: "awaiting_approval" | "parallel" | "synthesis" | "blocked" | "succeeded" | "failed" | "cancelled" | "expired" | "revoked";
+  members: SwarmSeat[]; synthesis: SwarmSeat | null;
+  running_step_ids: string[]; received_step_ids: string[]; accepted_step_ids: string[]; blocking_step_ids: string[];
+  synthesis_unlocked: boolean; synthesis_ready: boolean;
+  blocked_reason: "approval_required" | "waiting_results" | "waiting_acceptance" | "agent_busy" | "incomplete_plan" | "member_failed" | "execution_risk" | "cancel_requested" | "expired" | "revoked" | null;
+}
+export type Workflow = "single" | "swarm" | "research_synthesis_verify" | "research_synthesis_review" | "independent_review";
 export type CostTier = "included" | "low" | "standard" | "high";
 export interface PreviewPolicy {
-  task_kind: Workflow; max_cost: CostTier | "any"; require_recent: boolean; visibility: "private" | "space";
+  task_kind: Workflow; seats?: SeatChoice[]; max_cost: CostTier | "any"; require_recent: boolean; visibility: "private" | "space";
 }
 export interface Assignment {
-  id: string; role: string; agent_id: string; agent_generation: number; agent_name: string; agent_kind: AgentKind;
+  id: string; role: string; pinned?: boolean; agent_id: string; agent_generation: number; agent_name: string; agent_kind: AgentKind;
   cost: CostTier | "unknown"; contact: "recent" | "unknown" | "stale" | "offline"; wake_mode: WakeMode;
   depends_on: string[]; shared_environment: boolean; fit: string; warnings: string[]; fallback_reasons: string[];
 }

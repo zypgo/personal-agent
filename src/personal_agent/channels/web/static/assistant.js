@@ -8,12 +8,13 @@
 // 两个位置：对话里只放需要你做决定的卡片（批准、验收、回答、填写）；进展、成果和历史放进任务面板，
 // 由页面停靠在对话旁边，窄屏则放到标签页里。
 import { buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
-import { wakeDescription, createDescription, secretReferences, artifactPath, agentDeclarations } from "./orchestration.js";
+import { createOrchestrationUI, swarmPanel, wakeDescription, createDescription, secretReferences, artifactPath, agentDeclarations } from "./orchestration.js";
 import { AGENT_KINDS, statusLabel, currentAttempt, threadFor, toneOf, stepTone, stepLabel, progressOf, whoOf, latestProgress, byUrgency, planFacts, rejectImpact, spanLabel, askerOf, resultText, isLong, visibilityLabel,
-  taskLocale, taskText, deliveryOf, taskForRole, nextAction, decisionOpen, matchesAttempt, canAnswer, canReview, evidenceOf, reportLabel } from "./task-model.js";
+  taskLocale, taskText, swarmOf, swarmLabel, canReuseSwarm, stepConnection, actionLabel, deliveryOf, taskForRole, nextAction, decisionOpen, matchesAttempt, canAnswer, canReview, evidenceOf, reportLabel } from "./task-model.js";
 import { createAgentMark, createProductIcon, createTaskGlyph, createStepBar } from "./product-shell.js";
 import { agoLabel, expiresIn } from "./format.js";
 import { renderMarkdown } from "./md.js";
+import { dismissSheet, presentSheet } from "./sheet.js";
 
 const CLOSED = new Set(["completed", "dismissed", "stale", "executing", "uncertain", "succeeded", "failed", "expired", "revoked", "cancelled", "cancel_requested", "cancelling", "accepted", "rejected", "stopped"]);
 // What each waiting card asks of the person, in the words the task panel's list uses.
@@ -237,7 +238,125 @@ export function createAssistantWelcome({ document: doc, onPrompt, now = () => ne
   return welcome;
 }
 
-export function createAssistantCards({ document: doc = globalThis.document, api, onChange = () => {}, onNotice = () => {}, onPrompt = () => {}, onContextChanged = () => {}, onShow = () => {}, downloadArtifact, downloadConnection, taskHref = "", pollMs = 12000, now = () => Date.now() / 1000 }) {
+// The chat keeps one assignment draft per current page and identity. It uses the workbench
+// form directly so no private text crosses a navigation boundary, a URL or browser storage.
+// 聊天仅为当前页面与身份保留一份交办草稿。直接复用工作台表单，私密文字不经过跳转、地址或浏览器存储。
+export function createChatAssignments({ document: doc = globalThis.document, api, read, onCreated, onNotice, agentsHref, randomUUID, confirm }) {
+  const locale = taskLocale(doc), t = key => taskText(key, locale);
+  const node = (tag, text = "", cls = "") => makeNode(doc, tag, text, cls);
+  const strip = node("div", "", "assignment-shortcuts");
+  strip.lang = locale; strip.hidden = true;
+  strip.setAttribute("role", "group"); strip.setAttribute("aria-label", t("newAssignment"));
+  const dialog = node("dialog", "", "sheet assignment-sheet");
+  dialog.lang = locale; dialog.setAttribute("aria-labelledby", "assignment-title");
+  const grip = node("span", "", "sheet-grabber"), head = node("header"), title = node("h2", t("newAssignment"));
+  title.id = "assignment-title"; title.tabIndex = -1;
+  const close = node("button", "", "assistant-button icon");
+  close.type = "button"; close.setAttribute("aria-label", t("closeDraft")); close.title = t("closeDraft");
+  close.append(createProductIcon(doc, "close"));
+  close.addEventListener("click", () => dismissSheet(dialog));
+  head.append(title, close);
+  const body = node("div", "", "sheet-body"), status = node("p", "", "assignment-status");
+  const host = node("div", "", "assignment-host"), discard = node("button", t("discardDraft"), "assistant-button ghost");
+  const media = node("p", t("textOnly"), "assignment-media");
+  status.setAttribute("role", "status"); status.hidden = media.hidden = discard.hidden = true;
+  discard.type = "button"; discard.name = "discard_draft";
+  body.append(media, host, discard); dialog.append(grip, head, status, body);
+  let me = null, origin = null, source = "", turn = 0, mounted = false, alive = true, busy = false;
+  const context = () => ({ me, space: me?.space_id });
+  const identity = data => JSON.stringify([data?.space_id, data?.principal?.id, data?.principal?.authz_version, data?.role]);
+  function notice(message, error = false) {
+    status.textContent = message; status.hidden = !message;
+    status.className = error ? "assignment-status assistant-error" : "assignment-status";
+  }
+  const editor = createOrchestrationUI({
+    document: doc, composeRoot: host, getContext: context, notice, randomUUID, confirm,
+    api: (path, options) => api(path, { method: options.method, json: options.body }),
+    onOpenAgents: agentsHref ? () => { if (alive && me) doc.defaultView.location.assign(agentsHref); } : null,
+    onPlanCreated: async (task, { found, keepDraft, prompt }) => {
+      if (!alive || !me) return;
+      const original = source.trim() === prompt.trim() ? source : "";
+      origin = null;
+      if (!keepDraft) source = "";
+      if (dialog.open) dialog.close();
+      await onCreated?.(task, { source: original, keepDraft, found });
+    },
+  });
+  function clear() {
+    turn++; busy = false; origin = null; source = "";
+    if (dialog.open) dialog.close();
+    editor.clear(); notice(""); media.hidden = discard.hidden = true;
+  }
+  function setContext(next) {
+    if (!alive) return;
+    if (!next?.principal?.id || !next.space_id || !["member", "owner"].includes(next.role)) next = null;
+    if (identity(next) !== identity(me)) clear();
+    me = next; strip.hidden = !me;
+  }
+  discard.addEventListener("click", () => {
+    if (!busy && editor.discardComposer()) { source = ""; dialog.close(); }
+  });
+  dialog.addEventListener("close", () => {
+    if (alive && me && origin?.isConnected !== false) origin?.focus?.({ preventScroll: true });
+    origin = null;
+  });
+  async function open(kind, opener, team = null) {
+    if (!alive || !me || busy || dialog.open || (team && !canReuseSwarm(team, me))) return;
+    const input = read();
+    if (!input || input.busy) return;
+    const text = team ? "" : input.text;
+    if (text.length > 12000 && !editor.hasDraft()) { onNotice?.(t("tooLongDraft"), true); return; }
+    const id = ++turn;
+    origin = opener; busy = true; dialog.setAttribute("aria-busy", "true");
+    notice(t("loadingAgents")); media.hidden = !input.files || Boolean(team);
+    discard.hidden = host.hidden = true; body.scrollTop = 0;
+    if (!mounted) { presentSheet(dialog, { document: doc, handles: [grip, head] }); mounted = true; }
+    else dialog.showModal();
+    title.focus?.({ preventScroll: true });
+    const previous = host.querySelector("form"), hadDraft = editor.hasDraft();
+    try {
+      const opened = await editor.openComposer(kind, text, team);
+      if (!alive || turn !== id) return;
+      if (!opened) { dialog.close(); return; }
+      const current = host.querySelector("form");
+      if (team ? current !== previous && current.dataset.reuse : !hadDraft) source = text;
+      host.hidden = discard.hidden = false;
+      if (status.textContent === t("loadingAgents")) notice("");
+      if (!dialog.open) return;
+      const control = name => current.elements.namedItem(name);
+      const target = !control("lookup").hidden ? control("lookup") : !control("title").value.trim() ? control("title")
+        : control("seat_single") || control("seat_member_1") || control("task_kind");
+      target.focus?.({ preventScroll: true });
+      target.scrollIntoView?.({ block: "nearest" });
+    } catch (error) {
+      if (!alive || turn !== id) return;
+      if (error?.name === "AbortError") { dialog.close(); return; }
+      notice(t("loadAgentsFailed"), true);
+    } finally {
+      if (turn === id) { busy = false; dialog.setAttribute("aria-busy", "false"); }
+    }
+  }
+  for (const kind of ["single", "swarm"]) {
+    const button = node("button", "", "assignment-start");
+    button.type = "button"; button.name = kind; button.setAttribute("aria-haspopup", "dialog");
+    button.append(createProductIcon(doc, kind), node("span", t(kind)));
+    button.addEventListener("click", () => open(kind, button));
+    strip.append(button);
+  }
+  return {
+    element: strip, setContext, hasDraft: editor.hasDraft,
+    account(next) {
+      // A refreshed feed may withdraw access. It can never grant edit access by itself.
+      // 刷新的卡片可以撤回入口，不能单凭卡片自行授权。
+      if (me && (next?.space_id !== me.space_id || next.principal?.id !== me.principal.id || next.role !== me.role
+        || (next.principal.authz_version != null && me.principal.authz_version != null && next.principal.authz_version !== me.principal.authz_version))) setContext(null);
+    },
+    reuse: (task, opener) => open("swarm", opener, task),
+    destroy() { alive = false; me = null; clear(); dialog.remove(); },
+  };
+}
+
+export function createAssistantCards({ document: doc = globalThis.document, api, onReuseSwarm, onAccount, onChange = () => {}, onNotice = () => {}, onPrompt = () => {}, onContextChanged = () => {}, onShow = () => {}, downloadArtifact, downloadConnection, taskHref = "", pollMs = 12000, now = () => Date.now() / 1000 }) {
   const node = (tag, text = "", className = "") => makeNode(doc, tag, text, className);
   const icon = name => createProductIcon(doc, name);
   // The chat's own part: only the cards that wait for the person. Empty, it is not there at all.
@@ -312,6 +431,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   // 等着这个人处理、却没有自己任务可归的事所对应的行；这个人展开过的长文字（一个成果、一个步骤的说明），
   // 再读一次同一张卡片时，不能把它们又折起来。
   const needRows = new Map(), expanded = new Set();
+  let account = null;
   let alive = true, reading = false, again = false, me = null, memberNames = null, principalId = "", timer = null, serial = 0;
   let openId = "", openSignature = "", listTop = 0, titleOf = null, waitingNow = new Map();
 
@@ -405,6 +525,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       const feed = (Array.isArray(response.cards) ? response.cards : []).filter(card => card && typeof card.id === "string" && !suppressed.has(card.id));
       const cards = currentCards(feed, response.role);
       principalId = response.principal?.id || principalId;
+      account = { principal: response.principal, space_id: response.space_id, role: response.role };
+      if (response.principal?.id && response.space_id && response.role) onAccount?.(account);
       if (memberNames === null && cards.some(card => ["agent_plan", "agent_result"].includes(card.kind) || card.data?.execution_kind === "agent")) {
         try {
           // Resolve only names visible in this same space, never the private review space.
@@ -541,7 +663,8 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     open.setAttribute("aria-label", locale === "zh-CN" ? `查看任务「${title}」，${label}` : `${title} · ${label}`);
     const copy = node("span", "", "task-copy"), sub = node("span", "", "task-sub"), when = locale === "zh-CN" ? agoLabel(Number(task.updated_at), now()) : date(task.updated_at);
     sub.append(node("span", label, "task-state"));
-    if (who.label) sub.append(node("span", who.label, "task-who"));
+    const team = swarmLabel(task, locale);
+    if (team || who.label) sub.append(node("span", team || who.label, "task-who"));
     if (when) sub.append(node("span", when, "task-when"));
     copy.append(node("strong", title, "task-title"), sub);
     if (progress.total > 1) copy.append(stepBar(progress, kind === "agent" ? t("accepted") : t("succeeded")));
@@ -567,7 +690,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       entry.evidenceButton = go; go.addEventListener("click", () => openDetail(card.id, true));
       item.append(go);
     } else if (taskHref && deliveryOf(task) && (thread.need || nextAction(task) === "view_timeline")) {
-      const go = node("a", t(nextAction(task)), thread.need ? "task-go" : "task-go task-read");
+      const go = node("a", actionLabel(task, locale), thread.need ? "task-go" : "task-go task-read");
       go.href = taskPage(task); go.setAttribute("aria-label", `${go.textContent} · ${title}`); item.append(go);
     } else if (taskHref && thread.need === "check") {
       // What the person has to do is on the Tasks page, and the link goes there.
@@ -658,7 +781,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     }
   }
   const waitingOf = entry => waitingNow.get(taskOf(entry.card).id) || [];
-  const signatureOf = entry => `${entry.signature}|${waitingOf(entry).map(item => item.id).join(",")}`;
+  const signatureOf = entry => `${canReuseSwarm(taskOf(entry.card), account)}|${entry.signature}|${waitingOf(entry).map(item => item.id).join(",")}`;
   function buildDetail(entry) {
     const built = renderDetail(entry, waitingOf(entry));
     titleOf = built.title; openSignature = signatureOf(entry);
@@ -677,7 +800,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     const go = () => {
       if (!alive) return;
       const calm = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-      entry.node.scrollIntoView?.({ block: "center", behavior: calm ? "auto" : "smooth" });
+      entry.node.scrollIntoView?.({ block: entry.card.kind === "agent_plan" ? "start" : "center", behavior: calm ? "auto" : "smooth" });
       entry.node.focus?.({ preventScroll: true });
       entry.node.classList.add("flash");
       setTimeout(() => entry.node.classList.remove("flash"), 1600);
@@ -904,17 +1027,20 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
   }
 
   function planList(entry, task) {
-    const steps = node("ol", "", "plan-steps");
+    const steps = node("ol", "", "plan-steps"), swarm = swarmOf(task);
     for (const [index, step] of (task.steps || []).entries()) {
-      const item = node("li", "", "plan-step"), name = step.agent_name || AGENT_KINDS[step.agent_kind] || "已连接的助手";
+      const item = node("li", "", "plan-step"), name = step.agent_name ? stepConnection(task, step) : AGENT_KINDS[step.agent_kind] || "已连接的助手";
       const number = node("span", String(index + 1), "plan-num");
       number.setAttribute("aria-hidden", "true");
       const body = node("div", "", "plan-body"), head = node("p", "", "plan-head");
       head.append(node("strong", name));
       const kind = AGENT_KINDS[step.agent_kind];
-      if (kind && kind !== name) head.append(node("span", kind, "plan-kind"));
+      const seat = swarm?.members[index] || swarm?.synthesis;
+      const facts = [kind && kind !== name && kind, seat && (seat === swarm.synthesis ? t("gatherer") : t("seat", index + 1)), seat?.pinned && t("pinned")];
+      if (facts.some(Boolean)) head.append(node("span", facts.filter(Boolean).join(" · "), "plan-kind"));
       body.append(head);
-      if (step.depends_on?.length) body.append(node("p", locale === "zh-CN" ? `等${after(task, step)}验收通过后开始` : t("depends", after(task, step)), "plan-after"));
+      if (step.depends_on?.length && swarm) body.append(node("p", t("handoffAll"), "plan-after"));
+      else if (step.depends_on?.length) body.append(node("p", locale === "zh-CN" ? `等${after(task, step)}验收通过后开始` : t("depends", after(task, step)), "plan-after"));
       const lines = node("div", "", "plan-lines");
       for (const [label, text] of [[locale === "zh-CN" ? "交办" : t("instructions"), step.prompt], [locale === "zh-CN" ? "预期" : t("expected"), step.acceptance]]) {
         if (!txt(text).trim()) continue;
@@ -922,7 +1048,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
         line.append(node("b", label), node("span", txt(text), "assistant-prewrap"));
         lines.append(line);
       }
-      const long = isLong(step.prompt, { chars: 150, lines: 3 }) || isLong(step.acceptance, { chars: 110, lines: 2 });
+      const long = isLong(step.prompt, { chars: 150, lines: swarm ? 6 : 3 }) || isLong(step.acceptance, { chars: 110, lines: 2 });
       body.append(foldable(`${entry.card.id}:${step.id}`, lines, long, [t("expand"), t("fold")]));
       item.append(number, body); steps.append(item);
     }
@@ -1018,7 +1144,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       foot(entry, [actionButton(entry, "deny", "拒绝"), actionButton(entry, "approve", "批准执行", { className: "primary" })]);
     } else if (card.kind === "agent_plan") {
       const facts = planFacts(task, locale), when = Number(task.deadline_at) - now();
-      frame(entry, { context: [locale === "zh-CN" && facts.count ? `${facts.count} 步` : "", facts.names.join(locale === "en" ? ", " : "、"), facts.order].filter(Boolean).join(" · "), at: task.created_at });
+      frame(entry, { context: swarmLabel(task, locale) || [locale === "zh-CN" && facts.count ? `${facts.count} 步` : "", facts.names.join(locale === "en" ? ", " : "、"), facts.order].filter(Boolean).join(" · "), at: task.created_at });
       entry.node.append(planList(entry, task));
       entry.node.append(notice(locale !== "zh-CN" ? [t("approveEffect"), date(task.deadline_at)].filter(Boolean).join(" · ") : `批准后，每一步的内容会发给对应的助手。${when > 0 ? `任务期限还剩 ${expiresIn(Number(task.deadline_at), now())}。` : ""}`));
       const cancel = can(card, "cancel") ? register(entry, button(t("cancelPlan"), () => stage(entry, "confirm", cancel))) : null;
@@ -1027,7 +1153,7 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     } else if (card.kind === "agent_result") {
       const step = data.step || {}, attempt = data.attempt || currentAttempt(step) || {};
       const result = (deliveryOf(task) ? attempt.result : step.result || attempt.result) || {};
-      const steps = task.steps || [], at = steps.findIndex(item => item.id === step.id), name = step.agent_name || AGENT_KINDS[step.agent_kind] || "助手";
+      const steps = task.steps || [], at = steps.findIndex(item => item.id === step.id), name = step.agent_name ? stepConnection(task, step) : AGENT_KINDS[step.agent_kind] || "助手";
       frame(entry, { context: locale !== "zh-CN" ? [name, steps.length > 1 && at >= 0 && t("step", at + 1)].filter(Boolean).join(" · ") : `${name} 交回了结果${steps.length > 1 && at >= 0 ? ` · 第 ${at + 1} 步 / 共 ${steps.length} 步` : ""}`, at: attempt.result_received_at || attempt.finished_at });
       if (txt(step.acceptance).trim()) {
         const criteria = node("p", step.acceptance, "assistant-prewrap");
@@ -1106,13 +1232,27 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
     const updated = agoLabel(Number(task.updated_at), now()), left = Number(task.deadline_at) - now();
     // One run of text, so that when it wraps, the dots stay between the words.
     // 一段连续的文字，这样换行的时候，圆点还是留在词与词之间。
-    const actor = deliveryOf(task) && task.steps?.length === 1 ? "" : who.label;
+    const actor = swarmOf(task) || (deliveryOf(task) && task.steps?.length === 1) ? "" : who.label;
     const facts = locale !== "zh-CN" && deliveryOf(task)
       ? [actor, t(task.visibility === "space" ? "space" : "private"), date(task.updated_at)].filter(Boolean)
       : [actor, visibilityLabel(task, kind), updated && `更新于 ${updated}`, ["running", "needs_you"].includes(thread.phase) && left > 0 ? `期限还剩 ${expiresIn(Number(task.deadline_at), now())}` : ""].filter(Boolean);
     if (facts.length) meta.append(node("span", facts.join(" · ")));
     detail.append(title, meta);
-    if (progress.total > 1) {
+    const targets = new Map();
+    const team = swarmPanel(doc, task, locale, (id, action) => {
+      if (!current(entry) || openId !== card.id) return;
+      if (action === "answer") {
+        const card = needCards.find(item => item.kind === "agent_question" && item.data.question?.step_id === id);
+        if (card && reveal(card.id)) return;
+      }
+      const target = targets.get(id);
+      target?.focus?.({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "center" });
+    }, onReuseSwarm && canReuseSwarm(task, account) ? opener => {
+      if (current(entry) && openId === card.id && canReuseSwarm(task, account)) onReuseSwarm(task, opener);
+    } : null);
+    if (team) detail.append(team);
+    else if (progress.total > 1) {
       const line = node("div", "", "task-detail-progress");
       line.append(stepBar(progress, kind === "agent" ? t("accepted") : t("succeeded")), node("span", kind === "agent" ? t("progress", progress.finished, progress.total) : `${progress.finished} / ${progress.total} 步已完成`, "task-detail-count"));
       detail.append(line);
@@ -1124,13 +1264,16 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       needs.setAttribute("aria-label", t("needs"));
       for (const waiting of needCards) {
         const line = node("div", "", "task-need-line");
-        line.append(node("span", needLabel(waiting)), button(t("handle"), () => reveal(waiting.id), "small primary"));
+        const seat = waiting.data?.step?.id || waiting.data?.question?.step_id;
+        const member = team && task.steps.find(step => step.id === seat);
+        const person = member && stepConnection(task, member);
+        line.append(node("span", [person, needLabel(waiting)].filter(Boolean).join(" · ")), button(t("handle"), () => reveal(waiting.id), "small primary"));
         needs.append(line);
       }
       if (toPage) {
         const line = node("div", "", "task-need-line"), go = node("a", "去任务页确认", "assistant-button small primary");
         go.href = taskPage(task);
-        if (deliveryOf(task)) go.textContent = t(nextAction(task));
+        if (deliveryOf(task)) go.textContent = actionLabel(task, locale);
         line.append(node("span", thread.label || "等你确认"), go);
         needs.prepend(line);
       }
@@ -1141,34 +1284,35 @@ export function createAssistantCards({ document: doc = globalThis.document, api,
       history.href = `${taskPage(task)}&timeline=1`; detail.append(history);
     }
     entry.evidence = null;
-    detail.append(kind === "agent" ? agentSteps(entry, task) : jobSteps(entry, task));
+    detail.append(kind === "agent" ? agentSteps(entry, task, targets) : jobSteps(entry, task));
     return { element: detail, title };
   }
 
-  function agentSteps(entry, task) {
+  function agentSteps(entry, task, targets) {
     const timeline = node("ol", "", "tl");
     for (const [index, step] of (task.steps || []).entries()) {
       const attempt = currentAttempt(step), receipt = evidenceOf(task, step), said = attempt?.progress_text || step.progress_text;
       const result = deliveryOf(task) ? matchesAttempt(task, step) && attempt.result : step.result || attempt?.result;
-      const tone = stepTone(step, task), item = node("li", "", "tl-step"), name = step.agent_name || AGENT_KINDS[step.agent_kind] || "已连接的助手";
+      const tone = stepTone(step, task), item = node("li", "", "tl-step"), name = step.agent_name ? stepConnection(task, step) : AGENT_KINDS[step.agent_kind] || "已连接的助手";
       item.dataset.tone = tone; item.dataset.state = String(step.state || "");
       const dot = node("span", "", "tl-dot");
       dot.setAttribute("aria-hidden", "true");
       if (tone === "good") dot.append(icon("check")); else dot.textContent = String(index + 1);
       const body = node("div", "", "tl-body"), head = node("div", "", "tl-head"), state = node("span", stepLabel(step, task, locale), "tl-state");
       state.dataset.tone = tone;
+      head.tabIndex = -1; targets.set(step.id, head);
       head.append(node("strong", name, "tl-name"));
       if (!deliveryOf(task) || task.steps.length > 1 || step.delivery_stage !== task.delivery.stage) head.append(state);
       body.append(head);
       const kind = AGENT_KINDS[step.agent_kind], owner = memberNames?.get(step.agent_owner_id) || (step.agent_owner_id === principalId ? t("me") : locale === "zh-CN" ? "连接所有者" : t("member"));
       if (step.agent_kind || step.agent_owner_id) body.append(node("p", [kind && kind !== name ? kind : "", step.agent_owner_id ? t("owner", owner) : ""].filter(Boolean).join(" · "), "tl-sub"));
-      if (step.depends_on?.length && !["accepted", "succeeded"].includes(step.state)) body.append(node("p", locale === "zh-CN" ? `等${after(task, step)}验收通过后继续。` : t("depends", after(task, step)), "tl-sub"));
+      if (step.depends_on?.length && !["accepted", "succeeded"].includes(step.state) && !task.swarm?.synthesis_unlocked && task.swarm?.blocked_reason !== "member_failed") body.append(node("p", locale === "zh-CN" ? `等${after(task, step)}验收通过后继续。` : t("depends", after(task, step)), "tl-sub"));
       if (said && !result) body.append(node("p", said, "tl-said assistant-prewrap"));
       if (receipt) {
         const at = date(receipt.received_at);
         const facts = [!canReview(task, step, "accept") && !canReview(task, step, "reject") && t("evidence"), receipt.late && t("late"), reportLabel(receipt, locale), at, receipt.artifact_count > 0 && t("files", receipt.artifact_count)];
         const heading = node("p", facts.filter(Boolean).join(" · "), "tl-receipt");
-        heading.tabIndex = -1;
+        heading.tabIndex = -1; targets.set(step.id, heading);
         if (!entry.evidence || task.delivery.step_id === step.id) entry.evidence = heading;
         body.append(heading);
         if (!result) body.append(node("p", t("unavailable"), "tl-sub"));

@@ -8,12 +8,24 @@ of contact only. A provider preference never adds a capability or an execution g
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import unicodedata
+from dataclasses import dataclass, replace
 from functools import partial
-from itertools import product
+from heapq import nsmallest
 from typing import Any, Literal
 
-from personal_agent.orchestration.models import OrchestrationError, steps_plan, string_list
+from pydantic import BaseModel, ConfigDict, Field
+
+from personal_agent.channels.pairing import clean_label
+from personal_agent.orchestration.models import (
+    OrchestrationError,
+    digest,
+    identifier,
+    steps_plan,
+    string_list,
+)
+from personal_agent.security.redact import known_secret_values, redact
+from personal_agent.security.sanitize import strip_invisible
 
 TaskKind = Literal[
     "general",
@@ -25,6 +37,8 @@ TaskKind = Literal[
     "research_synthesis_verify",
     "research_synthesis_review",
     "independent_review",
+    "single",
+    "swarm",
 ]
 CostLimit = Literal["any", "included", "low", "standard", "high"]
 COSTS = ("included", "low", "standard", "high")
@@ -47,12 +61,78 @@ WORKFLOWS = {
 }
 
 
+class RoutingSeat(BaseModel):
+    """A role and a hard recipient constraint. Only 'auto' leaves the choice open."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, hide_input_in_errors=True)
+    id: str = Field(min_length=1, max_length=128)
+    role: Literal["general", "research", "synthesis", "verify", "review", "coding", "draft"]
+    agent_id: str = Field(min_length=1, max_length=128)
+
+    @property
+    def pinned(self) -> bool:
+        return self.agent_id != "auto"
+
+
+def _validated_seats(kind: TaskKind, seats: tuple[RoutingSeat, ...]) -> tuple[RoutingSeat, ...]:
+    if not seats:
+        if kind == "swarm":
+            return (
+                RoutingSeat(id="member_1", role="general", agent_id="auto"),
+                RoutingSeat(id="member_2", role="general", agent_id="auto"),
+                RoutingSeat(id="synthesis", role="synthesis", agent_id="auto"),
+            )
+        if kind == "single":
+            raise OrchestrationError("Choose a specific connection for the single seat.")
+        return ()
+    if len(seats) > 6:
+        raise OrchestrationError("Provide between one and six seats.")
+    for seat in seats:
+        identifier(seat.agent_id, "seat agent ID")
+    if kind == "swarm":
+        # Only an explicitly supplied roster can omit the synthesizer. Never shorten a team
+        # because no eligible connection was found for its last step.
+        # 只有显式给出成员且省略汇总席，才由本人汇总。匹配失败不能自行缩减阵容。
+        members = seats
+        if seats[-1].id == "synthesis":
+            if seats[-1].role != "synthesis":
+                raise OrchestrationError("The synthesis seat requires the synthesis role.")
+            members = seats[:-1]
+        if not 2 <= len(members) <= 5 or any(
+            seat.id != f"member_{i}" or seat.role == "draft"
+            for i, seat in enumerate(members, start=1)
+        ):
+            raise OrchestrationError(
+                "Use member_1 through member_N (2-5), then optional synthesis."
+            )
+    elif kind == "single":
+        if (
+            len(seats) != 1
+            or seats[0].id != "single"
+            or seats[0].role == "draft"
+            or not seats[0].pinned
+        ):
+            raise OrchestrationError("A single seat needs id=single and a specific connection.")
+    elif (
+        kind not in WORKFLOWS
+        or tuple(s.id for s in seats) != WORKFLOWS[kind]
+        or any(s.role != s.id for s in seats)
+    ):
+        raise OrchestrationError("Use this workflow's exact seat IDs, roles and order.")
+    return seats
+
+
 @dataclass(frozen=True)
 class RoutingPolicy:
     task_kind: TaskKind = "general"
     max_cost: CostLimit = "any"
     require_recent: bool = False
     required_capabilities: tuple[str, ...] = ()
+    seats: tuple[RoutingSeat, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Direct Python callers and the two request adapters must build the same plan.
+        object.__setattr__(self, "seats", _validated_seats(self.task_kind, self.seats))
 
     @classmethod
     def from_args(
@@ -61,11 +141,14 @@ class RoutingPolicy:
         max_cost: CostLimit,
         require_recent: bool,
         required_capabilities: list[str] | None,
+        seats: list[RoutingSeat] | None = None,
     ) -> RoutingPolicy:
         required = string_list(required_capabilities or [], "required capability", limit=32)
         if any(item.startswith("cost:") for item in required):
             raise OrchestrationError("Use max_cost for cost limits.")
-        return cls(task_kind, max_cost, require_recent, tuple(required))
+        if seats == []:
+            raise OrchestrationError("Provide between one and six seats.")
+        return cls(task_kind, max_cost, require_recent, tuple(required), tuple(seats or ()))
 
     def fields(self) -> dict[str, Any]:
         return {
@@ -73,7 +156,71 @@ class RoutingPolicy:
             "max_cost": self.max_cost,
             "require_recent": self.require_recent,
             "required_capabilities": list(self.required_capabilities),
+            **({"seats": [seat.model_dump() for seat in self.seats]} if self.seats else {}),
         }
+
+    def conditions(self, visibility: str) -> dict[str, Any]:
+        # Preserve the original Web preview and retry hashes when no seats are supplied.
+        fields = self.fields()
+        if not self.required_capabilities:
+            fields.pop("required_capabilities")
+        return {**fields, "visibility": visibility}
+
+    def pin_steps(self, steps: list[dict[str, Any]]) -> RoutingPolicy:
+        """A concrete ID in a direct tool call also binds the seat. Conflicting IDs fail."""
+        if not self.seats or len(self.seats) != len(steps):
+            return self
+        pinned = []
+        for seat, step in zip(self.seats, steps, strict=True):
+            agent_id = step["agent_id"]
+            if not seat.pinned and agent_id != "auto":
+                seat = seat.model_copy(update={"agent_id": identifier(agent_id, "agent ID")})
+            pinned.append(seat)
+        return replace(self, seats=tuple(pinned))
+
+    def swarm(self) -> dict[str, Any] | None:
+        if self.task_kind != "swarm":
+            return None
+        seats = [{"id": s.id, "role": s.role, "pinned": s.pinned} for s in self.seats]
+        synthesis = seats.pop() if seats[-1]["id"] == "synthesis" else None
+        return {"members": seats, "synthesis": synthesis}
+
+
+def agent_label(name: str, agent_id: str, secrets: list[str]) -> str:
+    """A display label is never an identifier. Redact before truncating the name."""
+    text = redact(strip_invisible(name, formatting=True), secrets)
+    return unicodedata.normalize("NFC", clean_label(text)) or agent_id
+
+
+def bind_preview(
+    selection: dict[str, Any],
+    agents: list[dict[str, Any]],
+    *,
+    actor: str,
+    space_id: str,
+    authority: dict[str, int],
+    conditions: dict[str, Any],
+) -> None:
+    """Bind the visible assignment to its authorization and generation, without reserving it."""
+    selection["preview_id"] = None
+    if not selection["steps"]:
+        return
+    by_id = {agent["id"]: agent for agent in agents}
+    secrets = known_secret_values()
+    for step in selection["steps"]:
+        agent = by_id[step["agent_id"]]
+        name = (
+            agent_label(agent["name"], agent["id"], secrets)
+            if "seats" in conditions
+            else redact(strip_invisible(agent["name"]), secrets)
+        )
+        step.update(
+            agent_name=name if name.strip() else agent["id"],
+            agent_generation=agent["generation"],
+            shared_environment=agent["shared_environment"],
+            fallback_reasons=step.get("fallback_reasons", []),
+        )
+    selection["preview_id"] = digest([space_id, actor, authority, conditions, selection["steps"]])
 
 
 def _contact(agent: dict[str, Any], now: float) -> str:
@@ -170,7 +317,9 @@ def _decision(
 ) -> dict[str, Any]:
     warnings = []
     fallback: set[str] = set()
-    if role in SKILLS and role not in agent["specialties"]:
+    if (role in SKILLS and role not in agent["specialties"]) or (
+        "pinned" in step and role == "general" and not agent["specialties"]
+    ):
         warnings.append("specialty_unconfirmed")
     if role in PREFERRED and agent["kind"] != PREFERRED[role]:
         warnings.append("alternate_provider")
@@ -212,6 +361,7 @@ def _decision(
         "agent_kind": agent["kind"],
         "depends_on": step["depends_on"],
         "role": role,
+        **({"pinned": step["pinned"]} if "pinned" in step else {}),
         "fit": "declared" if role in agent["specialties"] else "unspecified",
         "cost": agent["cost"],
         "contact": agent["contact"],
@@ -221,17 +371,27 @@ def _decision(
     }
 
 
-def _layout(kind: TaskKind, steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def _layout(policy: RoutingPolicy, steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    kind = policy.task_kind
     workflow = WORKFLOWS.get(kind)
-    names = workflow or (kind,)
-    expected = [
-        {"id": name, "depends_on": [names[i - 1]] if i else [], "agent_id": "auto"}
-        for i, name in enumerate(names)
-    ]
+    if policy.seats:
+        expected = []
+        for i, seat in enumerate(policy.seats):
+            if kind == "swarm":
+                deps = [s.id for s in policy.seats[:i]] if seat.id == "synthesis" else []
+            else:
+                deps = [policy.seats[i - 1].id] if i else []
+            expected.append({**seat.model_dump(), "pinned": seat.pinned, "depends_on": deps})
+    else:
+        names = workflow or (kind,)
+        expected = [
+            {"id": name, "depends_on": [names[i - 1]] if i else [], "agent_id": "auto"}
+            for i, name in enumerate(names)
+        ]
     if steps is None:
         return expected
     clean = steps_plan(steps)
-    if workflow:
+    if workflow or policy.seats:
         # Dependencies grant access to accepted results. Never silently add an edge.
         # 依赖代表可读上游已验收成果，不能悄悄增加一条边。
         if [(s["id"], s["depends_on"]) for s in clean] != [
@@ -240,11 +400,33 @@ def _layout(kind: TaskKind, steps: list[dict[str, Any]] | None) -> list[dict[str
             raise OrchestrationError(
                 "Use the exact step ids and dependencies from list_agents for this workflow."
             )
+        if policy.seats:
+            for seat, step in zip(policy.seats, clean, strict=True):
+                if not step["required"]:
+                    raise OrchestrationError("Every seat must be required.")
+                if seat.pinned and step["agent_id"] not in ("auto", seat.agent_id):
+                    raise OrchestrationError("A step conflicts with the pinned seat.")
+            return expected
     elif len(clean) > 1 and (kind != "general" or any(s["agent_id"] == "auto" for s in clean)):
         raise OrchestrationError(
             "Use a named workflow or explicit ids for a custom multi-step plan."
         )
     return clean
+
+
+def _assign(
+    choices: list[list[dict[str, Any]]], used: frozenset[str] = frozenset()
+) -> list[dict[str, Any]] | None:
+    """First ranked complete assignment. A tentative pick never steals a later explicit seat."""
+    if len(used) == len(choices):
+        return []
+    for agent in choices[len(used)]:
+        if agent["id"] in used:
+            continue
+        remaining = _assign(choices, used | {agent["id"]})
+        if remaining is not None:
+            return [agent, *remaining]
+    return None
 
 
 def route(
@@ -257,8 +439,8 @@ def route(
     steps: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Preview and proposal use identical eligibility checks. Only a proposal pins recipients."""
-    layout = _layout(policy.task_kind, steps)
-    workflow = policy.task_kind in WORKFLOWS
+    layout = _layout(policy, steps)
+    distinct = bool(policy.seats) or policy.task_kind in WORKFLOWS
     catalog = [
         _candidate(a, actor, visibility, policy, now) for a in agents if a["state"] == "active"
     ]
@@ -268,7 +450,9 @@ def route(
     missing: dict[str, list[str]] = {}
     for step in layout:
         role = policy.task_kind
-        if workflow:
+        if policy.seats:
+            role = step["role"]
+        elif policy.task_kind in WORKFLOWS:
             role = step["id"]
         elif role == "general":
             role = step["id"] if step["id"] in SKILLS else "general"
@@ -289,24 +473,24 @@ def route(
                 blocked.add("specialty_not_declared")
                 continue
             candidates.append(agent)
-        candidates.sort(key=partial(_rank, role=role, actor=actor))
         if not candidates:
-            missing[step["id"]] = sorted(blocked or {"no_authorized_agent"})
+            unavailable = (
+                "pinned_agent_unavailable" if step.get("pinned") else "no_authorized_agent"
+            )
+            missing[step["id"]] = sorted(blocked or {unavailable})
             reasons.update(missing[step["id"]])
-        # A workflow has at most three distinct roles. For each role, at most k - 1
-        # better matches could be needed elsewhere. Bound the search to 3**3, even
-        # with thousands of connections. Custom plans have one pinned choice per step.
-        choices.append(candidates[: len(layout)] if workflow else candidates[:1])
-    selected = next(
-        (
-            group
-            for group in product(*choices)
-            if not workflow or len({agent["id"] for agent in group}) == len(layout)
-        ),
-        None,
-    )
-    if selected is None and not reasons:
-        reasons.add("distinct_agents_required")
+        # With k seats at most k - 1 better choices can be consumed elsewhere. Keeping
+        # the best k per role bounds the search even for a large catalog (k <= 6).
+        # 各席只保留前 k 名，其他席至多占去其中 k-1 个连接。自定义老计划仍允许复用。
+        count = len(layout) if distinct else 1
+        choices.append(nsmallest(count, candidates, key=partial(_rank, role=role, actor=actor)))
+    selected = None
+    if not reasons:
+        selected = _assign(choices) if distinct else [row[0] for row in choices]
+        if selected is None:
+            reasons.add("distinct_agents_required")
+            if policy.seats:
+                missing = {s["id"]: ["distinct_agents_required"] for s in layout}
     if steps is not None and reasons:
         raise OrchestrationError("Cannot propose this assignment: " + ", ".join(sorted(reasons)))
     decisions = (
@@ -317,8 +501,12 @@ def route(
         if selected
         else []
     )
+    fields = policy.fields()
+    if not selected:
+        # Unknown pins and other people's private connections are indistinguishable.
+        fields.pop("seats", None)
     return catalog, {
-        **policy.fields(),
+        **fields,
         "visibility": visibility,
         "as_of": now,
         "steps": decisions,

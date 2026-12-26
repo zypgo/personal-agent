@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { deliveryTask, taskSummary, routePreview } from "./delivery-fixtures.mjs";
+import { deliveryTask, taskSummary, routePreview, swarmTask, assignmentReceipt } from "./delivery-fixtures.mjs";
 import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
+import { createChatAssignments } from "../../src/personal_agent/channels/web/static/assistant.js";
 import { createOrchestrationUI, buildCollaborationTask, secretReferences, wakeDescription, createDescription, hostCommands, artifactPath, statusLabel, wakeStatus, connectionStatus, threadOf, arrangeThreads } from "../../src/personal_agent/channels/web/static/orchestration.js";
 
 class Element extends FakeElement {
@@ -15,12 +16,16 @@ class Element extends FakeElement {
   contains(value){return this===value || elements(this).includes(value);}
   focus(){if(this.ownerDocument)this.ownerDocument.activeElement=this;}
   scrollIntoView(options){this.scrollOptions=options;}
+  dispatchEvent(event){this.listeners.get(event.type)?.(event);}
+  showModal(){this.open=true;}
+  close(){this.open=false;this.listeners.get("close")?.();}
+  remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(node=>node!==this);this.parentElement=null;}
   closest(tag){for(let item=this;item;item=item.parentElement)if(item.tagName===tag.toUpperCase())return item;return null;}
   querySelector(selector){return this.querySelectorAll(selector)[0] || null;}
   querySelectorAll(selector){return selector.includes("data-dirty")?find(this,"form").filter(f=>f.dataset.dirty==="1" || f.dataset.busy==="1"):selector==="form"?find(this,"form"):[];}
   get elements(){const controls=elements(this).filter(el=>["INPUT","SELECT","TEXTAREA","BUTTON"].includes(el.tagName));controls.namedItem=name=>controls.find(el=>el.name===name) || null;return controls;}
 }
-const SUMMARY="/api/v4/tasks?view=summary";
+const SUMMARY="/api/v4/tasks?view=summary",ROUTED="/api/v4/routing/tasks";
 const agentsFixture=()=>[
   {id:"grok-a",name:"Grok 研究",kind:"grok",owner_id:"alice",state:"active",allowed_actor_ids:[],shared_environment:true,availability:"unknown",wake_mode:"manual"},
   {id:"muse-a",name:"Muse 整理",kind:"muse",owner_id:"bob",state:"active",shared_environment:true,availability:"unknown",wake_mode:"manual"},
@@ -41,6 +46,7 @@ function setup({task=taskFixture(),agents=agentsFixture(),principal="alice",role
     if(path==="/api/v4/agents")return options.method==="POST"?{agent:{id:"new-agent",owner_id:principal,...options.body},worker_token:"single-display-credential",connection:{instructions:"在连接设置中保存",mcp_url:"https://example.invalid/api/v4/mcp"}}:{agents};
     if(path.endsWith("/token"))return {agent:agents[0],worker_token:"rotated-single-display"};
     if(path==="/api/v3/members")return {members:[{principal_id:"alice",display_name:"Alice",role:"member"},{principal_id:"bob",display_name:"Bob",role:"member"}]};
+    if(path===ROUTED && options.method==="POST")return {task:assignmentReceipt(options.body,agents)};
     if(path===SUMMARY || path==="/api/v4/tasks")return options.method==="POST"
       ? {task:{...task,space_id:context.space,actor_id:principal,request_id:options.body.client_request_id}} : {tasks:[task]};
     if(path===`/api/v4/tasks/${task.id}`)return {task};
@@ -1291,4 +1297,405 @@ test("a live projected step reads progress from its own summary, with no eager t
   assert.equal(s.calls.some(call=>call.path.includes("/events")),false);
   summary.steps[0].attempt.id="another";await s.ui.loadTasks(true);
   assert.doesNotMatch(taskDetail(s).textContent,/已完成本轮采集/);
+});
+
+const seatAgents=()=>[
+  ...agentsFixture().map(agent=>({...agent,generation:2})),
+  {id:"final",name:"汇总助手",kind:"muse",generation:2,owner_id:"alice",state:"active"},
+];
+const swarmForm=async options=>prepareAssignment({kind:"swarm",agents:seatAgents(),...options});
+const control=(form,name)=>form.elements.namedItem(name);
+const previewForm=form=>click(control(form,"preview"));
+
+test("Swarm previews send seat choices alone, then submit independent work and all accepted inputs to synthesis",async()=>{
+  const s=await swarmForm(),form=composeForm(s);
+  assert.notEqual(control(form,"route_member_1").value,control(form,"route_member_2").value);
+  change(form,"seat_member_2","muse-a");change(form,"role_member_2","review");change(form,"seat_synthesis","final");
+  edit(form,"route_member_1","核实样本");edit(form,"route_member_2","独立质疑");edit(form,"route_synthesis","只汇总已通过的内容");
+  assert.deepEqual(mutations(s),[]);
+  await previewForm(form);
+  const policy={task_kind:"swarm",max_cost:"any",visibility:"private",require_recent:false,seats:[
+    {id:"member_1",role:"general",agent_id:"auto"},{id:"member_2",role:"review",agent_id:"muse-a"},{id:"synthesis",role:"synthesis",agent_id:"final"}]};
+  assert.deepEqual(mutations(s),[{path:PREVIEW,method:"POST",body:policy}]);
+  assert.match(form.textContent,/未声明专长/);assert.match(form.textContent,/已指定/);
+  edit(form,"route_member_2","复核所有疑点");await submit(form);
+  const [,write]=mutations(s);
+  assert.equal(write.path,ROUTED);
+  assert.ok(composeForm(s)!==form);
+  assert.deepEqual(write.body.routing,{...policy,preview_id:"b".repeat(64)});
+  assert.deepEqual(write.body.steps.map(step=>[step.id,step.agent_id,step.depends_on,step.required]),[
+    ["member_1","match-member_1",[],true],["member_2","muse-a",[],true],["synthesis","final",["member_1","member_2"],true],
+  ]);
+  assert.deepEqual(write.body.steps.map(step=>step.prompt.split("\n").at(-1)),["核实样本","复核所有疑点","只汇总已通过的内容"]);
+  assert.equal(mutations(s).length,2);
+});
+
+test("two to five parallel seats keep their own instructions when renumbered, including a temporarily omitted synthesizer",async()=>{
+  const s=await swarmForm(),form=composeForm(s);
+  assert.equal(control(form,"remove_member_1"),null);
+  for(let i=0;i<3;i++)await click(control(form,"add_member"));
+  assert.equal(control(form,"add_member").disabled,true);
+  assert.equal(new Set([1,2,3,4,5].map(i=>control(form,`route_member_${i}`).value)).size,5);
+  await previewForm(form);
+  assert.equal(mutations(s)[0].body.seats.length,6);
+  change(form,"seat_member_3","grok-a");change(form,"role_member_3","research");
+  edit(form,"route_member_3","独有稿件");edit(form,"route_synthesis","汇总草稿");
+  assert.equal(button(form,"生成待确认计划").disabled,true);
+  await click(control(form,"remove_member_2"));
+  assert.deepEqual(["seat_member_2","role_member_2","route_member_2"].map(key=>control(form,key).value),["grok-a","research","独有稿件"]);
+  change(form,"self_synthesis",true);assert.equal(control(form,"seat_synthesis"),null);
+  change(form,"self_synthesis",false);assert.equal(control(form,"route_synthesis").value,"汇总草稿");
+  change(form,"self_synthesis",true);
+  await previewForm(form);await submit(form);
+  const write=mutations(s).at(-1).body;
+  assert.deepEqual(write.routing.seats.map(seat=>seat.id),["member_1","member_2","member_3","member_4"]);
+  assert.ok(write.steps.every(step=>step.depends_on.length===0));
+});
+
+test("single uses an explicit connection, disambiguates duplicate names and never offers an offline or revoked choice",async()=>{
+  const agents=seatAgents();
+  agents[0].name=agents[1].name="同名";agents[2].availability="offline";
+  agents.push({...agents[2],id:"old",state:"revoked",availability:"online"});
+  const s=await prepareAssignment({kind:"single",agents}),form=composeForm(s);
+  const options=find(control(form,"seat_single"),"option");
+  assert.deepEqual(options.map(item=>item.value),["","grok-a","muse-a"]);
+  assert.ok(options[1].textContent.includes("grok-a"));assert.ok(options[2].textContent.includes("muse-a"));
+  await previewForm(form);await submit(form);assert.deepEqual(mutations(s),[]);
+  change(form,"seat_single","grok-a");change(form,"role_single","research");
+  await previewForm(form);await submit(form);
+  assert.deepEqual(mutations(s)[0].body.seats,[{id:"single",role:"research",agent_id:"grok-a"}]);
+  const write=mutations(s).at(-1).body;
+  assert.equal(write.steps.length,1);assert.equal(write.steps[0].id,"single");
+  assert.deepEqual(write.steps[0].depends_on,[]);
+});
+
+test("each built-in workflow accepts a pinned seat without changing its original roles or edges",async()=>{
+  for(const kind of ["research_synthesis_verify","research_synthesis_review","independent_review"]){
+    const s=await prepareAssignment({kind,agents:seatAgents()}),form=composeForm(s);
+    const roles=kind==="independent_review"?["draft","review"]:kind.split("_");
+    change(form,`seat_${roles[1]}`,"muse-a");
+    await previewForm(form);await submit(form);
+    assert.equal(mutations(s)[1].path,ROUTED);
+    assert.deepEqual(mutations(s)[0].body.seats,roles.map((id,i)=>({id,role:id,agent_id:i===1?"muse-a":"auto"})));
+    assert.deepEqual(mutations(s)[1].body.steps.map(x=>x.depends_on),roles.map((_,i)=>i?[roles[i-1]]:[]));
+  }
+});
+
+test("duplicate pins, changed assignments, mismatched generations and widened dependencies never produce a task",async()=>{
+  for(const mutate of [
+    route=>route.steps[0].agent_id="alternate",route=>route.steps[0].pinned=false,
+    route=>route.steps[0].agent_generation=12,route=>route.seats[0].agent_id="auto",
+    route=>route.steps[1].depends_on=["member_1"],route=>route.steps[2].depends_on=["member_2"],
+    route=>route.steps[1].role="coding",route=>delete route.seats,
+  ]){
+    const s=await swarmForm({respond:(path,options)=>{
+      if(path===PREVIEW){const routing=routePreview(options.body);mutate(routing);return {routing};}
+    }});
+    const form=composeForm(s);
+    change(form,"seat_member_1","muse-a");change(form,"seat_member_2","muse-a");
+    await previewForm(form);assert.deepEqual(mutations(s),[]);assert.match(form.textContent,/不同的连接/);
+    change(form,"seat_member_2","auto");await previewForm(form);await submit(form);
+    assert.equal(mutations(s).length,1);assert.equal(button(form,"生成待确认计划").disabled,true);
+  }
+});
+
+test("a missing routed endpoint preserves the draft, invalidates the preview and never falls back to ordinary creation",async()=>{
+  for(const status of [404,405])for(const kind of ["single","swarm","independent_review"]){
+    const s=await swarmForm({kind,respond:path=>{
+      if(path===ROUTED)throw Object.assign(new Error("unsupported"),{status});
+    }});
+    const form=composeForm(s);
+    change(form,kind==="single"?"seat_single":kind==="swarm"?"seat_member_1":"seat_review","muse-a");
+    await previewForm(form);await submit(form);await submit(form);
+    assert.deepEqual(mutations(s).map(call=>call.path),[PREVIEW,ROUTED]);
+    assert.match(form.textContent,/刷新后核对/);
+    assert.equal(control(form,"prompt").value.trim(),"仅使用合成样本");
+    assert.equal(button(form,"生成待确认计划").disabled,true);
+  }
+});
+
+test("a matching request id cannot bless a downgraded or altered team, including on recovery",async()=>{
+  for(const mutate of [
+    task=>delete task.swarm,task=>task.steps[1].agent_generation++,task=>task.steps[1].agent_id="other",
+    task=>task.steps[2].depends_on.pop(),task=>task.swarm.members[0].pinned=false,
+    task=>task.swarm.members[1].role="verify",task=>task.visibility="space",
+  ]){
+    let saved, listed;
+    const s=await swarmForm({respond:(path,options)=>{
+      if(path===ROUTED){saved=assignmentReceipt(options.body);listed=structuredClone(saved);mutate(listed);return {task:listed};}
+      if(path===SUMMARY && saved)return {tasks:listed?[taskSummary(listed)]:[]};
+    }});
+    const form=composeForm(s);change(form,"seat_member_1","muse-a");await previewForm(form);await submit(form);
+    assert.match(s.notices.at(-1)[0],/回执与预览/);assert.equal(control(form,"lookup").hidden,false);
+    await click(control(form,"lookup"));assert.match(s.notices.at(-1)[0],/回执与预览/);
+    listed=null;await submit(form);assert.equal(composeForm(s),form);
+    listed=saved;await click(control(form,"lookup"));
+    assert.notEqual(composeForm(s),form);
+    assert.deepEqual(mutations(s).map(call=>call.path),[PREVIEW,ROUTED]);
+  }
+});
+
+const seatButton=(root,id)=>find(root,"button").find(el=>el.dataset.stepId===id);
+const teamAgents=()=>["agent-1","agent-2","final"].map((id,i)=>({...seatAgents()[i],id}));
+async function openSwarm(task=swarmTask(),extra={}) {
+  const s=setup({task,agents:teamAgents(),...extra});
+  await s.ui.loadTasks();await s.ui.openTask(task.id);
+  return s;
+}
+
+test("team progress links to the actual receipt without taking a decision, and owner review is separate from parallel work",async()=>{
+  for(const self of [false,true]){
+    const s=await openSwarm(swarmTask({self})),root=taskDetail(s);
+    const first=seatButton(root,"member_1");
+    assert.match(root.textContent,/成功回报 1\/2 · 已验收 0\/2/);
+    assert.match(first.textContent,/下一步 · 去验收/);assert.match(seatButton(root,"member_2").textContent,/执行中/);
+    if(self)assert.equal(seatButton(root,"synthesis"),undefined);
+    else assert.match(seatButton(root,"synthesis").textContent,/等待成员成果验收/);
+    await click(first);
+    assert.equal(s.document.activeElement.tagName,"SUMMARY");
+    assert.match(s.document.activeElement.parentElement.className,/or-evidence/);
+    assert.equal(s.document.activeElement.parentElement.open,true);
+    await click(seatButton(root,"member_2"));assert.match(s.document.activeElement.textContent,/独立检查/);
+    assert.deepEqual(mutations(s),[]);
+  }
+});
+
+test("busy synthesis waits for capacity while a failed member holds new pickups and cannot be accepted",async()=>{
+  const busy=swarmTask({phase:"synthesis"});
+  Object.assign(busy.swarm,{synthesis_unlocked:true,synthesis_ready:false,blocking_step_ids:[],blocked_reason:"agent_busy"});
+  Object.assign(busy.delivery,{stage:"unclaimed",next_action:"wait",needs_you:false});
+  busy.steps.at(-1).delivery_stage="unclaimed";
+  const s=await openSwarm(busy);
+  assert.match(seatButton(taskDetail(s),"synthesis").textContent,/等待助手空闲/);
+  assert.doesNotMatch(taskDetail(s).textContent,/可领取汇总任务/);
+  const task=swarmTask({phase:"blocked"});
+  Object.assign(task.swarm,{blocked_reason:"member_failed",received_step_ids:[]});
+  task.delivery.evidence[0].outcome=task.steps[0].attempt.result.outcome="failed";
+  task.steps[1].delivery_stage="blocked";
+  const failed=await openSwarm(task),root=taskDetail(failed);
+  assert.match(root.textContent,/已暂停领取新任务/);
+  assert.match(seatButton(root,"member_2").textContent,/等待处理失败结果/);
+  assert.match(seatButton(root,"member_1").textContent,/处理失败结果/);
+  assert.equal(button(root,"验收通过"),undefined);
+  assert.deepEqual(mutations(failed),[]);
+});
+
+test("a damaged projection keeps evidence, hides team shortcuts and cannot be approved",async()=>{
+  for(const phase of ["parallel","awaiting_approval"])for(const broken of [
+    task=>task.swarm.members=[],task=>task.swarm.blocked_reason="incomplete_plan",
+    task=>task.swarm.members[0].agent_id="other",task=>task.steps.at(-1).depends_on=["member_2"],
+  ]){
+    const task=swarmTask({phase});broken(task);
+    const s=await openSwarm(task),root=taskDetail(s);
+    assert.equal(button(root,"复用阵容"),undefined);
+    assert.equal(seatButton(root,"member_1"),undefined);
+    assert.equal(button(root,"批准并派发"),undefined);
+    if(phase==="parallel")assert.match(root.textContent,/已按来源整理样本/);
+    assert.deepEqual(mutations(s),[]);
+  }
+});
+
+test("reusing a team starts a private, unpreviewed draft with former recipients pinned and no copied content",async()=>{
+  for(const self of [false,true]){
+    const task=swarmTask({self,visibility:"space",title:"不要复制",request_id:"original-id"});
+    const s=await openSwarm(task);
+    await click(button(taskDetail(s),"复用阵容"));
+    const form=composeForm(s);
+    assert.equal(control(form,"task_kind").value,"swarm");
+    for(const name of ["title","prompt","acceptance"])assert.equal(control(form,name).value,"");
+    assert.equal(control(form,"space_visibility").checked,false);assert.equal(control(form,"max_cost").value,"any");
+    assert.equal(control(form,"require_recent").checked,false);assert.equal(control(form,"self_synthesis").checked,self);
+    assert.equal(control(form,"seat_member_1").value,"agent-1");assert.equal(control(form,"seat_member_2").value,"agent-2");
+    assert.equal(control(form,"role_member_1").value,"research");assert.equal(control(form,"seat_synthesis")?.value,self?undefined:"final");
+    assert.ok(!form.dataset.requestId);
+    assert.doesNotMatch(form.elements.map(el=>el.value).join("\n"),/不要复制|原始任务|原始验收标准|original-id/);
+    assert.equal(button(form,"生成待确认计划").disabled,true);assert.deepEqual(mutations(s),[]);
+  }
+});
+
+test("team reuse respects the actor, space, permission, existing draft and missing connections",async()=>{
+  for(const [task,role] of [[swarmTask(),"viewer"],[swarmTask({actor_id:"bob"}),"member"],[swarmTask({space_id:"other"}),"owner"],[swarmTask({can_manage:false}),"member"]]){
+    const s=await openSwarm(task,{role});assert.equal(button(taskDetail(s),"复用阵容"),undefined);
+    if(role==="viewer")assert.doesNotMatch(seatButton(taskDetail(s),"member_1").textContent,/去验收/);
+  }
+  const s=await openSwarm(swarmTask(),{confirm:false});
+  const current=composeForm(s);edit(current,"prompt","原草稿");
+  await click(button(taskDetail(s),"复用阵容"));
+  assert.equal(composeForm(s),current);assert.equal(control(current,"prompt").value,"原草稿");
+  const missing=await openSwarm(swarmTask(),{agents:teamAgents().slice(1)});
+  await click(button(taskDetail(missing),"复用阵容"));
+  const form=composeForm(missing);
+  assert.equal(control(form,"seat_member_1").getAttribute("aria-invalid"),"true");
+  assert.equal(control(form,"preview").disabled,true);await previewForm(form);assert.deepEqual(mutations(missing),[]);
+  change(form,"seat_member_1","auto");assert.equal(control(form,"preview").disabled,false);
+});
+
+function chatDraft({text="给我核对一组样本",files=0,confirm=true,respond,language="zh-CN"}={}){
+  const s=setup({documentExtras:{defaultView:{navigator:{language}}}});
+  const doc=s.document;doc.body=doc.createElement("body");
+  const context={...s.context.me,space_id:s.context.space},input={text,files},created=[],notices=[],calls=[];
+  const api=async(path,options={})=>{
+    const body=options.json;calls.push({path,method:options.method||"GET",body});
+    const response=respond?.(path,body);if(response!==undefined)return await response;
+    if(path==="/api/v4/agents")return {agents:teamAgents()};
+    if(path==="/api/v3/members")return {members:[]};
+    if(path===PREVIEW)return {routing:routePreview(body)};
+    if(path===ROUTED)return {task:assignmentReceipt(body)};
+    throw Error("Unexpected request");
+  };
+  const view=createChatAssignments({document:doc,api,read:()=>input,randomUUID:()=>"chat-request",confirm:()=>confirm,
+    onCreated:(task,details)=>created.push({task,details}),onNotice:msg=>notices.push(msg)});
+  const start=kind=>click(find(view.element,"button").find(el=>el.name===kind));
+  const dialog=()=>find(doc.body,"dialog")[0],form=()=>find(doc.body,"form")[0];
+  return {view,doc,context,input,created,notices,calls,start,dialog,form};
+}
+
+test("chat assignment takes text only, guards against accidental submission and requires a second approval",async()=>{
+  const s=chatDraft({files:1});
+  assert.equal(s.view.element.hidden,true);await s.start("single");assert.equal(s.dialog(),undefined);
+  s.view.setContext(s.context);s.input.busy=true;await s.start("swarm");assert.equal(s.dialog(),undefined);
+  s.input.busy=false;await s.start("swarm");
+  const form=s.form();
+  assert.ok(s.dialog().open);assert.match(s.dialog().textContent,/只带入文字/);
+  assert.equal(control(form,"prompt").value,s.input.text);
+  edit(form,"route_member_2","独立复查");change(form,"seat_member_2","agent-2");
+  assert.equal(s.view.hasDraft(),true);s.dialog().close();assert.equal(s.doc.activeElement.name,"swarm");
+  s.input.text="另一份对话";await s.start("single");assert.equal(control(form,"task_kind").value,"single");
+  change(form,"task_kind","swarm");assert.equal(control(form,"route_member_2").value,"独立复查");
+  assert.equal(control(form,"seat_member_2").value,"agent-2");
+  await previewForm(form);assert.doesNotMatch(JSON.stringify(s.calls),/给我核对|独立复查|另一份对话/);
+  await submit(form);
+  assert.equal(s.created.length,1);assert.equal(s.created[0].details.source,"给我核对一组样本");
+  assert.equal(s.created[0].task.state,"planned");assert.equal(s.view.hasDraft(),false);assert.equal(s.dialog().open,false);
+  assert.deepEqual(mutations(s).map(c=>c.path),[PREVIEW,ROUTED]);
+});
+
+test("single and shared brief labels follow the current mode without replacing draft text",async()=>{
+  for(const [language,solo,shared] of [
+    ["zh-CN","任务目标与资料","发给每位助手的目标与资料"],
+    ["zh-TW","任務目標與資料","傳給每位助手的目標與資料"],
+    ["en","Task goal and context","Brief shared with each assistant"],
+    ["ja","タスクの目標と資料","各担当に渡す目標と資料"],
+  ]){
+    const s=chatDraft({language});s.view.setContext(s.context);await s.start("single");
+    const form=s.form(),prompt=control(form,"prompt");
+    for(const kind of ["single","swarm","independent_review","single","manual"]){
+      if(control(form,"task_kind").value!==kind)change(form,"task_kind",kind);
+      assert.equal(prompt.parentElement.textContent,kind==="single"?solo:shared);
+      assert.equal(prompt.value,s.input.text);
+    }
+    assert.deepEqual(mutations(s),[]);
+  }
+});
+
+test("member buttons locate secondary questions and eligible wake checks independently of a pending result",async()=>{
+  const task=swarmTask(),second=task.steps[1];
+  second.delivery_stage=second.state=second.attempt.state="waiting_input";
+  const ask={step_id:second.id,attempt_id:second.attempt.id,id:"follow-up",text:"请指定样本",state:"open",can_answer:true,choices:[]};
+  task.questions.push(ask);
+  Object.assign(task.swarm.members[1],{next_action:"answer",stage:"waiting_input",question_ids:[ask.id]});
+  const s=await openSwarm(task);await click(seatButton(taskDetail(s),second.id));
+  assert.equal(s.document.activeElement.className,"task-question");
+  assert.match(s.document.activeElement.textContent,/独立检查.*请指定样本/);assert.deepEqual(mutations(s),[]);
+  const failed=swarmTask({phase:"blocked"});
+  failed.swarm.blocked_reason="member_failed";failed.delivery.evidence[0].outcome=failed.steps[0].attempt.result.outcome="failed";
+  Object.assign(failed.steps[1],{state:"queued",attempt:null,current_attempt:null,delivery_stage:"blocked"});
+  Object.assign(failed.swarm.members[1],{next_action:"verify_wake",waiting_for:"verification",stage:"blocked"});
+  failed.wakes.push({id:"pending",step_id:"member_2",agent_id:"agent-2",state:"sent",claimed_at:null,can_confirm_stopped:true});
+  const w=await openSwarm(failed),wake=seatButton(taskDetail(w),"member_2");
+  assert.match(wake.textContent,/核查触发/);await click(wake);
+  assert.equal(w.document.activeElement.textContent,"确认触发已结束");
+  assert.equal(w.document.activeElement.parentElement.open,true);assert.deepEqual(mutations(w),[]);
+  const v=await openSwarm(failed,{role:"viewer"});
+  assert.doesNotMatch(seatButton(taskDetail(v),"member_2").textContent,/核查触发/);
+  assert.deepEqual(mutations(v),[]);
+});
+
+test("ambiguous connection labels survive case, whitespace, invisible formatting and NFC normalization",async()=>{
+  for(const [first,second] of [["M\u200Buse","  MUSE  "],["E\u0301quipe","équipe"],["样本\n 核验","样本 核验"]]){
+    const agents=seatAgents();agents[0].name=first;agents[1].name=second;
+    const s=await prepareAssignment({kind:"single",agents}),form=composeForm(s);
+    const select=control(form,"seat_single");change(form,"seat_single","muse-a");
+    assert.ok(find(select,"option").find(option=>option.value==="muse-a").textContent.includes("muse-a"));
+    const id=select.getAttribute("aria-describedby");
+    const label=elements(form).find(node=>node.id===id);
+    assert.equal(label.hidden,false);assert.equal(label.textContent,"muse-a");
+    await previewForm(form);
+    assert.match(elements(form).find(item=>item.className==="or-route-steps").textContent,/muse-a/);
+    change(form,"seat_single","final");assert.equal(label.hidden,true);
+  }
+});
+
+test("chat never consumes an original message when the brief changes, and carries an empty draft forward safely",async()=>{
+  const s=chatDraft({text:""});s.view.setContext(s.context);
+  await s.start("swarm");s.dialog().close();s.input.text="准备保留的原文";await s.start("single");
+  const form=s.form();assert.equal(control(form,"prompt").value,s.input.text);
+  edit(form,"prompt","单独分配的新任务");change(form,"seat_single","agent-1");
+  await previewForm(form);await submit(form);
+  assert.equal(s.created[0].details.source,"");assert.equal(s.created[0].task.steps[0].prompt,"单独分配的新任务");
+  const long=chatDraft({text:"a".repeat(12001)});long.view.setContext(long.context);await long.start("single");
+  assert.equal(long.dialog(),undefined);assert.ok(long.notices.length);assert.deepEqual(long.calls,[]);
+});
+
+test("a pinned recipient cannot be silently substituted on refresh and renaming a team cannot open another user's draft",async()=>{
+  const s=await swarmForm();let form=composeForm(s);
+  change(form,"seat_member_2","muse-a");edit(form,"route_member_2","保留编辑内容");await previewForm(form);
+  s.agents[1].availability="offline";await s.ui.loadTasks();form=composeForm(s);
+  assert.equal(control(form,"seat_member_2").value,"muse-a");
+  assert.equal(control(form,"seat_member_2").getAttribute("aria-invalid"),"true");
+  assert.equal(control(form,"route_member_2").value,"保留编辑内容");
+  assert.equal(control(form,"preview").disabled,true);
+  assert.equal(button(form,"生成待确认计划").disabled,true);
+  await submit(form);assert.deepEqual(mutations(s).map(c=>c.path),[PREVIEW]);
+  const c=chatDraft();c.context.principal.authz_version=1;c.view.setContext(c.context);
+  await c.start("swarm");c.view.account({...c.context,principal:{id:"alice",authz_version:2}});
+  assert.equal(c.form(),undefined);assert.equal(c.view.element.hidden,true);
+});
+
+test("every existing locale has named seats, handoff, review and reuse controls",async()=>{
+  for(const [language,fresh,add,preview,reuse] of [
+    ["zh-TW","指定助手","新增成員","預覽分工","沿用陣容"],
+    ["ja","担当を指定","メンバーを追加","分担を確認","編成を再利用"],
+    ["en","Choose assistant","Add member","Preview assignments","Reuse team"]]){
+    const c=chatDraft({language});c.view.setContext(c.context);await c.start("swarm");
+    const form=c.form();
+    assert.equal(find(c.view.element,"button")[0].textContent,fresh);
+    assert.equal(control(form,"add_member").textContent,add);
+    assert.equal(control(form,"preview").textContent,preview);
+    for(const field of ["seat_member_1","role_member_2","route_member_1","seat_synthesis","route_synthesis"]){
+      const label=control(form,field).getAttribute("aria-label");assert.ok(label && label.trim().length>3);
+    }
+    const s=await openSwarm(swarmTask(),{documentExtras:{defaultView:{navigator:{language}}}});
+    assert.ok(button(taskDetail(s),reuse));
+  }
+});
+
+test("chat assignment clears on role, principal and space changes, including late agent reads",async()=>{
+  for(const change of [{role:"viewer"},{space_id:"different"},{principal:{id:"bob"}}]){
+    const s=chatDraft();s.view.setContext(s.context);await s.start("swarm");const old=s.form();
+    s.view.account({...s.context,...change});
+    assert.equal(s.view.element.hidden,true);assert.equal(s.dialog().open,false);assert.equal(s.form(),undefined);
+    await previewForm(old);await submit(old);assert.deepEqual(mutations(s),[]);
+    s.view.destroy();assert.equal(s.dialog(),undefined);
+  }
+  let release;
+  const s=chatDraft({respond:path=>path==="/api/v4/agents"?new Promise(resolve=>{release=resolve;}):undefined});
+  s.view.setContext(s.context);const pending=s.start("single");s.view.setContext(null);release({agents:teamAgents()});await pending;
+  assert.equal(s.dialog().open,false);assert.equal(s.form(),undefined);
+});
+
+test("chat recovery never replaces an unconfirmed proposal, even if another team or mode is selected",async()=>{
+  let saved;
+  const s=chatDraft({respond:(path,body)=>{
+    if(path===ROUTED){saved=assignmentReceipt(body);throw new TypeError("lost");}
+    if(path===SUMMARY)return {tasks:[taskSummary(saved)]};
+  }});
+  s.view.setContext(s.context);await s.start("swarm");const form=s.form();
+  await previewForm(form);await submit(form);s.dialog().close();
+  await s.view.reuse(swarmTask(),s.view.element);assert.equal(s.form(),form);assert.equal(control(form,"lookup").hidden,false);
+  await click(control(s.dialog(),"discard_draft"));assert.ok(s.dialog().open);assert.equal(s.view.hasDraft(),true);
+  s.dialog().close();await s.start("single");assert.equal(control(s.form(),"task_kind").value,"swarm");
+  await click(control(s.form(),"lookup"));
+  assert.equal(s.created[0].details.found,true);assert.equal(s.created[0].details.source,s.input.text);
+  assert.deepEqual(mutations(s).map(c=>c.path),[PREVIEW,ROUTED]);
 });

@@ -24,7 +24,13 @@ from dataclasses import dataclass
 from personal_agent.config import ThreadsConfig
 from personal_agent.orchestration.models import TASK_TERMINAL
 
-NEED_WORDS = {"approve": "批准", "answer": "回答", "accept": "验收", "check": "确认"}
+NEED_WORDS = {
+    "approve": "批准",
+    "answer": "回答",
+    "accept": "验收",
+    "check": "确认",
+    "review_failure": "处理失败回报",
+}
 DELIVERY_WORDS = {
     "awaiting_approval": "计划待批准",
     "waiting_input": "等待回答",
@@ -126,6 +132,7 @@ def say(
     options: Sequence[str] = (),
     web: bool = True,
     stage: str = "",
+    multiple: bool = False,
 ) -> str:
     """The message for one thing that happened. `detail` is what the agent wrote (a question, the
     start of a result, a reason), already shortened and cleaned by the caller.
@@ -137,13 +144,19 @@ def say(
     where = "在对话里的卡片上" if web else "到网页的「任务」页里"
     if kind == "asked":
         choices = f"\n可以选：{' / '.join(options)}" if options else ""
+        if multiple:
+            return f"{who}在{task}中问：{detail}{choices}\n请在任务中回答这一步的问题。"
         return f"{who}有个问题要你拿主意：{detail}{choices}\n直接回我就行，我转给它。"
     if kind == "reported":
         head = f"{who}交回了{task}的结果。"
         peek = f"\n开头是：{detail}" if detail else ""
+        if multiple:
+            return f"{head}{peek}\n请在任务中验收这一步。"
         return f"{head}{peek}\n看一眼，{where}点「验收通过」就算完成，不满意点「未通过」。"
     if kind == "reported_failed":
         why = f"\n它说：{detail}" if detail else ""
+        if multiple:
+            return f"{who}在{task}中没做成这一步。{why}\n请在任务中查看失败原因。"
         return f"{who}说{task}没做成。{why}\n要我换个办法再安排一次吗？"
     if kind == "uncertain":
         return (
@@ -162,6 +175,8 @@ def say(
         return f"{task}超过时限了。可到任务页查看记录。"
     if kind == "execution_timeout":
         return f"{task}执行超过时限，尚未确认{named(agent, after_chinese=True)}已停止。请先核对原执行，不会自动重发。"
+    if kind == "incomplete_plan":
+        return f"{task}的协作计划不完整，已停止派发。请到任务页核对记录。"
     if kind == "revoked":
         return f"{task}的授权变了，这个任务作废了。"
     raise ValueError(kind)
@@ -173,6 +188,7 @@ def remind(need: str, *, title: str, agent: str, again: bool) -> str:
         "approve": f"{task}的计划还在等你确认，确认之后才会派出去。",
         "answer": f"{who}还在等你回答{task}里的问题。",
         "accept": f"{task}的结果交回来了，还没验收。",
+        "review_failure": f"{task}中{named(agent, after_chinese=True)}交回的失败原因还需你查看。",
         "check": f"{task}还需要你确认{named(agent, after_chinese=True)}是不是已经停了。",
     }[need]
     return f"再提醒一下：{text}" if again else text
@@ -187,6 +203,7 @@ _NEED_LINE = {
     "approve": "的计划等你确认",
     "answer": "有问题等你回答",
     "accept": "的结果等你验收",
+    "review_failure": "有失败回报待查看",
     "check": "要你确认它停了没有",
 }
 
@@ -229,6 +246,10 @@ class Facts:
     ended_at: float
     archived: bool
     snoozed_until: float
+    decision_id: str = ""
+    """For concurrent steps, a second hand-in or question can share the exact same timestamp."""
+    waiting_for_agent: bool = False
+    event_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -271,6 +292,8 @@ def plan_patrol(
         if f.need:
             waited = now - max(f.since, baseline)
             base = f"thread:{f.task_id}:remind"
+            if f.decision_id:
+                base += f":{f.decision_id}"
             line = f"{_quoted(f.title)}{_NEED_LINE[f.need]}"
             # Twice at most. After a long silence (the computer was off) only the later one goes.
             # 最多两次。在很长的沉默之后（电脑关着），只会发后一次。
@@ -287,7 +310,7 @@ def plan_patrol(
                 if f.need == "check" and f.since < baseline and f.activity <= baseline:
                     text = f"恢复运行后，{_quoted(f.title)}没有新动静。请确认{named(f.agent, after_chinese=True)}是不是已经停了。"
                 nudges.append(Nudge(f.task_id, f"{base}:1:{int(f.since)}", text, line))
-        else:
+        elif not f.waiting_for_agent:
             idle = now - max(f.activity, baseline)
             if idle >= cfg.stall_minutes * 60:
                 text = stalled(state=f.state, title=f.title, agent=f.agent, idle=idle)

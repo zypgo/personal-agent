@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.16.0" src="https://img.shields.io/badge/version-0.16.0-2c5545">
+  <img alt="Version 0.18.0" src="https://img.shields.io/badge/version-0.18.0-2c5545">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -67,6 +67,7 @@ The project name, the `personal_agent` package, the `~/.personal-agent` data dir
 | "Note: the budget is due on the 5th of every month." / "How did we settle the budget thing last time?" | What is worth keeping is written as a sentence or two and added to an existing note. When you ask, it checks the knowledge base before it answers instead of going by impression. |
 | "How is that research going?" | It knows where every task handed to every assistant stands and which ones wait for you, and tells you. It speaks up on its own only when it needs your call, a result is back or something failed. For things waiting on you it nudges at most twice. |
 | "Have Grok research it first, then have Muse write it up as a report." | Sees which agents are available and drafts each step's goal, material and acceptance criteria. Once you confirm the plan, they work one after another. |
+| “Use Swarm. Have Source Check verify the citations and Counterpoint look for counterexamples. I’ll combine the results.” | Choose one assistant by name or [set up a Swarm](docs/CLOUD_AGENTS.md#swarm). Once you approve the plan, the two assistants can work in parallel. You review each result. |
 | "Help me connect another computer." | Gives you a connection card, where you choose which computer. |
 | "Stop this task and tell me whether it stopped." | Sends the stop request first, then confirms that the other side really stopped. "Stop requested" and "actually stopped" are shown separately. |
 

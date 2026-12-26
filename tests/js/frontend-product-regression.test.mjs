@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { FakeElement, elements } from "./fake_dom.mjs";
+import { createChatAssignments } from "../../src/personal_agent/channels/web/static/assistant.js";
 import { Store } from "../../src/personal_agent/channels/web/static/store.js";
 
 // Run the real page handlers with controllable media promises. This deliberately does not
@@ -33,6 +34,7 @@ class Element extends FakeElement {
   removeEventListener(type, callback) { this.events.get(type)?.delete(callback); }
   async fire(type, event = {}) { if (!event.preventDefault) event.preventDefault = () => {}; return await Promise.all([...(this.events.get(type) || [])].map(callback => callback(event))); }
   contains(node) { return node === this || elements(this).includes(node); }
+  querySelector(selector) { return elements(this).find(item => item.tagName === selector.toUpperCase()) || null; }
   get disabled() { return this._disabled; }
   set disabled(value) {
     this._disabled = Boolean(value);
@@ -71,7 +73,7 @@ function setup({ record, duration = async () => 1, shrink = async file => file, 
     URL: class extends URL { static createObjectURL() { return "blob:preview"; } static revokeObjectURL(value) { revoked.push(value); } },
     URLSearchParams, FormData, AbortController, Store,
     setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
-    onAccessLost() {}, invalidateRequests() {}, setRequestContext() {}, scopedURL: path => path,
+    createChatAssignments, onAccessLost() {}, invalidateRequests() {}, setRequestContext() {}, scopedURL: path => path,
     record: record || (async () => ({ done: Promise.resolve(null), cancel: () => cancelled.push(true) })),
     canRecord: () => canRecord, audioDuration: duration, shrinkImage: shrink,
     api: async (path, options) => { calls.push({ path, options }); return respond ? await respond(path, options) : {}; },

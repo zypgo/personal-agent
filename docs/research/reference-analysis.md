@@ -570,3 +570,13 @@ SQLite 保证每一次提交都是原子的，所以数据库文件自己，经�
 | [OpenClaw · 交付状态](https://github.com/openclaw/openclaw/blob/55029d41d50657cdad6e5bfd76413f39e6368b08/src/agents/subagents/registry/subagent-delivery-state.ts)（MIT） | 执行结束后还可能等待交付。分开显示执行、交回和验收，超时后保留回执。读取回执不会重启执行或自动验收。 |
 | [Paseo · 时间线投影](https://github.com/getpaseo/paseo/blob/9c4106561ad816fda917f43adce827c01faf47b1/packages/server/src/server/agent/timeline-projection.ts)（Apache-2.0） | 摘要可能合并多条事件。列表只需定位证据，核对时按执行记录和原始事件游标查阅，不用摘要替换审计记录。 |
 | [OpenAI Agents SDK · 交接](https://github.com/openai/openai-agents-python/blob/64fbde5d02b42ae5f9db668eb0184cdb3fc9d775/src/agents/handoffs/__init__.py)（MIT），[人工审批](https://github.com/openai/openai-agents-python/blob/64fbde5d02b42ae5f9db668eb0184cdb3fc9d775/docs/human_in_the_loop.md) | 交接可以限缩上下文，持续批准可能影响后续调用。委派按计划单独审批，下游只接收已验收的直接依赖，执行端声明不能扩大授权。 |
+
+## 十七、指定助手与 Swarm（2026-12-26）
+
+复用本地检出，按下列版本比较。没有引入新的依赖。后续发布及 Issue 状态未联网复查。
+
+| 来源与位置 | 问题与取舍 |
+|---|---|
+| [Alma · 成员选择](https://github.com/yetone/alma/blob/06174f5d8898726e9712efd47eb2c7855d0cd42f/server-go/internal/swarm/core.go)（MIT） | 一个组名可能发给多人。指定助手时限定当前空间已授权的连接，同名先确认 ID，再预览分工。 |
+| [OpenClaw · 目标授权](https://github.com/openclaw/openclaw/blob/55029d41d50657cdad6e5bfd76413f39e6368b08/src/agents/subagents/spawn/acp-spawn-target.ts)（MIT） | 名称解析与实际委派之间授权可能变化。建单时复核每个收件人，指定连接失效时保留选择并说明阻碍。 |
+| [OpenAI Agents SDK · 并行示例](https://github.com/openai/openai-agents-python/blob/64fbde5d02b42ae5f9db668eb0184cdb3fc9d775/examples/agent_patterns/parallelization.py)（MIT） | 进程内并行收集候选适合短任务。跨会话协作用持久任务记录互补分工，由发起人逐份验收后再交给汇总助手，或自己汇总。 |

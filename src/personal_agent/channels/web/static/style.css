@@ -1565,6 +1565,9 @@ body {
 }
 
 .icon-button.send {
+  display: grid;
+  padding: 0;
+  min-height: 0;
   background: var(--accent);
   color: var(--accent-ink);
 }
@@ -1592,28 +1595,54 @@ body {
   display: none;
 }
 
-.composer-note {
-  margin-top: 0.4rem;
-  margin-bottom: 0;
-  color: var(--ink-3);
-  font-size: 0.6875rem;
-  line-height: 1.5;
-  text-align: center;
+.assignment-shortcuts:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0 0.2rem;
 }
 
-.composer-note .keys {
-  display: none;
+.assignment-start {
+  position: relative;
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 0.85rem;
+  color: var(--accent);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-medium);
+  isolation: isolate;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .composer-note .keys {
-    display: inline;
-  }
+.assignment-start::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0.3rem 0;
+  border-radius: var(--r-pill);
+  background: var(--glass-strong);
+  box-shadow: var(--shadow-1);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  content: "";
 }
 
-.chat:not(.chat-empty) .composer-note {
-  display: none;
+.assignment-start:active::before,
+.assignment-start:hover::before {
+  background: var(--accent-soft);
 }
+
+.assignment-start .product-icon {
+  width: 1rem;
+  height: 1rem;
+}
+
 
 .chips {
   display: flex;
@@ -1850,6 +1879,101 @@ dialog.closing::backdrop {
   .sheet.closing {
     animation: dialog-out var(--t-base) var(--ease-ios) both;
   }
+}
+
+.sheet.assignment-sheet {
+  width: min(48rem, 100%);
+  max-width: 100%;
+  color: var(--ink);
+}
+
+.assignment-sheet .assignment-status,
+.assignment-sheet .assignment-media {
+  margin: 0;
+  padding: 0.45rem 1.25rem;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  overflow-wrap: anywhere;
+}
+
+.assignment-sheet .assignment-status.assistant-error {
+  color: var(--danger);
+}
+
+.assignment-sheet .sheet-body {
+  scroll-padding-block: 0.65rem;
+  padding-inline: max(1rem, var(--safe-left)) max(1rem, var(--safe-right));
+}
+
+.assignment-sheet form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.assignment-sheet label:not(.or-check) {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  font-size: var(--fs-footnote);
+  color: var(--ink-2);
+  font-weight: var(--w-medium);
+}
+
+.assignment-sheet :is(select, textarea, input:not([type="checkbox"])) {
+  width: 100%;
+  min-width: 0;
+  padding: 0.65rem 0.8rem;
+  color: var(--ink);
+  font: inherit;
+  font-weight: var(--w-regular);
+  border: 0;
+  border-radius: var(--r-m);
+  background: var(--surface);
+}
+
+.assignment-sheet textarea {
+  resize: vertical;
+}
+
+.assignment-sheet form :is(button, input, textarea, select, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.assignment-sheet .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.assignment-sheet form button {
+  border: 0;
+  background: var(--surface);
+  cursor: pointer;
+  justify-self: start;
+  padding: 0.45rem var(--control-pad);
+  border-radius: var(--r-pill);
+  color: var(--accent);
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+}
+
+.assignment-sheet form button.primary {
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+.assignment-sheet form button:disabled {
+  opacity: 0.5;
+}
+
+.assignment-sheet .sheet-body > .assistant-button {
+  margin-top: 0.5rem;
+}
+
+.assignment-sheet section.or-step-draft {
+  margin: 0;
 }
 
 .sheet-grabber {

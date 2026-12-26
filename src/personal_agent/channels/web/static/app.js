@@ -12,7 +12,7 @@
 // 联代码，而它显示的回答里，可能重复别人写的文字。
 
 import { Live, api, artifactBlob, scopedArtifactBlob, agentSetupBlob, scopedURL, invalidateRequests, setRequestContext, onAccessLost, whoAmI } from "./api.js";
-import { createAssistantCards, createAssistantWelcome } from "./assistant.js";
+import { createAssistantCards, createAssistantWelcome, createChatAssignments } from "./assistant.js";
 import { createChatLayout } from "./chat-layout.js";
 import { createAgentMark, createProductShell } from "./product-shell.js";
 import { activityLabel, connectionLabel, toolLabel, toolProgress } from "./activity.js";
@@ -377,6 +377,7 @@ async function recheckAccess() {
 // ---- 聊天 ----
 function teardownChat() {
   invalidateRequests();
+  ui?.log?.removeEventListener?.("scroll", onScroll);
   ui?.shell?.destroy();
   ui?.cards?.destroy();
   ui?.layout?.destroy();
@@ -500,6 +501,7 @@ function buildChat() {
   ui.cardCount = 0;
   ui.cards = createAssistantCards({
     document, api, onPrompt: setAssistantPrompt, taskHref: scopedURL("/workspace?tab=tasks"),
+    onReuseSwarm: ui.composer.assignments.reuse, onAccount: ui.composer.assignments.account,
     onContextChanged: change => {
       if (change?.leftSpace) return location.assign("/");
       // Took an invitation: carry on in that project, the way the invitation page does.
@@ -613,6 +615,7 @@ async function loadAssistantSpaces() {
     ui.spaceSelect.hidden = choices.length === 0;
     const space = (context.spaces || []).find(item => item.id === context.space_id);
     ui.shell.setContext({ name: context.principal?.display_name, space: spaceLabel(space), role: space?.kind === "personal" ? "仅自己可见" : ROLE_WORDS[context.role] });
+    ui.composer.assignments.setContext(context.principal?.id === session?.principal_id ? context : null);
     applyRole(context.role);
     if (space?.kind === "project") void loadPeople();
   } catch (error) { if (error?.name !== "AbortError" && ui === view) ui.spaceSelect.hidden = true; }
@@ -1232,8 +1235,23 @@ function buildComposer() {
   const actions = h("div", { class: "row-actions" }, mic, audio, send);
   const row = h("div", { class: "row" }, attach, input, actions);
   const recording = h("div", { class: "recording", hidden: true });
-  const element = h("footer", { class: "composer" }, hints, chips, row, recording, picker, voicePicker, h("p", { class: "composer-note" }, h("span", { class: "keys", text: "按 Enter 发送，Shift + Enter 换行。" })));
-  const composer = { element, input, files, chips, hints, send, mic, row, recording, picker, voice: null, voiceStarting: false, pendingImages: 0, pendingAudio: 0, disposed: false, readOnly: false };
+  const assignments = createChatAssignments({
+    document, api, randomUUID: () => newClientId(), agentsHref: scopedURL("/workspace?tab=agents"),
+    read: () => current() && !composer.readOnly ? { text: input.value, files: files.length,
+      busy: composer.pendingImages || composer.pendingAudio || composer.voiceStarting || composer.voice } : null,
+    onNotice: (message, error) => current() && toast(message, { error }),
+    onCreated: async (task, { source, keepDraft }) => {
+      if (!current()) return;
+      if (!keepDraft && source && input.value === source) { input.value = ""; refresh(); }
+      // Give the plan focus before a composer resize can jump past it.
+      // 新计划优先，避免输入框高度变化把审批卡片滚出视口。
+      pinned = false;
+      await ui.cards.refresh();
+      if (current() && !ui.cards.reveal(`agent-plan:${task.id}`)) toast("计划已保存，可在任务页查看。");
+    },
+  });
+  const element = h("footer", { class: "composer" }, assignments.element, hints, chips, row, recording, picker, voicePicker);
+  const composer = { element, assignments, input, files, chips, hints, send, mic, row, recording, picker, voice: null, voiceStarting: false, pendingImages: 0, pendingAudio: 0, disposed: false, readOnly: false };
   const current = () => !composer.disposed && ui?.composer === composer;
   const writing = input.getAttribute("placeholder");
   // A visitor to a project can read it, and cannot add to it: the field says so, instead of
@@ -1262,6 +1280,7 @@ function buildComposer() {
     send.disabled = composer.readOnly || !ready || composer.pendingImages > 0 || composer.voiceStarting;
     send.hidden = !ready && Boolean(mic);
     if (mic) { mic.hidden = ready; mic.disabled = composer.readOnly || composer.voiceStarting || composer.pendingImages > 0; }
+    for (const button of assignments.element.children) button.disabled = Boolean(composer.readOnly || composer.voice || composer.voiceStarting || composer.pendingImages || composer.pendingAudio);
     const suggestions = commandHints(input.value);
     hints.hidden = suggestions.length === 0;
     hints.replaceChildren(
@@ -1297,9 +1316,10 @@ function buildComposer() {
     if (!file || !current() || composer.readOnly) return;
     if (file.size > features.max_voice_bytes) return toast("语音文件太大，请选择更短的录音。", { error: true });
     composer.pendingAudio += 1;
+    refresh();
     let seconds;
     try { seconds = await audioDuration(file); }
-    finally { composer.pendingAudio = Math.max(0, composer.pendingAudio - 1); }
+    finally { composer.pendingAudio = Math.max(0, composer.pendingAudio - 1); if (current()) refresh(); }
     if (!current()) return;
     const entry = store.addPending({ clientId: newClientId(), text: "", voice: { blob: file, name: file.name, seconds }, at: nowSeconds() });
     renderLog();
@@ -1321,7 +1341,7 @@ function buildComposer() {
   root.addEventListener("drop", drop);
   const beforeUnload = event => {
     if (!current()) return;
-    if (input.value.trim() || files.length || composer.pendingImages || composer.pendingAudio || composer.voiceStarting || composer.voice) {
+    if (input.value.trim() || files.length || assignments.hasDraft() || composer.pendingImages || composer.pendingAudio || composer.voiceStarting || composer.voice) {
       event.preventDefault();
       event.returnValue = "";
     }
@@ -1329,6 +1349,7 @@ function buildComposer() {
   window.addEventListener("beforeunload", beforeUnload);
   composer.destroy = () => {
     composer.disposed = true;
+    assignments.destroy();
     composer.voice?.cancel();
     composer.voice = null;
     composer.voiceStarting = false;

@@ -16,13 +16,17 @@ import hashlib
 import json
 import re
 import secrets
+import unicodedata
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
 from personal_agent.collaboration.models import AccessDenied
 from personal_agent.execution.models import ExecutionError
 from personal_agent.orchestration.models import OrchestrationError
+from personal_agent.orchestration.narration import one_line
 from personal_agent.security.redact import known_secret_values, redact
+from personal_agent.security.sanitize import strip_invisible
+from personal_agent.tools.agent_routing import agent_label
 
 if TYPE_CHECKING:
     from personal_agent.app import App
@@ -657,6 +661,33 @@ def _with_progress(task: dict[str, Any], said: dict[str, str]) -> dict[str, Any]
     return {**task, "steps": steps}
 
 
+def _swarm_line(task: dict[str, Any]) -> str:
+    """Summarize the same authorized projection used by the task board, without another read."""
+    swarm = task["swarm"]
+    if swarm["blocked_reason"] == "incomplete_plan":
+        return "Swarm · 分工记录不完整，无法派发。"
+    members = swarm["members"]
+    hidden = known_secret_values()
+
+    def name(seat: dict[str, Any]) -> str:
+        return one_line(agent_label(seat["agent_name"], seat["agent_id"], hidden), 24)
+
+    who = "、".join(name(seat) for seat in members)
+    final = swarm["synthesis"]
+    summary = f"由「{name(final)}」汇总" if final else "发起人汇总"
+    if task["state"] == "planned":
+        progress = "等你批准" if task["can_approve"] else "等待批准"
+    elif swarm["phase"] == "blocked" and swarm["blocked_reason"] == "member_failed":
+        progress = "等待处理失败结果"
+    else:
+        received = len(swarm["received_step_ids"])
+        accepted = len(swarm["accepted_step_ids"])
+        progress = f"已交回 {received}/{len(members)} · 已验收 {accepted}/{len(members)}"
+        if swarm["blocked_reason"] == "agent_busy":
+            progress += " · 等待汇总助手空闲"
+    return f"Swarm · {len(members)} 人并行（{who}） · {summary} · {progress}"
+
+
 def action_cards(
     app: App, actor_id: str, *, include_cross_space_reviews: bool = False
 ) -> dict[str, Any]:
@@ -758,7 +789,7 @@ def action_cards(
                         "agent-plan:" + task["id"],
                         "agent_plan",
                         task["title"],
-                        "这份协作计划等你确认。",
+                        _swarm_line(task) if "swarm" in task else "这份协作计划等你确认。",
                         task["state"],
                         {"task": task},
                         [("approve", "批准并派发"), ("cancel", "取消计划")],
@@ -775,12 +806,20 @@ def action_cards(
                         actions.append(("reject", "不通过"))
                     if not actions:
                         continue
+                    result = attempt.get("result")
+                    failed = (
+                        "swarm" in task
+                        and isinstance(result, dict)
+                        and result.get("outcome") == "failed"
+                    )
                     cards.append(
                         _card(
                             "agent-result:" + attempt["id"],
                             "agent_result",
                             task["title"],
-                            "助手交回了结果。等你验收。",
+                            "助手报告任务失败，等你处理。"
+                            if failed
+                            else "助手交回了结果。等你验收。",
                             attempt["state"],
                             {"task": task, "step": step, "attempt": attempt},
                             actions,
@@ -804,7 +843,7 @@ def action_cards(
                     "agent-task:" + task["id"],
                     "task_status",
                     task["title"],
-                    "协作任务的进度和结果。",
+                    _swarm_line(view) if "swarm" in view else "协作任务的进度和结果。",
                     task["state"],
                     {"task": _with_progress(view, said), "execution_kind": "agent"},
                     [],
@@ -818,6 +857,87 @@ def action_cards(
         "role": member.role,
         "cards": cards,
     }
+
+
+def _named_agent(
+    agents: list[dict[str, Any]], query: str, resource_id: str, limit: int
+) -> dict[str, Any]:
+    """Resolve only within the current grants. A page boundary must never pick a recipient."""
+
+    def full_name(text: str) -> str:
+        flat = " ".join(strip_invisible(text, formatting=True).split())
+        return unicodedata.normalize("NFC", flat).casefold()
+
+    hidden = known_secret_values()
+    target = agent_label(query, "", hidden).casefold()
+    if not target:
+        raise AssistantError("Enter a connection name.")
+    # A long query must not resolve through its truncated prefix alone. If labels
+    # collide, still ask the owner to choose an ID even when a full name matches.
+    # 长名称不能只凭前缀认人。显示名冲突时，即使输入全名也要确认连接 ID。
+    requested = full_name(query)
+    exact = requested == target
+    matches = []
+    for agent in agents:
+        if resource_id and agent["id"] != resource_id:
+            continue
+        label = agent_label(agent["name"], agent["id"], hidden)
+        if label.casefold() == target:
+            exact = exact or full_name(agent["name"]) == requested
+            matches.append(
+                {
+                    "id": agent["id"],
+                    "name": label,
+                    "kind": agent["kind"],
+                    "availability": agent["availability"],
+                    "wake_mode": agent["wake_mode"],
+                }
+            )
+    if not exact:
+        matches.clear()
+    unique = len(matches) == 1
+    return {
+        "status": "matched" if unique else "ambiguous" if matches else "not_found",
+        "agent_id": matches[0]["id"] if unique else None,
+        "match_count": len(matches),
+        "matches": matches[:limit],
+        "next_action": "preview" if unique else "ask_for_connection_id" if matches else "ask_owner",
+    }
+
+
+def _agent_task_summary(task: dict[str, Any]) -> dict[str, Any]:
+    """Keep the overview bounded. Full receipts and instructions belong in a single-task read."""
+    row = {
+        key: task[key]
+        for key in ("id", "title", "state", "visibility", "revision", "created_at", "updated_at")
+    }
+    if "swarm" not in task:
+        return row
+    hidden = known_secret_values()
+
+    def seat(value: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": value["id"],
+            "agent_name": agent_label(value["agent_name"], value["agent_id"], hidden),
+            "stage": value["stage"],
+            "waiting_for": value["waiting_for"],
+        }
+
+    swarm = task["swarm"]
+    row["swarm"] = {
+        "phase": swarm["phase"],
+        "members": [seat(member) for member in swarm["members"]],
+        "synthesis": seat(swarm["synthesis"]) if swarm["synthesis"] else None,
+        "accepted_step_ids": swarm["accepted_step_ids"],
+        "blocking_step_ids": swarm["blocking_step_ids"],
+        "synthesis_unlocked": swarm["synthesis_unlocked"],
+        "synthesis_ready": swarm["synthesis_ready"],
+        "blocked_reason": swarm["blocked_reason"],
+    }
+    row["delivery"] = {
+        key: task["delivery"][key] for key in ("stage", "needs_you", "next_action", "step_id")
+    }
+    return row
 
 
 def inspect_workspace(
@@ -875,7 +995,11 @@ def inspect_workspace(
         store = app.orchestration
         if store is None:
             raise AssistantError("Agent collaboration is unavailable.")
-        if topic == "agents":
+        if topic == "agents" and query:
+            # Management lists also contain retired connections. Only active, granted
+            # connections may be named in a proposal, even with an explicit ID.
+            value = _named_agent(store.routing_agents(actor_id), query, resource_id, limit)
+        elif topic == "agents":
             value = (
                 store.get_agent(resource_id, actor_id)
                 if resource_id
@@ -886,18 +1010,7 @@ def inspect_workspace(
                 store.get_task(resource_id, actor_id)
                 if resource_id
                 else [
-                    {
-                        key: task[key]
-                        for key in (
-                            "id",
-                            "title",
-                            "state",
-                            "visibility",
-                            "revision",
-                            "created_at",
-                            "updated_at",
-                        )
-                    }
+                    _agent_task_summary(task)
                     for task in store.list_tasks(actor_id, limit=limit, summary=True)
                 ]
             )

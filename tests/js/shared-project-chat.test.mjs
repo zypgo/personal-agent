@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { FakeElement, FakeText, elements, toHtml } from "./fake_dom.mjs";
+import { createChatAssignments } from "../../src/personal_agent/channels/web/static/assistant.js";
 import { Store } from "../../src/personal_agent/channels/web/static/store.js";
 import { parsePairing } from "../../src/personal_agent/channels/web/static/format.js";
 
@@ -30,6 +31,7 @@ class Element extends FakeElement {
   removeEventListener(type, callback) { this.events.get(type)?.delete(callback); }
   async fire(type, event = {}) { return await Promise.all([...(this.events.get(type) || [])].map(callback => callback({ preventDefault() {}, ...event }))); }
   contains(node) { return node === this || elements(this).includes(node); }
+  querySelector(selector) { return elements(this).find(item => item.tagName === selector.toUpperCase()) || null; }
   querySelectorAll(selector) { return selector === "button" ? elements(this).filter(item => item.tagName === "BUTTON") : []; }
   focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }
   get isConnected() { return this.root === true || Boolean(this.parentElement?.isConnected); }
@@ -71,7 +73,7 @@ function chat({ search = "", hash = "", respond = async () => ({}), whoami = asy
   const context = {
     document, window, location, history, navigator: {}, URL, URLSearchParams, FormData, AbortController, Store,
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
-    onAccessLost() {}, invalidateRequests() {}, setRequestContext() {}, scopedURL: path => path,
+    createChatAssignments, onAccessLost() {}, invalidateRequests() {}, setRequestContext() {}, scopedURL: path => path,
     whoAmI: async (...args) => { asked.push(args); return await whoami(...args); },
     api: async (path, options) => { calls.push({ path, options }); return await respond(path, options); },
     createAgentMark: () => new Element("span"), renderMarkdown: (_doc, text) => Object.assign(new Element("p"), { textContent: text }),
@@ -293,6 +295,19 @@ test("becoming a member again opens the box, and says what changed", () => {
   assert.deepEqual(plain(c.toasts), [{ message: "你在这个项目里的权限变了：现在是成员。", error: false }]);
   composer.input.value = "能说话了"; composer.refresh();
   assert.equal(composer.send.disabled, false);
+});
+
+test("the assignment shortcuts wait for a matching authenticated space and a writable role", async () => {
+  for (const [role, id, visible] of [["owner","me",true],["member","me",true],["viewer","me",false],["member","other",false]]) {
+    const me = account(role); me.principal.id = id;
+    const c = chat({ respond: async path => path === "/api/v3/me" ? me : path === "/api/v3/members" ? { members } : {} });
+    const view = c.page.attach(), strip = view.composer.assignments.element;
+    assert.equal(strip.hidden, true);
+    await c.page.loadAssistantSpaces();
+    assert.equal(!strip.hidden, visible);
+    assert.deepEqual(plain(strip.children.map(item => item.name)), ["single", "swarm"]);
+    assert.ok(c.calls.every(item => !item.method || item.method === "GET"));
+  }
 });
 
 test("the space picker calls a personal space 个人空间, and the header says what the person is here", async () => {

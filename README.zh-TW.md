@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.16.0" src="https://img.shields.io/badge/version-0.16.0-2c5545">
+  <img alt="版本 0.18.0" src="https://img.shields.io/badge/version-0.18.0-2c5545">
   <img alt="Python 3.11 以上" src="https://img.shields.io/badge/python-3.11%2B-2c5545">
   <img alt="MIT 授權" src="https://img.shields.io/badge/license-MIT-2c5545">
   <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-2c5545">
@@ -67,6 +67,7 @@
 | 「記一下：預算每月五號提交。」「上次預算那件事是怎麼定的？」 | 值得留下的，寫成一兩句，加進知識庫裡已有的筆記；你問起來，它先翻知識庫再回答，不憑印象。 |
 | 「那個調查做得怎麼樣了？」 | 它知道交給各個助理的每個任務做到哪了、哪些在等你，直接告訴你。只在需要你拿主意、結果交回來、沒做成的時候主動說，等你的事最多提醒兩次。 |
 | 「讓 Grok 先調查，再讓 Muse 整理成報告。」 | 看有哪些 Agent 可以用，擬好每一步的目標、素材和驗收標準。你確認計畫後，依先後順序分頭去做。 |
+| 「用 Swarm，讓『資料查核』核對出處，『獨立複查』找反例，我來彙整。」 | 在輸入框旁指定一位助手或選 [Swarm](docs/CLOUD_AGENTS.md#swarm)。你核准計畫後，兩位助手可以同步進行，各自交回成果供你驗收。 |
 | 「幫我接入另一台電腦。」 | 給你一張接入卡片，在裡面選是哪台電腦。 |
 | 「停掉這個任務，告訴我停下來沒有。」 | 先送出停止請求，再確認對方真的停了。「已請求停止」和「確實停了」分開顯示。 |
 

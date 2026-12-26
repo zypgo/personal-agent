@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { deliveryTask, reviewCard, statusCard } from "./delivery-fixtures.mjs";
+import { deliveryTask, reviewCard, statusCard, swarmTask } from "./delivery-fixtures.mjs";
 import { FakeElement, FakeText, elements, find, toHtml } from "./fake_dom.mjs";
 import { createAssistantCards, createAssistantWelcome, greeting, nativeCardRequest, workspaceRequest } from "../../src/personal_agent/channels/web/static/assistant.js";
 
@@ -59,7 +59,7 @@ const proposal = (action = "create_space", draft = { name: "读书项目" }, tar
 const agents = [{ id: "agent-a", name: "研究助手", kind: "grok", state: "active", owner_id: "alice", allowed_actor_ids: [], shared_environment: true, wake_mode: "manual", secret_env: {} }, { id: "agent-b", name: "整理助手", kind: "muse", state: "active", owner_id: "alice", shared_environment: true, wake_mode: "manual" }];
 const connectionFixture = () => ({ agent_id: "agent-a", mcp_url: "https://example.invalid/mcp?space=current", openapi_url: "https://example.invalid/worker/openapi.json?space=current", openapi_download_path: "/api/v4/agents/agent-a/openapi.json", bridge_url: "https://example.invalid/api/v4/bridge.py", instructions: "<script>not executable</script> Claim first; report a result." });
 
-function setup({ cards = [], respond, admin = false, role = "owner", now, taskHref, language } = {}) {
+function setup({ cards = [], respond, admin = false, role = "owner", now, taskHref, language, onReuseSwarm, onAccount } = {}) {
   const document = documentFixture(), state = { cards: clone(cards) }, calls = [], notices = [], prompts = [], downloads = [], setupDownloads = [], contextChanges = [], changes = [], shown = [];
   if (language) document.defaultView = { navigator: { language } };
   const api = async (path, options = {}) => {
@@ -82,7 +82,7 @@ function setup({ cards = [], respond, admin = false, role = "owner", now, taskHr
     if (path.endsWith("/complete")) { state.cards = state.cards.filter(item => !path.includes(item.id)); return { ok: true }; }
     return { ok: true };
   };
-  const ui = createAssistantCards({ document, api, onNotice: (...args) => notices.push(args), onPrompt: prompt => prompts.push(prompt), onContextChanged: change => contextChanges.push(change), onChange: (...args) => changes.push(args), onShow: view => shown.push(view), downloadArtifact: (...args) => downloads.push(args), downloadConnection: (...args) => setupDownloads.push(args), pollMs: 0, ...(now ? { now } : {}), ...(taskHref ? { taskHref } : {}) });
+  const ui = createAssistantCards({ document, api, onReuseSwarm, onAccount, onNotice: (...args) => notices.push(args), onPrompt: prompt => prompts.push(prompt), onContextChanged: change => contextChanges.push(change), onChange: (...args) => changes.push(args), onShow: view => shown.push(view), downloadArtifact: (...args) => downloads.push(args), downloadConnection: (...args) => setupDownloads.push(args), pollMs: 0, ...(now ? { now } : {}), ...(taskHref ? { taskHref } : {}) });
   document.body.append(ui.element);
   return { ui, document, state, calls, notices, prompts, downloads, setupDownloads, contextChanges, changes, shown };
 }
@@ -998,4 +998,70 @@ test("the chat connection form accepts only owner choices, with previous custom 
     const actual=s.calls.find(call=>call.path.endsWith("/begin")).json.payload;
     assert.deepEqual(actual.capabilities,editing?saved.capabilities:["synthesis","cost:high","custom"]);
   }
+});
+
+test("chat opens the requested Swarm receipt and removes reuse when the current actor loses eligibility", async () => {
+  const task = swarmTask(), reused = [], accounts = [];
+  const account = { principal: { id: "alice" }, role: "member", space_id: "space-a" };
+  const s = setup({
+    respond: path => path === "/api/assistant/cards" ? { ...account, cards: [statusCard(task), reviewCard(task)] } : undefined,
+    onReuseSwarm: (task, from) => reused.push([task.id, from]), onAccount: value => accounts.push(value),
+  });
+  await s.ui.refresh(); await click(openTask(s, task.title));
+  const seat = id => find(detail(s), "button").find(item => item.dataset.stepId === id);
+  await click(seat("member_1")); assert.equal(s.document.activeElement.className, "tl-receipt");
+  assert.match(detail(s).textContent, /成功回报 1\/2/);
+  await click(seat("member_2")); assert.match(s.document.activeElement.textContent, /独立检查/);
+  const old = button(detail(s), "复用阵容");
+  await click(old); assert.deepEqual(reused, [[task.id, old]]);
+  account.role = "viewer"; await s.ui.refresh();
+  assert.equal(accounts.at(-1).role, "viewer"); assert.equal(button(detail(s), "复用阵容"), undefined);
+  assert.doesNotMatch(seat("member_1").textContent, /去验收/);
+  await click(old); assert.equal(reused.length, 1);
+  assert.ok(s.calls.every(call => call.method === "GET"));
+});
+
+test("the chat team opens a member's own question while leaving the parallel review untouched", async () => {
+  const task = swarmTask(), step = task.steps[1];
+  step.delivery_stage = step.state = step.attempt.state = "waiting_input";
+  task.questions = [{ id: "question", step_id: step.id, attempt_id: step.attempt.id, text: "哪份资料？", state: "open", can_answer: true, choices: [] }];
+  Object.assign(task.swarm.members[1], { stage: "waiting_input", next_action: "answer", question_ids: ["question"] });
+  const question = { id: "question", kind: "agent_question", status: "waiting_input", data: { task, question: task.questions[0] }, actions: [{ id: "answer" }] };
+  const s = setup({ cards: [statusCard(task), question, reviewCard(task)] });
+  await s.ui.refresh(); await click(openTask(s, task.title));
+  await click(find(detail(s), "button").find(item => item.dataset.stepId === step.id));
+  assert.equal(s.document.activeElement, cardOf(s, "agent_question"));
+  assert.ok(button(cardOf(s, "agent_result"), "验收通过"));
+  assert.ok(s.calls.every(call => call.method === "GET"));
+});
+
+test("a Swarm approval identifies the exact recipients and handoff, and a missing team cannot keep its old approval", async () => {
+  const task = swarmTask({ phase: "awaiting_approval" });
+  task.steps[0].agent_name = "研\u200B究组"; task.steps[1].agent_name = " 研究组 ";
+  const plan = { ...planCard(), data: { task } };
+  const s = setup({ cards: [plan, statusCard(task)] });
+  await s.ui.refresh();
+  const card = cardOf(s, "agent_plan"), approve = button(card, "批准并派发");
+  assert.match(card.textContent, /研究组 · agent-1/);
+  assert.match(card.textContent, /研究组 · agent-2/);
+  assert.match(card.textContent, /成员 1 · 已指定/);
+  assert.match(card.textContent, /全部前序验收通过/);
+  assert.doesNotMatch(card.textContent, /\u200B/);
+  task.swarm.members = []; task.swarm.blocked_reason = "incomplete_plan";
+  s.state.cards = [plan, statusCard(task)]; await s.ui.refresh();
+  await click(approve); assert.equal(cardOf(s, "agent_plan"), undefined);
+  assert.ok(s.calls.every(call => call.method === "GET"));
+});
+
+test("a failure pauses other seats without a stale accept action or a loss of evidence", async () => {
+  const task = swarmTask({ phase: "blocked" });
+  task.swarm.blocked_reason = "member_failed"; task.swarm.received_step_ids = [];
+  task.steps[0].attempt.result.outcome = task.delivery.evidence[0].outcome = "failed";
+  const s = setup({ cards: [statusCard(task), reviewCard(task)] });
+  await s.ui.refresh();
+  const card = cardOf(s, "agent_result");
+  assert.equal(button(card, "验收通过"), undefined); assert.ok(button(card, "不通过…"));
+  await click(openTask(s, task.title));
+  assert.match(detail(s).textContent, /已暂停领取新任务/); assert.match(detail(s).textContent, /执行端报告失败/);
+  assert.ok(s.calls.every(call => call.method === "GET"));
 });

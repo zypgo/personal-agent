@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from personal_agent.orchestration.models import ACTIVE_ATTEMPTS, TASK_TERMINAL
+from personal_agent.orchestration.models import ACTIVE_ATTEMPTS, TASK_TERMINAL, OrchestrationError
 
 # Only fixed diagnostics belong in a list. A worker's free text stays in the detail.
 # 列表只展示固定诊断码，执行端的自由文本仅留在详情。
@@ -47,6 +47,57 @@ ACTION_NEEDS = {
     "verify_execution": "check",
     "verify_wake": "check",
 }
+
+_MEMBER_ROLES = ("general", "research", "synthesis", "verify", "review", "coding")
+
+
+def swarm_plan(value: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """Bind each seat to one required step in a parallel plan, before hashing it.
+
+    在计划校验值生成前，核对每个席位与并行计划的必需步骤一一对应。
+    """
+    if not isinstance(value, dict) or set(value) != {"members", "synthesis"}:
+        raise OrchestrationError("Specify Swarm members and a synthesis seat or null.")
+    members, synthesis = value["members"], value["synthesis"]
+    if not isinstance(members, list) or not 2 <= len(members) <= 5:
+        raise OrchestrationError("A Swarm requires two to five parallel members.")
+    if (
+        len(steps) != len(members) + int(synthesis is not None)
+        or len({s["agent_id"] for s in steps}) != len(steps)
+        or not all(s["required"] for s in steps)
+    ):
+        raise OrchestrationError("Each Swarm seat requires a distinct, required agent step.")
+    seats: list[dict[str, Any]] = []
+    for index, step in enumerate(steps):
+        last = index == len(members)
+        seat = synthesis if last else members[index]
+        expected = "synthesis" if last else f"member_{index + 1}"
+        if (
+            not isinstance(seat, dict)
+            or set(seat) != {"id", "role", "pinned"}
+            or seat["id"] != expected
+            or step["id"] != expected
+            or type(seat["pinned"]) is not bool
+            or seat["role"] not in (("synthesis",) if last else _MEMBER_ROLES)
+            or step["depends_on"] != ([s["id"] for s in seats] if last else [])
+        ):
+            raise OrchestrationError("The Swarm seat or its dependencies do not match the plan.")
+        seats.append(dict(seat))
+    return {
+        "members": seats[: len(members)],
+        "synthesis": seats[-1] if synthesis is not None else None,
+    }
+
+
+def intact_swarm(plan: object, steps: list[dict[str, Any]]) -> bool:
+    """Recheck the saved seat order, grants and edges even if a step row is missing."""
+    if not isinstance(plan, dict) or set(plan) != {"members", "synthesis", "agents"}:
+        return False
+    try:
+        swarm_plan({"members": plan.get("members"), "synthesis": plan.get("synthesis")}, steps)
+    except OrchestrationError:
+        return False
+    return plan.get("agents") == [[s["agent_id"], s["agent_generation"]] for s in steps]
 
 
 def _evidence(
@@ -160,8 +211,10 @@ def project_delivery(
     task: dict[str, Any], *, authorized: bool, now: float, stats: ReceiptStats | None = None
 ) -> None:
     """Annotate a fresh view. No I/O, new grants, wake calls or state transitions."""
+    incomplete = "swarm" in task and not intact_swarm(task["swarm"], task["steps"])
     live = (
         authorized
+        and not incomplete
         and task["desired_state"] == "run"
         and task["state"] not in TASK_TERMINAL
         and now < task["deadline_at"]
@@ -184,14 +237,35 @@ def project_delivery(
             q["can_answer"] = live and asking
             if asking:
                 open_attempts.add(q["attempt_id"])
-    accepted = {s["id"] for s in task["steps"] if s["state"] == "accepted"}
-    evidence = []
+    receipts = {
+        step["id"]: _evidence(step["attempt"], task["deadline_at"], stats)
+        for step in task["steps"]
+        if step["attempt"]
+    }
+    evidence = [r for r in receipts.values() if r]
+    accepted = {
+        step["id"]
+        for step in task["steps"]
+        if step["state"] == "accepted"
+        and step["attempt"]
+        and step["attempt"]["state"] == "accepted"
+        and step["attempt"]["result_eligible"]
+        and (receipt := receipts.get(step["id"]))
+        and not receipt["late"]
+        and receipt["outcome"] == "succeeded"
+    }
+    failed = {
+        step["id"]
+        for step in task["steps"]
+        if "swarm" in task
+        and step["state"] == "result_reported"
+        and (receipt := receipts.get(step["id"]))
+        and receipt["outcome"] == "failed"
+    }
     stages: dict[str, str] = {}
     for step in task["steps"]:
         attempt = step["attempt"]
-        receipt = _evidence(attempt, task["deadline_at"], stats) if attempt else None
-        if receipt:
-            evidence.append(receipt)
+        receipt = receipts.get(step["id"])
         # Eligibility was decided on receipt. A worker lease may end while
         # a timely result is waiting for its human reviewer.
         # 按收件时的租约判定是否及时。交回后等待人工验收期间，租约可以自然结束。
@@ -211,7 +285,7 @@ def project_delivery(
             task,
             step,
             receipt,
-            blocked=any(dep not in accepted for dep in step["depends_on"]),
+            blocked=bool(failed) or any(dep not in accepted for dep in step["depends_on"]),
             asking=step["current_attempt"] in open_attempts,
             now=now,
         )
@@ -230,11 +304,13 @@ def project_delivery(
             w
             for w in task["wakes"]
             if w["can_confirm_stopped"]
-            and (w["state"] == "uncertain" or task["desired_state"] == "cancel")
+            and (bool(failed) or w["state"] == "uncertain" or task["desired_state"] == "cancel")
         ),
         None,
     )
-    review = next((s for s in task["steps"] if s["can_reject"]), None)
+    review = next((s for s in task["steps"] if s["id"] in failed and s["can_reject"]), None)
+    if review is None:
+        review = next((s for s in task["steps"] if s["can_reject"]), None)
     if check:
         action, target = "verify_execution", check["id"]
     elif task["can_approve"]:
@@ -245,7 +321,7 @@ def project_delivery(
         action, target = "review_result", review["id"]
     elif wake:
         action, target = "verify_wake", wake["step_id"]
-    elif stage in {"awaiting_approval", "unclaimed", "running", "waiting_input"}:
+    elif not incomplete and stage in {"awaiting_approval", "unclaimed", "running", "waiting_input"}:
         action = "wait"
     elif evidence:
         action = "view_evidence"
@@ -259,4 +335,164 @@ def project_delivery(
         "next_action": action,
         "step_id": target,
         "evidence": evidence,
+    }
+    if "swarm" in task:
+        task["swarm"] = _swarm_view(
+            task, now=now, incomplete=incomplete, failed=bool(failed), accepted_ids=accepted
+        )
+
+
+_WAITS = {
+    "awaiting_approval": "approval",
+    "unclaimed": "claim",
+    "running": "execution",
+    "waiting_input": "answer",
+    "awaiting_acceptance": "acceptance",
+    "blocked": "dependencies",
+    "execution_risk": "verification",
+}
+
+
+def _swarm_view(
+    task: dict[str, Any], *, now: float, incomplete: bool, failed: bool, accepted_ids: set[str]
+) -> dict[str, Any]:
+    """Use only this task's authorized views. Seat order is independent of receipt order.
+
+    只引用本任务已授权的视图。各席顺序不受回报先后影响。
+    """
+    plan = task["swarm"]
+    busy = task.pop("_synthesis_busy", False)
+    steps = {s["id"]: s for s in task["steps"]}
+    evidence = {r["step_id"]: r for r in task["delivery"]["evidence"]}
+    questions: dict[str, list[str]] = {}
+    for q in task["questions"]:
+        if q["can_answer"]:
+            questions.setdefault(q["step_id"], []).append(q["id"])
+    checks = {
+        w["step_id"]
+        for w in task["wakes"]
+        if w["can_confirm_stopped"]
+        and (failed or w["state"] == "uncertain" or task["desired_state"] == "cancel")
+    }
+
+    def seat(spec: dict[str, Any]) -> dict[str, Any]:
+        sid = spec["id"]
+        step = steps[sid]
+        stage = step["delivery_stage"]
+        waiting = _WAITS.get(stage)
+        if sid == "synthesis" and busy and stage == "unclaimed":
+            waiting = "availability"
+        if failed and sid != "synthesis" and stage == "blocked":
+            waiting = "acceptance"
+        if step["can_confirm_stopped"]:
+            action, waiting = "verify_execution", "verification"
+        elif sid in checks:
+            action, waiting = "verify_wake", "verification"
+        elif task["can_approve"]:
+            action = "approve"
+        elif sid in questions:
+            action = "answer"
+        elif step["can_reject"]:
+            action = "review_result"
+        elif sid in evidence:
+            action = "view_evidence"
+        elif waiting:
+            action = "wait"
+        else:
+            action = "view_timeline"
+        return {
+            "id": sid,
+            "role": spec["role"],
+            "pinned": spec["pinned"],
+            "agent_id": step["agent_id"],
+            "agent_name": step["agent_name"],
+            "stage": stage,
+            "waiting_for": waiting,
+            "next_action": action,
+            "question_ids": questions.get(sid, []),
+        }
+
+    if incomplete:
+        # Do not invent identities for missing seats or copy unchecked event fields.
+        # 缺失席位不猜测身份，也不透传未校验的事件字段。
+        return {
+            "phase": "blocked",
+            "members": [],
+            "synthesis": None,
+            "running_step_ids": [],
+            "received_step_ids": [],
+            "accepted_step_ids": [],
+            "blocking_step_ids": [],
+            "synthesis_unlocked": False,
+            "synthesis_ready": False,
+            "blocked_reason": "incomplete_plan",
+        }
+    members = [seat(spec) for spec in plan["members"]]
+    synthesis = seat(plan["synthesis"]) if plan["synthesis"] else None
+    running = []
+    received = []
+    accepted = []
+    blocking = []
+    for member in members:
+        sid = member["id"]
+        attempt = steps[sid]["attempt"]
+        if member["stage"] == "running" and attempt and attempt["lease_expires_at"] > now:
+            running.append(sid)
+        receipt = evidence.get(sid)
+        if receipt and receipt["outcome"] == "succeeded" and not receipt["late"]:
+            received.append(sid)
+        if sid in accepted_ids:
+            accepted.append(sid)
+        else:
+            blocking.append(sid)
+    unlocked = synthesis is not None and not blocking
+    ready = bool(
+        unlocked
+        and synthesis
+        and not busy
+        and synthesis["stage"] == "unclaimed"
+        and task["approved_at"] is not None
+        and task["desired_state"] == "run"
+        and task["state"] not in TASK_TERMINAL
+        and task["deadline_at"] > now
+    )
+    state = task["state"]
+    reason: str | None = None
+    if state in TASK_TERMINAL:
+        phase = state
+        reason = {
+            "expired": "expired",
+            "revoked": "revoked",
+            "failed": "member_failed",
+            "cancelled": "cancel_requested",
+        }.get(state)
+    elif state == "planned":
+        phase, reason = "awaiting_approval", "approval_required"
+    elif state == "uncertain":
+        phase, reason = "blocked", "execution_risk"
+    elif task["desired_state"] == "cancel":
+        phase = "blocked"
+        reason = (
+            "member_failed" if task["stop_reason"] == "required_step_failed" else "cancel_requested"
+        )
+    elif failed:
+        phase, reason = "blocked", "member_failed"
+    elif unlocked:
+        phase = "synthesis"
+        if synthesis and synthesis["waiting_for"] == "availability":
+            reason = "agent_busy"
+    else:
+        phase = "parallel"
+        reason = "waiting_results" if len(received) < len(members) else "waiting_acceptance"
+    return {
+        "phase": phase,
+        "members": members,
+        "synthesis": synthesis,
+        "running_step_ids": running,
+        "received_step_ids": received,
+        "accepted_step_ids": accepted,
+        "blocking_step_ids": blocking,
+        "synthesis_unlocked": unlocked,
+        "synthesis_ready": ready,
+        "blocked_reason": reason,
     }

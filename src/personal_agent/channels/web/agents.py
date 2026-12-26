@@ -34,8 +34,7 @@ from personal_agent.orchestration.models import (
     digest,
 )
 from personal_agent.security.redact import known_secret_values, redact, register_secret_envs
-from personal_agent.security.sanitize import strip_invisible
-from personal_agent.tools.agent_routing import RoutingPolicy, route
+from personal_agent.tools.agent_routing import RoutingPolicy, bind_preview, route
 
 if TYPE_CHECKING:
     from personal_agent.app import App
@@ -63,13 +62,14 @@ def store_for(app: App) -> OrchestrationStore:
     return app.orchestration
 
 
-def _routing_preview(app: App, actor: str, data: dto.RoutingPreviewInput) -> dict[str, Any]:
+def _routing_preview(
+    app: App, actor: str, policy: RoutingPolicy, visibility: str
+) -> dict[str, Any]:
     """Read the current selection without saving prompts, reservations or a preview session."""
-    policy = RoutingPolicy(data.task_kind, data.max_cost, data.require_recent)
-    conditions = data.model_dump(include={"task_kind", "max_cost", "require_recent", "visibility"})
+    conditions = policy.conditions(visibility)
     now = app.clock.now()
     result: dict[str, Any] = {
-        **conditions,
+        **{k: v for k, v in conditions.items() if k != "seats"},
         "as_of": now,
         "preview_id": None,
         "requires_human_approval": True,
@@ -82,31 +82,22 @@ def _routing_preview(app: App, actor: str, data: dto.RoutingPreviewInput) -> dic
     except BudgetExceeded:
         return {**result, "reasons": ["budget_exhausted"]}
     agents = store.routing_agents(actor)
-    _, selection = route(agents, actor=actor, visibility=data.visibility, now=now, policy=policy)
+    _, selection = route(agents, actor=actor, visibility=visibility, now=now, policy=policy)
     result["reasons"] = selection["reasons"]
     if not selection["steps"]:
         result["blocked_steps"] = selection.get("blocked_steps", {})
         return result
-    # Include only the chosen recipients. No worker reports, private task identities or grants.
-    # 只展示入选的连接，不带出执行端上报、私有任务标识或授权名单。
-    by_id = {agent["id"]: agent for agent in agents}
-    secrets = known_secret_values()
-    for step in selection["steps"]:
-        agent = by_id[step["agent_id"]]
-        result["steps"].append(
-            {
-                **step,
-                "agent_name": redact(strip_invisible(agent["name"]), secrets),
-                "agent_generation": agent["generation"],
-                "shared_environment": agent["shared_environment"],
-                "fallback_reasons": step.get("fallback_reasons", []),
-            }
-        )
-    # A comparison value, never a grant. Recompute from current authorized connections at
-    # creation. New heartbeats need not invalidate an unchanged contact classification.
-    # 只用于比较，不能授予权限。建单时按当前授权重算，心跳刷新而联系状态不变时仍可确认。
-    result["preview_id"] = digest(
-        [app.space_id, actor, app.actor_snapshot(actor), conditions, result["steps"]]
+    # Never return an unauthorized pin, even as an echo of the submitted constraints.
+    if policy.seats:
+        result["seats"] = conditions["seats"]
+    result["steps"] = selection["steps"]
+    bind_preview(
+        result,
+        agents,
+        actor=actor,
+        space_id=app.space_id,
+        authority=app.actor_snapshot(actor),
+        conditions=conditions,
     )
     return result
 
@@ -281,9 +272,17 @@ class AgentApi:
     async def routing_preview(self, request: Request) -> Response:
         app, session = self.selected(request, write=True)
         data = await body(request, dto.RoutingPreviewInput)
-        return answer({"routing": _routing_preview(app, session.principal_id, data)})
+        return answer(
+            {"routing": _routing_preview(app, session.principal_id, data.policy(), data.visibility)}
+        )
 
-    async def tasks(self, request: Request) -> Response:
+    async def routed_task(self, request: Request) -> Response:
+        # Older servers may ignore unknown fields on /tasks. A separate URL fails closed
+        # if the server changed between the preview and the owner's submission.
+        # 预览后服务端若回退，专用路径会失败，避免旧版忽略选人条件后保存普通任务。
+        return await self.tasks(request, require_routing=True)
+
+    async def tasks(self, request: Request, *, require_routing: bool = False) -> Response:
         app, session = self.selected(request, write=request.method == "POST")
         store = store_for(app)
         if request.method == "GET":
@@ -291,11 +290,19 @@ class AgentApi:
                 session.principal_id, summary=request.query_params.get("view") == "summary"
             )
             return answer({"tasks": self.shown(app, tasks)})
-        data = await body(request, dto.TaskInput)
+        data = await body(request, dto.RoutedTaskInput if require_routing else dto.TaskInput)
         steps = [step.model_dump() for step in data.steps]
         for step in steps:
             step["acceptance"] = step["acceptance"].strip()
         routing = data.routing
+        policy = routing.policy() if routing else None
+        routing_hash = None
+        if routing and policy:
+            constraints = {
+                **policy.conditions(routing.visibility),
+                "preview_id": routing.preview_id,
+            }
+            routing_hash = digest([constraints, data.timeout_s])
         created = routing is None
 
         def validate_routing() -> None:
@@ -303,9 +310,9 @@ class AgentApi:
             # previous receipt. Retrying a lost response must never pick a new recipient.
             # 存储在建单事务内先查旧回执，再为新请求复验。重试丢失的响应不能重新选人。
             nonlocal created
-            assert routing is not None
+            assert routing is not None and policy is not None
             request.state.v3_revalidate()
-            current = _routing_preview(app, session.principal_id, routing)
+            current = _routing_preview(app, session.principal_id, policy, routing.visibility)
             if (
                 routing.visibility != data.visibility
                 or routing.preview_id != current["preview_id"]
@@ -328,8 +335,9 @@ class AgentApi:
             steps=steps,
             deadline_at=app.clock.now() + data.timeout_s,
             visibility=data.visibility,
-            routing_hash=digest([routing.model_dump(), data.timeout_s]) if routing else None,
+            routing_hash=routing_hash,
             validate_routing=validate_routing if routing else None,
+            swarm=policy.swarm() if policy else None,
         )
         if created:
             self.changed(app)
@@ -677,6 +685,7 @@ class AgentApi:
             Route("/api/v4/agents/{agent_id}/token", self.token, methods=["POST"]),
             Route("/api/v4/agents/{agent_id}/revoke", self.revoke, methods=["POST"]),
             Route("/api/v4/routing/preview", self.routing_preview, methods=["POST"]),
+            Route("/api/v4/routing/tasks", self.routed_task, methods=["POST"]),
             Route("/api/v4/tasks", self.tasks, methods=["GET", "POST"]),
             Route("/api/v4/tasks/{task_id}", self.task),
             Route("/api/v4/tasks/{task_id}/approve", self.approve, methods=["POST"]),

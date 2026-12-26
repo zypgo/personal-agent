@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from itertools import chain
 from typing import Any, Literal
 from urllib.parse import urlencode
 
@@ -23,11 +24,32 @@ from personal_agent.core.budget import BudgetExceeded
 from personal_agent.harness.runctx import RunContext
 from personal_agent.orchestration.models import OrchestrationConflict, OrchestrationError, digest
 from personal_agent.orchestration.store import OrchestrationStore
-from personal_agent.tools.agent_routing import CostLimit, RoutingPolicy, TaskKind, route
+from personal_agent.security.redact import known_secret_values
+from personal_agent.tools.agent_routing import (
+    CostLimit,
+    RoutingPolicy,
+    RoutingSeat,
+    TaskKind,
+    agent_label,
+    bind_preview,
+    route,
+)
 from personal_agent.tools.agent_status import StatusView, read_status
 from personal_agent.tools.base import FULL, SCHEDULED, Category, ToolDef, ToolRegistry, ToolResult
 
 PROFILES = frozenset({FULL, SCHEDULED})
+_CHOICE_FIELDS = (
+    "id",
+    "name",
+    "kind",
+    "specialties",
+    "cost",
+    "contact",
+    "wake_mode",
+    "blocked",
+    "availability",
+    "shared_environment",
+)
 
 
 class AgentStep(TypedDict):
@@ -53,18 +75,103 @@ def _failure(exc: OrchestrationError | AccessDenied) -> ToolResult:
     return ToolResult(f"Error: {exc}", error=True)
 
 
-def _routing_agents(rc: RunContext, store: OrchestrationStore) -> list[dict[str, Any]]:
+def _selection(
+    rc: RunContext,
+    store: OrchestrationStore,
+    policy: RoutingPolicy,
+    visibility: str,
+    steps: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     rc.require_authorized()
     try:
         rc.app.budget.check_run(rc.run_id, rc.cost_cap_usd)
     except BudgetExceeded as exc:
         raise OrchestrationError("The run or daily budget is exhausted.") from exc
-    return store.routing_agents(rc.principal_id)
+    agents = store.routing_agents(rc.principal_id)
+    catalog, selection = route(
+        agents,
+        actor=rc.principal_id,
+        visibility=visibility,
+        now=rc.app.clock.now(),
+        policy=policy,
+        steps=steps,
+    )
+    if policy.seats:
+        if steps is None:
+            # The seat picker needs the declared fit, never the worker's raw report.
+            secrets = known_secret_values()
+            catalog = [{key: agent[key] for key in _CHOICE_FIELDS} for agent in catalog]
+            for agent in catalog:
+                agent["name"] = agent_label(agent["name"], agent["id"], secrets)
+        bind_preview(
+            selection,
+            agents,
+            actor=rc.principal_id,
+            space_id=rc.app.space_id,
+            authority=rc.app.actor_snapshot(rc.principal_id),
+            conditions=policy.conditions(visibility),
+        )
+    return catalog, selection
+
+
+def _routing_output(message: dict[str, Any], cap: int) -> str:
+    """Preserve whole JSON records, the routing decision and any existing approval receipt."""
+    # Stop encoding the full catalog at the budget, even with thousands of connections.
+    # 候选再多也只编码到输出上限。先保住回执与完整选择，再按剩余空间放候选。
+    parts = []
+    size = 0
+    for part in json.JSONEncoder(ensure_ascii=False).iterencode(message):
+        size += len(part)
+        if size > cap:
+            break
+        parts.append(part)
+    else:
+        return "".join(parts)
+
+    def encode(data: Any) -> str:
+        return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+    routing = message.get("routing", {})
+    agents = message.get("agents", [])
+    base = {k: v for k, v in message.items() if k not in {"routing", "notice", "agents"}}
+    base["compact"] = True
+    if "agents" in message:
+        base.update(agents=[], agent_count=len(agents))
+    keys = ("task_kind", "preview_id", "reasons", "requires_human_approval")
+    essentials = {k: routing[k] for k in keys if k in routing}
+    steps = routing.get("steps", [])
+    core = ("id", "agent_id", "depends_on")
+    base["routing"] = routing
+    for extras in (("role", "pinned", "agent_name", "warnings"), ("role", "pinned"), ()):
+        if len(encode(base)) <= cap:
+            break
+        reduced = {
+            **essentials,
+            "steps": [{k: step[k] for k in (*core, *extras) if k in step} for step in steps],
+        }
+        if extras and routing.get("blocked_steps"):
+            reduced["blocked_steps"] = routing["blocked_steps"]
+        base["routing"] = reduced
+    if len(encode(base)) > cap:
+        # A long custom plan has already been saved. The task ID still opens every step.
+        base["routing"] = essentials
+    left = cap - len(encode(base))
+    selected = {step["agent_id"] for step in steps}
+    for agent in chain(
+        (a for a in agents if a["id"] in selected),
+        (a for a in agents if a["id"] not in selected),
+    ):
+        row = {k: agent[k] for k in _CHOICE_FIELDS}
+        left -= len(encode(row)) + int(bool(base["agents"]))
+        if left < 0:
+            break
+        base["agents"].append(row)
+    return encode(base)
 
 
 def _receipt(rc: RunContext, task: dict[str, Any], routing: dict[str, Any] | None = None) -> str:
     planned = task["state"] == "planned"
-    return json.dumps(
+    return _routing_output(
         {
             "task_id": task["id"],
             "state": task["state"],
@@ -82,20 +189,25 @@ def _receipt(rc: RunContext, task: dict[str, Any], routing: dict[str, Any] | Non
                 "Report its current state. Don't poll or submit a duplicate."
             ),
         },
-        ensure_ascii=False,
+        rc.app.config.runtime.tool_output_chars,
     )
 
 
 @function_tool(
     name_override="list_agents",
     description_override=(
-        "Preview a delegation without waking anyone. Use routing.steps for ids and dependencies. "
+        "Preview without waking anyone. For single use one seat with id=single and an exact "
+        "agent_id. For swarm use 2-5 parallel member_1, member_2, ... and a final synthesis "
+        "seat (default 2+1). Only omit synthesis if the owner will combine the results. "
+        "Set each role and agent_id (exact or auto). Keep named choices, clarify ambiguous names. "
+        "Use routing.steps for ids and dependencies. "
         "For research → synthesis → verification or review, choose the corresponding task_kind. "
         "independent_review uses separate draft and review agents. Specialties and per-step "
         "cost tiers (cost:included/low/standard/high) come from owner declarations only. "
         "max_cost excludes unknown costs unless any. require_recent needs contact within 120s, "
         "never a promise of pickup. Manual agents need the owner to start them. "
-        "Keep the same constraints when calling delegate_agents. Explain blocked options."
+        "Keep the same constraints and preview_id for delegate_agents. Explain blocked options. "
+        "compact=true can omit candidates. Resolve named agents by exact authorized ID."
     ),
 )
 async def list_agents_tool(
@@ -105,22 +217,21 @@ async def list_agents_tool(
     require_recent: bool = False,
     required_capabilities: list[str] | None = None,
     visibility: Literal["private", "space"] = "private",
+    seats: list[RoutingSeat] | None = None,
 ) -> str:
     rc = ctx.context
     try:
         store = _store(rc)
-        policy = RoutingPolicy.from_args(task_kind, max_cost, require_recent, required_capabilities)
-        agents, routing = route(
-            _routing_agents(rc, store),
-            actor=rc.principal_id,
-            visibility=visibility,
-            now=rc.app.clock.now(),
-            policy=policy,
+        policy = RoutingPolicy.from_args(
+            task_kind, max_cost, require_recent, required_capabilities, seats
         )
+        agents, routing = _selection(rc, store, policy, visibility)
     except (OrchestrationError, AccessDenied) as exc:
         return _failure(exc)
     return ToolResult(
-        json.dumps({"routing": routing, "agents": agents}, ensure_ascii=False),
+        _routing_output(
+            {"routing": routing, "agents": agents}, rc.app.config.runtime.tool_output_chars
+        ),
         untrusted=True,
     )
 
@@ -128,7 +239,10 @@ async def list_agents_tool(
 @function_tool(
     name_override="delegate_agents",
     description_override=(
-        "Propose a plan for human approval. Keep the owner's constraints from list_agents. "
+        "Propose a plan for human approval. Keep the owner's choices, seats and preview_id "
+        "from list_agents. Never replace a named recipient. In swarm give parallel members "
+        "different assignments (e.g. check sources and challenge assumptions). Only synthesis "
+        "depends on all members, and gets their results after each was accepted. "
         "Use exact agent ids or auto for a single step or a named workflow. Use research → "
         "synthesis → verify (or review) or draft → review with those exact step ids and each "
         "step depending only on the previous one. Use general for custom plans with explicit ids.\n"
@@ -155,6 +269,8 @@ async def delegate_agents_tool(
     max_cost: CostLimit = "any",
     require_recent: bool = False,
     required_capabilities: list[str] | None = None,
+    seats: list[RoutingSeat] | None = None,
+    preview_id: str | None = None,
 ) -> str:
     rc = ctx.context
     try:
@@ -173,7 +289,11 @@ async def delegate_agents_tool(
                 "Keep the title under 200 characters, each prompt under 16000 and each expected "
                 "result (acceptance) under 4000."
             )
-        policy = RoutingPolicy.from_args(task_kind, max_cost, require_recent, required_capabilities)
+        policy = RoutingPolicy.from_args(
+            task_kind, max_cost, require_recent, required_capabilities, seats
+        )
+        if preview_id is not None and (not policy.seats or len(preview_id) != 64):
+            raise OrchestrationError("Use the preview_id and seats from list_agents.")
         planned_steps: list[dict[str, Any]] = [
             {**step, "acceptance": (step.get("acceptance") or "").strip(), "required": True}
             for step in steps
@@ -191,6 +311,7 @@ async def delegate_agents_tool(
                 "visibility": visibility,
                 # Preserve hashes for retries of proposals saved before routing existed.
                 **({"routing": policy.fields()} if policy != RoutingPolicy() else {}),
+                **({"preview_id": preview_id} if preview_id is not None else {}),
             }
         )
         marker = (
@@ -215,15 +336,14 @@ async def delegate_agents_tool(
             else:
                 # Re-evaluate after any policy interruption, in the same transaction as
                 # saving the concrete recipients. A preview is never an admission ticket.
-                _, routing = route(
-                    _routing_agents(rc, store),
-                    actor=rc.principal_id,
-                    visibility=visibility,
-                    now=rc.app.clock.now(),
-                    policy=policy,
-                    steps=planned_steps,
-                )
+                if preview_id is None:
+                    policy = policy.pin_steps(planned_steps)
+                _, routing = _selection(rc, store, policy, visibility, planned_steps)
+                if preview_id is not None and preview_id != routing["preview_id"]:
+                    raise OrchestrationConflict("Routing changed. Check list_agents again.")
                 for step, decision in zip(planned_steps, routing["steps"], strict=True):
+                    if step["agent_id"] not in ("auto", decision["agent_id"]):
+                        raise OrchestrationConflict("A step conflicts with its selected recipient.")
                     step["agent_id"] = decision["agent_id"]
                 task = store.create_task(
                     rc.principal_id,
@@ -232,6 +352,7 @@ async def delegate_agents_tool(
                     steps=planned_steps,
                     deadline_at=rc.app.clock.now() + timeout_s,
                     visibility=visibility,
+                    swarm=policy.swarm(),
                 )
                 rc.app.db.kv_set(
                     marker,
@@ -251,18 +372,23 @@ async def delegate_agents_tool(
             recipient=rc.origin.recipient,
             session_key=rc.session_key,
         )
-    rc.app.live.publish({"type": "agents_changed"})
-    return _receipt(rc, task, routing)
+    if previous is None:
+        rc.app.live.publish({"type": "agents_changed"})
+    receipt = _receipt(rc, task, routing)
+    # Seat receipts include owner-supplied connection names.
+    return ToolResult(receipt, untrusted=True) if policy.seats else receipt
 
 
 @function_tool(
     name_override="agent_task_status",
     description_override=(
         "Check once, never poll. Prefer view=summary for stage, next action, dependencies, wake "
-        "mode and evidence references without long text. Without task_id, the latest twenty. "
+        "mode and evidence references without long text. For swarm check members, blocking_step_ids, "
+        "synthesis and synthesis_ready. Without task_id, the latest twenty. "
         "For long summaries pass next_offset as offset (tasks, or steps within one task). "
         "For compact references request a task by id. With task_id, default gives full "
-        "details, optionally for one step_id. For a single "
+        "details, optionally for one step_id. Large swarm details return compact=true and a "
+        "summary. Continue with view=summary and next_offset. For a single "
         "step's reported result use view=evidence (text, chars 1-6000) or artifacts (file links). "
         "Pass task_id, step_id and the attempt_id from delivery.evidence. Continue with next_offset "
         "in redacted characters or file count. A report still needs human acceptance."
@@ -383,6 +509,8 @@ def _review_delegate(arguments: dict[str, Any]) -> str:
         "max_cost",
         "require_recent",
         "required_capabilities",
+        "seats",
+        "preview_id",
         "steps",
         "timeout_s",
     )

@@ -20,6 +20,7 @@ from personal_agent.orchestration.models import (
 from personal_agent.orchestration.store import OrchestrationStore
 from personal_agent.security.redact import known_secret_values, redact
 from personal_agent.security.sanitize import strip_invisible
+from personal_agent.tools.agent_routing import agent_label
 
 StatusView = Literal["default", "summary", "evidence", "artifacts"]
 MAX_PAGE_CHARS = 6000
@@ -99,6 +100,41 @@ def _step_view(step: dict[str, Any], space_id: str, *, summary: bool) -> dict[st
     return view
 
 
+def _swarm_view(swarm: dict[str, Any], secrets: list[str]) -> dict[str, Any]:
+    """Project only coordination state. Never forward an unreviewed body or worker metadata."""
+
+    def seat(value: dict[str, Any]) -> dict[str, Any]:
+        selected = _only(
+            value,
+            "id",
+            "role",
+            "pinned",
+            "agent_id",
+            "stage",
+            "waiting_for",
+            "next_action",
+            "question_ids",
+        )
+        if value.get("agent_id") and isinstance(value.get("agent_name"), str):
+            selected["agent_name"] = agent_label(value["agent_name"], value["agent_id"], secrets)
+        return selected
+
+    output = _only(
+        swarm,
+        "phase",
+        "running_step_ids",
+        "received_step_ids",
+        "accepted_step_ids",
+        "blocking_step_ids",
+        "synthesis_unlocked",
+        "synthesis_ready",
+        "blocked_reason",
+    )
+    output["members"] = [seat(item) for item in swarm["members"]]
+    output["synthesis"] = seat(swarm["synthesis"]) if swarm.get("synthesis") else None
+    return output
+
+
 def _task_view(
     task: dict[str, Any],
     space_id: str,
@@ -122,6 +158,11 @@ def _task_view(
         for step in task["steps"]
         if step_id is None or step["id"] == step_id
     ]
+    if task.get("swarm"):
+        secrets = known_secret_values()
+        output["swarm"] = _swarm_view(task["swarm"], secrets)
+        for step in output["steps"]:
+            step["agent_name"] = agent_label(step["agent_name"], step["agent_id"], secrets)
     output["wakes"] = [
         {
             **_only(wake, "agent_id", "step_id", "state"),
@@ -155,7 +196,9 @@ def _task_view(
     return output
 
 
-def _summary_page(views: list[dict[str, Any]], *, single: bool, offset: int, cap: int) -> str:
+def _summary_page(
+    views: list[dict[str, Any]], *, single: bool, offset: int, cap: int, abridged: bool = False
+) -> str:
     """Split on complete tasks or steps, keeping references with the steps they describe."""
     rows = views[0]["steps"] if single else views
     if offset and offset >= len(rows):
@@ -164,7 +207,7 @@ def _summary_page(views: list[dict[str, Any]], *, single: bool, offset: int, cap
     while True:
         group = rows[offset:end]
         partial = offset > 0 or end < len(rows)
-        page: dict[str, Any] = {}
+        page: dict[str, Any] = {"compact": True} if abridged else {}
         if partial:
             page.update(offset=offset, next_offset=end if end < len(rows) else None)
         if single:
@@ -194,11 +237,27 @@ def _summary_page(views: list[dict[str, Any]], *, single: bool, offset: int, cap
     # 单项仍超限时，保留能继续取证的标识，避免返回被截断的 JSON。
     item = page["task"] if single else group[0]
     compact = _only(item, "id", "state")
+    if "swarm" in item:
+        swarm = item["swarm"]
+        compact["swarm"] = {
+            **_only(
+                swarm,
+                "phase",
+                "blocking_step_ids",
+                "synthesis_unlocked",
+                "synthesis_ready",
+                "blocked_reason",
+            ),
+            "member_count": len(swarm["members"]),
+            "synthesis": _only(swarm["synthesis"], "id", "agent_id", "stage")
+            if swarm["synthesis"]
+            else None,
+        }
     delivery = _only(item["delivery"], "stage", "needs_you", "next_action", "step_id")
     compact["delivery"] = delivery
     if single:
         compact["steps"] = [
-            _only(step, "id", "state", "wake_mode", "delivery_stage") for step in group
+            _only(step, "id", "agent_id", "state", "wake_mode", "delivery_stage") for step in group
         ]
         delivery["evidence"] = [
             _only(e, "step_id", "attempt_id", "outcome", "late")
@@ -310,4 +369,10 @@ def read_status(
     result = _task_view(task, rc.app.space_id, summary=view == "summary", step_id=step_id)
     if view == "summary":
         return _summary_page([result], single=True, offset=offset, cap=cap)
-    return _json({"task": result})
+    detail = _json({"task": result})
+    if task.get("swarm") and len(detail) > cap:
+        # A full plan can contain six long reports. Preserve the real evidence references
+        # and the acceptance gate instead of letting the guard split a JSON record.
+        summary = _task_view(task, rc.app.space_id, summary=True, step_id=step_id)
+        return _summary_page([summary], single=True, offset=0, cap=cap, abridged=True)
+    return detail

@@ -87,8 +87,13 @@ async function networkFirst(request) {
     if (fresh.ok) cache.put(request, fresh.clone());
     return fresh;
   } catch {
+    // The workbench precaches the same public CSS without the chat page's version query.
+    // 工作台已预存同一份公共样式。仅当前版本的聊天页可复用，不忽略其他查询参数。
+    const url = new URL(request.url);
+    const sharedStyle = url.search === `?v=${VERSION}` && url.pathname.endsWith(".css") && SHELL.includes(url.pathname);
     const kept =
       (await cache.match(request)) ??
+      (sharedStyle ? await cache.match(url.pathname) : undefined) ??
       (request.mode === "navigate" ? await cache.match("/") : undefined);
     return kept ?? new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain" } });
   }

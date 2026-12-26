@@ -16,12 +16,19 @@ import re
 import secrets
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from itertools import islice
+from itertools import groupby, islice
+from operator import itemgetter
 from typing import Any
 
 from personal_agent.clock import Clock, SystemClock
 from personal_agent.db import Database, loads
-from personal_agent.orchestration.delivery import WAKE_CODES, ReceiptStats, project_delivery
+from personal_agent.orchestration.delivery import (
+    WAKE_CODES,
+    ReceiptStats,
+    intact_swarm,
+    project_delivery,
+    swarm_plan,
+)
 from personal_agent.orchestration.models import (
     ACTIVE_ATTEMPTS,
     AGENT_KINDS,
@@ -66,7 +73,16 @@ _TASK_FIELDS = (
     "created_at",
     "updated_at",
 )
-_TASK_HEADERS = f"""SELECT {",".join(_TASK_FIELDS)}, authorization, approver_authorization
+# One indexed lookup per task, independent of surviving steps. Read the immutable
+# plan only if the creation event is missing. Do not load prompts into a summary.
+# 席位从索引首条事件读取，不依赖步骤是否齐全。仅事件缺失时回看计划，摘要不加载指令正文。
+_SWARM_VALUE = """NULLIF(COALESCE((
+    SELECT CASE WHEN e.event_type='task.created' AND json_valid(e.data)
+                THEN COALESCE(json_extract(e.data,'$.swarm'),'null') END
+    FROM orchestration_events e WHERE e.task_id=t.id ORDER BY e.id LIMIT 1),
+    CASE WHEN json_valid(t.plan) THEN json_extract(t.plan,'$.swarm') END),'null')"""
+_SWARM_COLUMN = f"{_SWARM_VALUE} AS swarm"
+_TASK_HEADERS = f"""SELECT {",".join(_TASK_FIELDS)}, authorization, approver_authorization, {_SWARM_COLUMN}
                     FROM orchestration_tasks t"""
 _ATTEMPT_FIELDS = (
     "task_id",
@@ -100,6 +116,15 @@ _STEP_SUMMARY = (
 )
 _STEP_FIELDS = (*_STEP_SUMMARY, "prompt", "acceptance", "rejection_reason")
 _QUESTION_SUMMARY = "task_id,id,step_id,attempt_id,state,created_at,answered_at"
+# A worker's request ID is local to its attempt. The task's answer endpoint
+# needs a distinct public ID when two workers happen to use the same one.
+# 执行端各自编号。若两个席位使用同一编号，任务的回答入口需要区分它们。
+_WORKER_QUESTIONS = """
+    SELECT q.*,CASE WHEN q.id GLOB 'swq_*' THEN (
+        SELECT json_extract(e.data,'$.worker_question_id') FROM orchestration_events e
+        WHERE e.task_id=q.task_id AND e.attempt_id=q.attempt_id AND e.event_type='question.asked'
+          AND json_extract(e.data,'$.question_id')=q.id LIMIT 1
+    ) END AS worker_question_id FROM orchestration_questions q"""
 _WAKE_SUMMARY = (
     "id,agent_id,agent_generation,task_id,step_id,state,detail,reserved_at,expires_at,"
     "finished_at,claimed_at,attempt_id,stopped_by,stopped_at"
@@ -111,6 +136,42 @@ _RECEIPT_SUMMARY = """
     CASE WHEN json_valid(a.result) THEN json_type(a.result)='object' END AS has_result,
     CASE WHEN json_valid(a.result) THEN json_extract(a.result,'$.outcome') END AS outcome,
     CASE WHEN json_valid(a.result) THEN json_array_length(a.result,'$.artifacts') END AS artifact_count"""
+
+# A missing prerequisite must block this step, without hiding other ready tasks.
+# Use the same direct, current receipts when admitting work and building its input.
+# 缺前置时只阻止本步骤。领取与生成输入使用相同的直接依赖和当前回执。
+_DEPENDENCIES = """
+    json_each(s.depends_on) d
+    LEFT JOIN orchestration_steps p ON p.task_id=s.task_id AND p.id=d.value
+      AND d.type='text' AND p.state='accepted'
+    LEFT JOIN orchestration_attempts r ON r.id=p.current_attempt AND r.task_id=p.task_id
+      AND r.step_id=p.id AND r.agent_id=p.agent_id AND r.generation=p.generation
+      AND r.agent_generation=p.agent_generation AND r.state='accepted' AND r.result_eligible=1
+      AND (r.result_received_at IS NULL OR r.result_received_at < min(r.lease_expires_at,t.deadline_at))
+      AND CASE WHEN json_valid(r.result) THEN json_extract(r.result,'$.outcome')='succeeded' END"""
+
+# A reported failure cannot be accepted. Hold new Swarm admissions while the
+# owner reviews it. Existing attempts can still reconnect and hand in evidence.
+# 失败不能验收通过。显式 Swarm 暂停新领取，原尝试仍可重连并交回证据。
+_READY = f"""
+    FROM orchestration_steps s JOIN orchestration_tasks t ON t.id=s.task_id
+    JOIN orchestration_agents g ON g.id=s.agent_id AND g.generation=s.agent_generation
+    WHERE s.state='queued' AND s.current_attempt IS NULL AND g.state='active'
+      AND t.approved_at IS NOT NULL AND t.desired_state='run' AND t.deadline_at>:now
+      AND t.state IN ('queued','running','waiting_input','awaiting_acceptance')
+      AND CASE WHEN s.depends_on='[]' THEN 1
+               WHEN json_valid(s.depends_on) THEN json_type(s.depends_on)='array'
+                 AND NOT EXISTS (SELECT 1 FROM {_DEPENDENCIES} WHERE r.id IS NULL) END
+      AND (NOT EXISTS (
+          SELECT 1 FROM orchestration_steps f JOIN orchestration_attempts a ON a.id=f.current_attempt
+          WHERE f.task_id=t.id AND f.state='result_reported' AND a.task_id=t.id AND a.step_id=f.id
+            AND CASE WHEN json_valid(a.result) THEN json_extract(a.result,'$.outcome')='failed' END
+      ) OR {_SWARM_VALUE} IS NULL)"""
+_NOT_WOKEN = """
+    AND NOT EXISTS (SELECT 1 FROM orchestration_wakes w
+                    WHERE w.task_id=s.task_id AND w.step_id=s.id
+                      AND w.agent_generation=s.agent_generation)"""
+_READY_ORDER = "ORDER BY t.created_at,s.position,t.id"
 
 # Rank metadata after reconciliation. This does not grant permission to perform any action.
 # The requester/space owner reviews work. Only the agent owner can vouch for an execution.
@@ -148,6 +209,15 @@ def _id_batches(ids: Iterable[str]) -> Iterator[tuple[tuple[str, ...], str]]:
 
 def _id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(12)}"
+
+
+def _saved_dependencies(step: sqlite3.Row) -> list[str] | None:
+    if step["depends_on"] == "[]":
+        return []
+    values = loads(step["depends_on"])
+    if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+        return None
+    return values
 
 
 class OrchestrationStore:
@@ -207,7 +277,9 @@ class OrchestrationStore:
         return row
 
     def _task(self, task_id: str) -> sqlite3.Row:
-        row = self.db.one("SELECT * FROM orchestration_tasks WHERE id=?", (task_id,))
+        row = self.db.one(
+            f"SELECT t.*,{_SWARM_COLUMN} FROM orchestration_tasks t WHERE id=?", (task_id,)
+        )
         if row is None:
             raise OrchestrationNotFound("Task not found.")
         return row
@@ -314,7 +386,12 @@ class OrchestrationStore:
     def _task_authorized(self, task: sqlite3.Row) -> bool:
         return task["id"] in self._authorized_task_ids([task])
 
-    def _authorized_task_ids(self, tasks: Iterable[sqlite3.Row]) -> set[str]:
+    def _authorized_task_ids(
+        self,
+        tasks: Iterable[sqlite3.Row],
+        *,
+        incomplete: set[str] | None = None,
+    ) -> set[str]:
         """Check every grant, sharing snapshots only within this check.
 
         按批检查每一步的授权。成员快照只在这一次检查内复用。
@@ -330,30 +407,52 @@ class OrchestrationStore:
             )
         }
         checked: set[str] = set()
-        for ids, marks in _id_batches(tuple(valid)):
-            for grant in self.db.query(
-                f"""SELECT s.task_id, s.agent_generation, a.generation, a.state, a.owner_id,
-                           a.owner_authorization, a.allowed_actor_ids, a.shared_environment
+        for ids, marks in _id_batches(valid):
+            # Stream one layout at a time. A grant can be shared by many tasks in
+            # this statement, but the generation and visibility checks are per step.
+            # 游标逐单核对。不跨语句复用授权，每步单独核对代次和可见性。
+            grants = self.db.execute(
+                f"""SELECT s.task_id,s.id,s.agent_id,s.required,s.depends_on,
+                           s.agent_generation,a.generation,a.state,a.owner_id,
+                           a.owner_authorization,a.allowed_actor_ids,a.shared_environment
                     FROM orchestration_steps s LEFT JOIN orchestration_agents a ON a.id=s.agent_id
-                    WHERE s.task_id IN ({marks})""",
+                    WHERE s.task_id IN ({marks}) ORDER BY s.task_id,s.position""",
                 ids,
-            ):
-                task = valid.get(grant["task_id"])
-                if task is None:
-                    continue
-                if (
-                    grant["generation"] != grant["agent_generation"]
-                    or not self._can_use_agent(grant, task["actor_id"], snapshots)
-                    or (
-                        task["visibility"] == "private"
-                        and grant["shared_environment"]
-                        and grant["owner_id"] != task["actor_id"]
-                    )
-                ):
-                    del valid[task["id"]]
+            )
+            permissions: dict[tuple[str, str], bool] = {}
+            for key, rows in groupby(grants, itemgetter("task_id")):
+                task = valid[key]
+                actor = task["actor_id"]
+                private = task["visibility"] == "private"
+                plan = task["swarm"]
+                steps = []
+                for grant in rows:
+                    agent = grant["agent_id"]
+                    permission = (actor, agent)
+                    if permission not in permissions:
+                        permissions[permission] = self._can_use_agent(grant, actor, snapshots)
+                    if (
+                        grant["generation"] != grant["agent_generation"]
+                        or not permissions[permission]
+                        or (private and grant["shared_environment"] and grant["owner_id"] != actor)
+                    ):
+                        break
+                    if plan is not None:
+                        steps.append(
+                            {
+                                "id": grant["id"],
+                                "agent_id": agent,
+                                "agent_generation": grant["agent_generation"],
+                                "required": grant["required"],
+                                "depends_on": _saved_dependencies(grant),
+                            }
+                        )
                 else:
-                    checked.add(task["id"])
-        return checked.intersection(valid)
+                    if plan is None or (isinstance(plan, str) and intact_swarm(loads(plan), steps)):
+                        checked.add(key)
+                    elif incomplete is not None:
+                        incomplete.add(key)
+        return checked
 
     def authorized(self, task_id: str) -> bool:
         return self._task_authorized(self._task(task_id))
@@ -666,6 +765,7 @@ class OrchestrationStore:
         visibility: str = "private",
         routing_hash: str | None = None,
         validate_routing: Callable[[], None] | None = None,
+        swarm: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         snapshot = self._snapshot(actor_id)
         request_id = identifier(request_id, "request ID")
@@ -684,6 +784,9 @@ class OrchestrationStore:
         # 第一份回执拥有它的截止时间。HTTP 客户端在丢了创建的响应之后，通常会把相对超时重新变成
         # now+timeout。
         request: dict[str, Any] = {"title": title, "steps": clean, "visibility": visibility}
+        if swarm is not None:
+            swarm = swarm_plan(swarm, clean)
+            request["swarm"] = swarm
         if routing_hash is not None or validate_routing is not None:
             if (
                 not isinstance(routing_hash, str)
@@ -695,17 +798,19 @@ class OrchestrationStore:
         request_hash = digest(request)
         with self.db.tx():
             existing = self.db.one(
-                "SELECT * FROM orchestration_tasks WHERE actor_id=? AND request_id=?",
+                f"SELECT t.*,{_SWARM_COLUMN} FROM orchestration_tasks t WHERE actor_id=? AND request_id=?",
                 (actor_id, request_id),
             )
             if existing is not None:
                 self._require_task_access(existing, actor_id)
                 if existing["request_hash"] != request_hash:
                     raise OrchestrationConflict("Request ID already belongs to another plan.")
-                if (
-                    routing_hash is not None
-                    and existing["state"] not in TASK_TERMINAL
-                    and existing["deadline_at"] <= self.clock.now()
+                # A retried creation can be the first read after a member's
+                # lease elapsed, long before the deadline for the whole team.
+                # 重试建单可能是某席失联后的首次读取，整单尚未到期也须核对。
+                if existing["state"] not in TASK_TERMINAL and (
+                    swarm is not None
+                    or (routing_hash is not None and existing["deadline_at"] <= self.clock.now())
                 ):
                     self._reconcile_locked()
                     existing = self._task(existing["id"])
@@ -736,13 +841,18 @@ class OrchestrationStore:
                     )
                 step["agent_generation"] = agent["generation"]
             task_id = _id("task")
-            plan = {
+            plan: dict[str, Any] = {
                 "revision": 1,
                 "title": title,
                 "steps": clean,
                 "deadline_at": deadline,
                 "visibility": visibility,
             }
+            if swarm is not None:
+                plan["swarm"] = {
+                    **swarm,
+                    "agents": [[s["agent_id"], s["agent_generation"]] for s in clean],
+                }
             plan_hash = digest(plan)
             self.db.execute(
                 """INSERT INTO orchestration_tasks
@@ -780,7 +890,13 @@ class OrchestrationStore:
                         int(step["required"]),
                     ),
                 )
-            self._event(task_id, "task.created", {"revision": 1, "plan_hash": plan_hash})
+            created: dict[str, Any] = {"revision": 1, "plan_hash": plan_hash}
+            if swarm is not None:
+                # The short creation event lets the board restore seat identities without
+                # parsing every plan's instructions. The immutable plan binds their hash.
+                # 从创建事件还原精简席位，无需解析整批计划正文。席位纳入不可变计划的校验值。
+                created["swarm"] = plan["swarm"]
+            self._event(task_id, "task.created", created)
             return self._view_task(self._task(task_id), actor_id=actor_id)
 
     def _require_plan(self, task: sqlite3.Row, revision: int, plan_hash: str) -> None:
@@ -880,6 +996,7 @@ class OrchestrationStore:
 
     def _question_view(self, row: sqlite3.Row) -> dict[str, Any]:
         result = dict(row)
+        result["id"] = result.pop("worker_question_id", None) or result["id"]
         result["choices"] = loads(row["choices"], [])
         return result
 
@@ -910,10 +1027,14 @@ class OrchestrationStore:
                 except (OrchestrationAccessDenied, OrchestrationNotFound):
                     pass
             views[task["id"]] = view
+            if task["swarm"] is not None:
+                view["swarm"] = loads(task["swarm"], {}) if isinstance(task["swarm"], str) else {}
         authorized = self._authorized_task_ids(
-            row
-            for row in tasks
-            if views[row["id"]]["can_manage"] and row["state"] not in TASK_TERMINAL
+            (
+                row
+                for row in tasks
+                if views[row["id"]]["can_manage"] and row["state"] not in TASK_TERMINAL
+            ),
         )
         stats: ReceiptStats | None = {} if summary else None
         for ids, marks in _id_batches(views):
@@ -969,11 +1090,17 @@ class OrchestrationStore:
             f"""SELECT s.task_id,s.required,s.depends_on,s.{",s.".join(step_fields)},
                        a.name AS agent_name, a.kind AS agent_kind,
                        a.owner_id AS agent_owner_id, a.shared_environment,
-                       CASE WHEN s.agent_generation=a.generation THEN a.wake_mode END AS agent_wake_mode
+                       CASE WHEN s.agent_generation=a.generation THEN a.wake_mode END AS agent_wake_mode,
+                       CASE WHEN s.id='synthesis' AND s.state='queued' THEN
+                           s.agent_id IN (SELECT agent_id FROM orchestration_attempts
+                             WHERE state IN ('claimed','running','waiting_input','uncertain'))
+                       END AS synthesis_busy
                 FROM orchestration_steps s JOIN orchestration_agents a ON a.id=s.agent_id
                 WHERE s.task_id IN ({marks}) ORDER BY s.task_id,s.position""",
             ids,
         ):
+            if step["synthesis_busy"] and "swarm" in views[step["task_id"]]:
+                views[step["task_id"]]["_synthesis_busy"] = True
             view = {
                 key: step[key]
                 for key in (
@@ -986,7 +1113,10 @@ class OrchestrationStore:
             }
             view["required"] = bool(step["required"])
             view["shared_environment"] = bool(step["shared_environment"])
-            view["depends_on"] = loads(step["depends_on"], [])
+            deps = _saved_dependencies(step)
+            if deps is None and "swarm" in views[step["task_id"]]:
+                views[step["task_id"]]["swarm"] = {}
+            view["depends_on"] = deps or []
             if writer == step["agent_owner_id"]:
                 owned.add(step["agent_id"])
             attempt = attempts.get((step["task_id"], step["id"]))
@@ -1061,38 +1191,21 @@ class OrchestrationStore:
                 else [
                     self._question_view(row)
                     for row in self.db.query(
-                        "SELECT * FROM orchestration_questions WHERE attempt_id=? ORDER BY created_at,id",
+                        f"{_WORKER_QUESTIONS} WHERE q.attempt_id=? ORDER BY q.created_at,q.id",
                         (attempt["id"],),
                     )
                 ]
             )
             if payload and current:
                 step = self._step(attempt["task_id"], attempt["step_id"])
-                dependencies = []
-                for dep_id in loads(step["depends_on"], []):
-                    dep = self._step(attempt["task_id"], dep_id)
-                    if dep["state"] != "accepted":
-                        raise OrchestrationConflict("A dependency is no longer accepted.")
-                    receipt = self.db.row(
-                        "SELECT result FROM orchestration_attempts WHERE id=?",
-                        (dep["current_attempt"],),
-                    )
-                    accepted = loads(receipt["result"], {})
-                    dependencies.append(
-                        {
-                            "step_id": dep_id,
-                            "text": accepted.get("text", ""),
-                            "artifacts": accepted.get("artifacts", []),
-                        }
-                    )
+                dependencies = self._accepted_inputs(step, task)
+                agent = self._agent(attempt["agent_id"])
                 result["payload"] = {
                     "prompt": step["prompt"],
                     "acceptance": step["acceptance"],
                     "requester_id": task["actor_id"],
-                    "agent_owner_id": self._agent(attempt["agent_id"])["owner_id"],
-                    "shared_environment": bool(
-                        self._agent(attempt["agent_id"])["shared_environment"]
-                    ),
+                    "agent_owner_id": agent["owner_id"],
+                    "shared_environment": bool(agent["shared_environment"]),
                     "visibility": task["visibility"],
                     "dependencies": dependencies,
                     "plan_hash": task["plan_hash"],
@@ -1101,6 +1214,34 @@ class OrchestrationStore:
                     "space_id": self.space_id,
                 }
         return result
+
+    def _accepted_inputs(self, step: sqlite3.Row, task: sqlite3.Row) -> list[dict[str, Any]]:
+        ids = _saved_dependencies(step)
+        if ids == []:
+            return []
+        if ids is None:
+            raise OrchestrationConflict("Invalid dependencies.")
+        receipts = self.db.query(
+            f"""SELECT p.id,r.result FROM orchestration_steps s
+                JOIN orchestration_tasks t ON t.id=s.task_id CROSS JOIN {_DEPENDENCIES}
+                WHERE s.task_id=? AND s.id=? ORDER BY d.key""",
+            (task["id"], step["id"]),
+        )
+        if [r["id"] for r in receipts] != ids:
+            raise OrchestrationConflict("A dependency is no longer accepted.")
+        inputs = []
+        for receipt in receipts:
+            accepted = loads(receipt["result"])
+            if not accepted:
+                raise OrchestrationConflict("A dependency is no longer accepted.")
+            inputs.append(
+                {
+                    "step_id": receipt["id"],
+                    "text": accepted.get("text", ""),
+                    "artifacts": accepted.get("artifacts", []),
+                }
+            )
+        return inputs
 
     def _worker_attempt(
         self,
@@ -1153,24 +1294,14 @@ class OrchestrationStore:
         return task
 
     def _ready_steps(
-        self, agent_id: str | None = None, task_id: str | None = None
+        self, agent_id: str, task_id: str | None = None, *, for_wake: bool = False
     ) -> list[sqlite3.Row]:
-        rows = self.db.query(
-            """SELECT s.* FROM orchestration_steps s JOIN orchestration_tasks t ON t.id=s.task_id
-               WHERE s.state='queued' AND t.approved_at IS NOT NULL AND t.desired_state='run'
-               AND t.state NOT IN ('succeeded','failed','cancelled','expired','revoked','uncertain')
-               AND t.deadline_at>? AND (? IS NULL OR s.agent_id=?) AND (? IS NULL OR s.task_id=?)
-               ORDER BY t.created_at,s.position,t.id""",
-            (self.clock.now(), agent_id, agent_id, task_id, task_id),
+        return self.db.query(
+            f"""SELECT s.task_id,s.id,s.generation {_READY}
+                AND s.agent_id=:agent AND (:task IS NULL OR s.task_id=:task)
+                {_NOT_WOKEN if for_wake else ""} {_READY_ORDER}""",
+            {"now": self.clock.now(), "agent": agent_id, "task": task_id},
         )
-        return [
-            row
-            for row in rows
-            if all(
-                self._step(row["task_id"], dep)["state"] == "accepted"
-                for dep in loads(row["depends_on"], [])
-            )
-        ]
 
     def claim(
         self,
@@ -1518,13 +1649,20 @@ class OrchestrationStore:
                 lease_token=lease_token,
                 require_lease=True,
             )
-            existing = self.db.one(
-                "SELECT * FROM orchestration_questions WHERE task_id=? AND id=?",
-                (attempt["task_id"], question_id),
-            )
+            worker_question_id = question_id
+            select = f"{_WORKER_QUESTIONS} WHERE q.task_id=? AND q.id=?"
+            existing = self.db.one(select, (attempt["task_id"], question_id))
+            if (
+                existing is not None
+                and (existing["attempt_id"] != attempt_id or existing["worker_question_id"])
+                and self._task(attempt["task_id"])["swarm"] is not None
+            ):
+                question_id = "swq_" + digest([attempt_id, worker_question_id])
+                existing = self.db.one(select, (attempt["task_id"], question_id))
             if existing is not None:
                 if (
                     existing["attempt_id"] != attempt_id
+                    or (existing["worker_question_id"] or existing["id"]) != worker_question_id
                     or existing["text"] != text
                     or loads(existing["choices"], []) != options
                 ):
@@ -1558,10 +1696,13 @@ class OrchestrationStore:
                 "UPDATE orchestration_steps SET state='waiting_input' WHERE task_id=? AND id=?",
                 (attempt["task_id"], attempt["step_id"]),
             )
+            data = {"question_id": question_id}
+            if question_id != worker_question_id:
+                data["worker_question_id"] = worker_question_id
             self._event(
                 attempt["task_id"],
                 "question.asked",
-                {"question_id": question_id},
+                data,
                 step_id=attempt["step_id"],
                 attempt_id=attempt_id,
             )
@@ -1941,9 +2082,11 @@ class OrchestrationStore:
                 row
                 for row in rows
                 if row["state"] in {"planned", "queued"}
-                and any(
-                    states[dep] in STEP_TERMINAL - {"accepted"}
-                    for dep in loads(row["depends_on"], [])
+                and (
+                    (deps := _saved_dependencies(row)) is None
+                    or any(
+                        states.get(dep, "skipped") in STEP_TERMINAL - {"accepted"} for dep in deps
+                    )
                 )
             ]
             if not blocked:
@@ -2020,15 +2163,17 @@ class OrchestrationStore:
         }
         now = self.clock.now()
         tasks = self.db.query(
-            """SELECT id,actor_id,authorization,approved_by,approver_authorization,visibility,
-                      state,deadline_at
-               FROM orchestration_tasks WHERE state NOT IN ('succeeded','failed','cancelled','expired','revoked')"""
+            f"""SELECT id,actor_id,authorization,approved_by,approver_authorization,visibility,
+                      state,deadline_at,{_SWARM_COLUMN}
+               FROM orchestration_tasks t WHERE state NOT IN ('succeeded','failed','cancelled','expired','revoked')"""
         )
-        authorized = self._authorized_task_ids(tasks)
+        incomplete: set[str] = set()
+        authorized = self._authorized_task_ids(tasks, incomplete=incomplete)
         due = {}
         for task in tasks:
             if task["id"] not in authorized:
-                self._invalidate_task(task, "authorization_changed")
+                reason = "incomplete_plan" if task["id"] in incomplete else "authorization_changed"
+                self._invalidate_task(task, reason)
                 counts["tasks_revoked"] += 1
             elif task["deadline_at"] <= now:
                 due[task["id"]] = task["state"]
@@ -2157,43 +2302,43 @@ class OrchestrationStore:
     ) -> list[dict[str, Any]]:
         if type(limit) is not int or not 1 <= limit <= 500:
             raise OrchestrationError("Invalid wake limit.")
-        self.reconcile()
         result = []
-        seen: set[str] = set()
-        for step in self._ready_steps():
-            if step["agent_id"] in seen:
-                continue
-            agent = self._agent(step["agent_id"])
-            if (kind is not None and agent["kind"] != kind) or (
-                wake_mode is not None and agent["wake_mode"] != wake_mode
+        snapshots: _Snapshots = {}
+        with self.db.tx():
+            self._reconcile_locked()
+            # Rank only the small queue columns. Return one candidate per free identity.
+            # 只对轻量队列字段排序，每个空闲的执行端最多返回一个候选步骤。
+            for row in self.db.execute(
+                f"""WITH ready AS (
+                       SELECT s.task_id,s.id AS step_id,s.agent_id,t.deadline_at,t.created_at,
+                              s.position,row_number() OVER (PARTITION BY s.agent_id {_READY_ORDER}) AS rank
+                       {_READY} {_NOT_WOKEN}
+                       AND (:kind IS NULL OR g.kind=:kind)
+                       AND (:mode IS NULL OR g.wake_mode=:mode)
+                       AND g.id NOT IN (SELECT agent_id FROM orchestration_attempts
+                           WHERE state IN ('claimed','running','waiting_input','uncertain'))
+                       AND (g.id,g.generation) NOT IN (
+                           SELECT agent_id,agent_generation FROM orchestration_wakes
+                           WHERE claimed_at IS NULL AND state IN ('reserved','sent','uncertain'))
+                   )
+                   SELECT g.*,q.task_id,q.step_id,q.deadline_at FROM ready q
+                   JOIN orchestration_agents g ON g.id=q.agent_id
+                   WHERE q.rank=1 ORDER BY q.created_at,q.position,q.task_id""",
+                {"now": self.clock.now(), "kind": kind, "mode": wake_mode},
             ):
-                continue
-            if (
-                not self._agent_current(agent)
-                or self._unclaimed_wake(agent)
-                or self.db.one(
-                    "SELECT id FROM orchestration_wakes WHERE task_id=? AND step_id=? AND agent_generation=?",
-                    (step["task_id"], step["id"], agent["generation"]),
+                if not self._agent_current(row, snapshots):
+                    continue
+                result.append(
+                    {
+                        "agent_id": row["id"],
+                        "task_id": row["task_id"],
+                        "step_id": row["step_id"],
+                        "agent": self._view_agent(row, owner=True),
+                        "deadline_at": row["deadline_at"],
+                    }
                 )
-                is not None
-                or self.db.scalar(
-                    "SELECT count(*) FROM orchestration_attempts WHERE agent_id=? AND state IN ('claimed','running','waiting_input','uncertain')",
-                    (agent["id"],),
-                )
-            ):
-                continue
-            seen.add(step["agent_id"])
-            result.append(
-                {
-                    "agent_id": agent["id"],
-                    "task_id": step["task_id"],
-                    "step_id": step["id"],
-                    "agent": self._view_agent(agent, owner=True),
-                    "deadline_at": self._task(step["task_id"])["deadline_at"],
-                }
-            )
-            if len(result) >= limit:
-                break
+                if len(result) >= limit:
+                    break
         return result
 
     def reserve_wake(
@@ -2213,15 +2358,7 @@ class OrchestrationStore:
                 (agent_id,),
             ):
                 return None
-            for step in self._ready_steps(agent_id, task_id):
-                if (
-                    self.db.one(
-                        "SELECT id FROM orchestration_wakes WHERE task_id=? AND step_id=? AND agent_generation=?",
-                        (task_id, step["id"], agent["generation"]),
-                    )
-                    is not None
-                ):
-                    continue
+            for step in self._ready_steps(agent_id, task_id, for_wake=True):
                 wake_id = _id("wake")
                 now = self.clock.now()
                 if now >= task["deadline_at"]:
@@ -2441,28 +2578,27 @@ class OrchestrationStore:
 
         worker 的下载，限定在这次运行及其已接受的直接输入范围内。
         """
-        self.reconcile()
-        try:
-            attempt = self._worker_attempt(attempt_id, agent_id)
-        except OrchestrationError:
-            return False
-        task = self._task(attempt["task_id"])
-        if (
-            not self._task_authorized(task)
-            or task["desired_state"] != "run"
-            or attempt["desired_state"] != "run"
-            or attempt["lease_expires_at"] <= self.clock.now()
-            or attempt["state"] not in ACTIVE_ATTEMPTS | {"result_reported", "accepted"}
-        ):
-            return False
-        artifacts = list(loads(attempt["result"], {}).get("artifacts", []))
-        step = self._step(attempt["task_id"], attempt["step_id"])
-        for dep_id in loads(step["depends_on"], []):
-            dep = self._step(attempt["task_id"], dep_id)
-            if dep["state"] == "accepted":
-                receipt = self.db.row(
-                    "SELECT result FROM orchestration_attempts WHERE id=?",
-                    (dep["current_attempt"],),
-                )
-                artifacts.extend(loads(receipt["result"], {}).get("artifacts", []))
-        return any(item.get("id", item.get("artifact_id")) == artifact_id for item in artifacts)
+        with self.db.tx():
+            self._reconcile_locked()
+            try:
+                attempt = self._worker_attempt(attempt_id, agent_id)
+                task = self._task(attempt["task_id"])
+                if (
+                    not self._task_authorized(task)
+                    or task["desired_state"] != "run"
+                    or attempt["desired_state"] != "run"
+                    or attempt["lease_expires_at"] <= self.clock.now()
+                    or attempt["state"] not in ACTIVE_ATTEMPTS | {"result_reported", "accepted"}
+                ):
+                    return False
+                step = self._step(attempt["task_id"], attempt["step_id"])
+                inputs = self._accepted_inputs(step, task)
+            except OrchestrationError:
+                return False
+            return any(
+                item.get("id", item.get("artifact_id")) == artifact_id
+                for receipt in (loads(attempt["result"], {}), *inputs)
+                if isinstance(receipt, dict) and isinstance(receipt.get("artifacts"), list)
+                for item in receipt["artifacts"]
+                if isinstance(item, dict)
+            )

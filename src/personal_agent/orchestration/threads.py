@@ -50,7 +50,7 @@ from personal_agent.orchestration.models import (
     OrchestrationAccessDenied,
     canonical,
 )
-from personal_agent.orchestration.store import _id_batches
+from personal_agent.orchestration.store import _SWARM_COLUMN, _id_batches
 from personal_agent.security.redact import redact
 from personal_agent.security.sanitize import strip_invisible
 from personal_agent.vault import generated as notes
@@ -119,6 +119,11 @@ def _context_text(text: object, limit: int) -> str:
     return _plain(text, limit).replace("<", " ").replace(">", " ")
 
 
+def _step_name(name: str, position: int, multiple: bool) -> str:
+    clean = _plain(strip_invisible(name, formatting=True), 40) or "助手"
+    return f"{clean}（第 {position + 1} 步）" if multiple else clean
+
+
 class ThreadKeeper:
     def __init__(self, app: App) -> None:
         self.app = app
@@ -173,7 +178,8 @@ class ThreadKeeper:
             for ids, marks in _id_batches(task_ids)
             for row in self.db.query(
                 f"""SELECT id,actor_id,authorization,approved_by,approver_authorization,
-                           visibility,title,state,desired_state,deadline_at,created_at,updated_at,
+                           visibility,title,state,desired_state,deadline_at,created_at,updated_at,{_SWARM_COLUMN},
+                           (SELECT MAX(id) FROM orchestration_events WHERE task_id=t.id) AS event_id,
                            (SELECT MIN(a.lease_expires_at) FROM orchestration_attempts a
                             WHERE a.task_id=t.id AND a.state IN ('claimed','running','waiting_input'))
                            AS next_lease
@@ -325,13 +331,17 @@ class ThreadKeeper:
         if not self.cfg.notify:
             return 0
         names = self._agents(task["id"])
+        multiple = len(names) > 1
+        names = {
+            sid: _step_name(name, pos, multiple) for pos, (sid, name) in enumerate(names.items())
+        }
         fallback = next(iter(names.values()), "")
         queued = 0
         for event in events:
             kind = event["event_type"]
             data = loads(event["data"], {})
             agent = names.get(event["step_id"] or "", fallback)
-            said = self._words_for(task, event, kind, data, agent)
+            said = self._words_for(task, event, kind, data, agent, multiple=multiple)
             if said is None:
                 continue
             key, text = said
@@ -340,7 +350,14 @@ class ThreadKeeper:
         return queued
 
     def _words_for(
-        self, task: sqlite3.Row, event: sqlite3.Row, kind: str, data: dict[str, Any], agent: str
+        self,
+        task: sqlite3.Row,
+        event: sqlite3.Row,
+        kind: str,
+        data: dict[str, Any],
+        agent: str,
+        *,
+        multiple: bool,
     ) -> tuple[str, str] | None:
         """`(key, text)` for an event that is the owner's business, else None.
 
@@ -366,6 +383,7 @@ class ThreadKeeper:
                    JOIN orchestration_attempts a ON a.id=s.current_attempt AND a.id=q.attempt_id
                    WHERE q.task_id=? AND q.id=? AND q.attempt_id=? AND q.state='open'
                      AND a.task_id=q.task_id AND a.step_id=q.step_id AND a.generation=s.generation
+                     AND a.agent_id=s.agent_id AND a.agent_generation=s.agent_generation
                      AND a.state='waiting_input' AND a.desired_state='run' AND a.lease_expires_at>?""",
                 (task["id"], data.get("question_id"), event["attempt_id"], self._now()),
             )
@@ -378,13 +396,19 @@ class ThreadKeeper:
                 agent=agent,
                 detail=_plain(question["text"], 160),
                 options=options,
+                multiple=multiple,
             )
             return once, text
         if kind == "attempt.result_reported":
             attempt = self.db.one(
-                """SELECT result FROM orchestration_attempts WHERE id=? AND task_id=?
-                   AND state='result_reported' AND result_eligible=1""",
-                (event["attempt_id"], task["id"]),
+                """SELECT a.result FROM orchestration_attempts a
+                   JOIN orchestration_steps s ON s.task_id=a.task_id AND s.id=a.step_id
+                   WHERE a.id=? AND a.task_id=? AND a.step_id=? AND a.id=s.current_attempt
+                     AND a.state='result_reported' AND s.state='result_reported'
+                     AND a.agent_id=s.agent_id AND a.agent_generation=s.agent_generation
+                     AND a.generation=s.generation AND a.result_eligible=1
+                     AND (a.result_received_at IS NULL OR a.result_received_at<min(a.lease_expires_at,?))""",
+                (event["attempt_id"], task["id"], event["step_id"], task["deadline_at"]),
             )
             result = loads(attempt["result"], {}) if attempt else {}
             if result.get("outcome") == "failed":
@@ -393,8 +417,10 @@ class ThreadKeeper:
                     title=title,
                     agent=agent,
                     detail=_plain(result.get("text"), 120),
+                    multiple=multiple,
                 )
-                return failed, said
+                key = f"{failed}:{event['attempt_id']}" if multiple else failed
+                return key, said
             if result.get("outcome") != "succeeded":
                 return None
             return once, words.say(
@@ -403,12 +429,15 @@ class ThreadKeeper:
                 agent=agent,
                 detail=_plain(result.get("text"), 100),
                 web=web,
+                multiple=multiple,
             )
         if kind == "attempt.uncertain":
             # A patrol may have already warned about this lapse before reconciliation
             # wrote its event. Keep the event, but do not announce the same lapse again.
             # 校准写入事件之前，巡检可能已提示过这次失联。保留事件，不再重复通知。
             reminder = f"{SAID}thread:{task['id']}:remind:"
+            if multiple:
+                reminder += f"{event['attempt_id']}:"
             if not self.db.one(
                 """SELECT 1 FROM orchestration_attempts a
                    JOIN orchestration_agents g ON g.id=a.agent_id
@@ -431,10 +460,16 @@ class ThreadKeeper:
                 agent=agent,
             )
         if kind == "task.revoked":
+            if data.get("reason") == "incomplete_plan":
+                return once, words.say("incomplete_plan", title=title)
             return once, words.say("revoked", title=title)
         if kind == "task.deadline_elapsed" and data.get("state") == "expired":
             return once, words.say("expired", title=title, stage=data.get("stage", ""))
         if kind == "task.state" and data.get("state") == "failed":
+            if multiple and self.db.one(
+                "SELECT 1 FROM outbox WHERE dedupe_key GLOB ? LIMIT 1", (f"{failed}:*",)
+            ):
+                return None
             return failed, words.say("failed", title=title)
         return None
 
@@ -493,7 +528,7 @@ class ThreadKeeper:
         # Keep its time across reconciliation so the same reminder retains the same key.
         # 任一步先失联，整份计划即暂停。校准前后沿用最早失联时间，避免提醒键漂移。
         rows = self.db.query(
-            """WITH losses AS (
+            f"""WITH losses AS (
                    SELECT task_id,MIN(lease_expires_at) AS lost_at FROM orchestration_attempts
                    WHERE state IN ('claimed','running','waiting_input','uncertain')
                      AND lease_expires_at<=:now
@@ -501,7 +536,7 @@ class ThreadKeeper:
                )
                SELECT t.id,t.actor_id,t.authorization,t.approved_by,t.approver_authorization,
                       t.visibility,t.title,t.state,t.updated_at,t.approved_at,t.desired_state,
-                      th.snoozed_until,
+                      th.snoozed_until,{_SWARM_COLUMN},
                       (SELECT MIN(CASE WHEN a.state='uncertain' OR a.desired_state='cancel'
                                        THEN min(t.updated_at,a.lease_expires_at,coalesce(losses.lost_at,t.deadline_at))
                                        ELSE coalesce(losses.lost_at,t.deadline_at) END)
@@ -509,21 +544,29 @@ class ThreadKeeper:
                        JOIN orchestration_agents g ON g.id=s.agent_id
                        WHERE s.task_id=t.id AND g.owner_id=:actor AND a.task_id=t.id
                          AND a.step_id=s.id AND a.generation=s.generation AND a.agent_id=s.agent_id
+                         AND a.agent_generation=s.agent_generation
                          AND (a.state='uncertain' OR (a.state IN ('claimed','running','waiting_input')
                               AND (losses.lost_at IS NOT NULL OR t.deadline_at<=:now
                                    OR a.desired_state='cancel')))) AS check_at,
-                      (SELECT MAX(q.created_at) FROM orchestration_questions q
+                      (SELECT q.created_at FROM orchestration_questions q
                        JOIN orchestration_steps s ON s.task_id=q.task_id AND s.id=q.step_id
                        JOIN orchestration_attempts a ON a.id=q.attempt_id AND a.task_id=q.task_id
                        WHERE q.task_id=t.id AND q.state='open' AND a.state='waiting_input'
                          AND a.step_id=s.id AND a.id=s.current_attempt AND a.generation=s.generation
-                         AND a.desired_state='run' AND a.lease_expires_at>:now) AS asked_at,
-                      (SELECT MAX(COALESCE(a.result_received_at,t.updated_at))
-                       FROM orchestration_attempts a
-                       WHERE a.task_id=t.id AND a.state='result_reported'
-                         AND a.result_eligible=1) AS reported_at,
+                         AND a.agent_generation=s.agent_generation AND a.agent_id=s.agent_id
+                         AND a.desired_state='run' AND a.lease_expires_at>:now
+                       ORDER BY s.position,q.created_at,q.id LIMIT 1) AS asked_at,
+                      (SELECT COALESCE(a.result_received_at,t.updated_at)
+                       FROM orchestration_steps s JOIN orchestration_attempts a ON a.id=s.current_attempt
+                       WHERE s.task_id=t.id AND a.task_id=t.id AND s.id=a.step_id
+                         AND a.agent_id=s.agent_id AND a.generation=s.generation
+                         AND a.agent_generation=s.agent_generation AND a.result_eligible=1
+                         AND s.state='result_reported' AND a.state='result_reported'
+                         AND (a.result_received_at IS NULL OR a.result_received_at<min(a.lease_expires_at,t.deadline_at))
+                       ORDER BY s.position LIMIT 1) AS reported_at,
                       (SELECT MAX(e.created_at) FROM orchestration_events e
                        WHERE e.task_id=t.id) AS last_event,
+                      (SELECT MAX(id) FROM orchestration_events WHERE task_id=t.id) AS event_id,
                       (SELECT MAX(a.last_seen_at) FROM orchestration_attempts a
                        WHERE a.task_id=t.id) AS last_seen
                FROM orchestration_tasks t LEFT JOIN threads th ON th.task_id=t.id
@@ -549,10 +592,12 @@ class ThreadKeeper:
             },
         )
         visible = self._current(rows)
-        agents = self._agents_of(visible, actor_id)
+        pending = self._pending_steps(visible, actor_id)
         found = []
         for r in visible:
             need = words.need_of(r["state"], int(r["asked_at"] is not None))
+            if need == "accept" and r["reported_at"] is None:
+                continue
             if not need and r["reported_at"] is not None and r["desired_state"] == "run":
                 need = "accept"
             since = r["updated_at"]
@@ -564,6 +609,17 @@ class ThreadKeeper:
                 since = r["check_at"]
             elif need in {"answer", "accept"}:
                 since = r["asked_at" if need == "answer" else "reported_at"] or since
+            step = pending.get(r["id"])
+            agent = decision = ""
+            if step:
+                agent = _step_name(step["name"], step["position"], step["multiple"])
+                if step["multiple"] and need in {"answer", "accept", "check"}:
+                    decision = step["current_attempt"] or ""
+                    if need == "answer":
+                        decision += f":{step['question_id']}"
+                if need == "accept" and step["failed"] and r["swarm"] is not None:
+                    need = "review_failure"
+                    since = step["result_received_at"] or since
             activity = max(
                 r["updated_at"],
                 r["last_event"] or 0.0,
@@ -576,7 +632,16 @@ class ThreadKeeper:
                     title=r["title"],
                     state=r["state"],
                     need=need,
-                    agent=agents.get(r["id"], ""),
+                    agent=agent,
+                    decision_id=decision,
+                    event_id=r["event_id"],
+                    waiting_for_agent=bool(
+                        r["swarm"] is not None
+                        and r["state"] == "queued"
+                        and not need
+                        and step
+                        and step["busy"]
+                    ),
                     since=since,
                     activity=activity,
                     ended_at=r["updated_at"],
@@ -586,7 +651,7 @@ class ThreadKeeper:
             )
         return found
 
-    def _agents_of(self, tasks: list[sqlite3.Row], actor_id: str) -> dict[str, str]:
+    def _pending_steps(self, tasks: list[sqlite3.Row], actor_id: str) -> dict[str, sqlite3.Row]:
         """Name the agent awaiting a decision, then the first unfinished step.
 
         优先显示等待本人决定的助手，其次是第一个未结束的步骤。
@@ -595,23 +660,37 @@ class ThreadKeeper:
             return {}
         task_ids = [t["id"] for t in tasks]
         checks = {t["id"] for t in tasks if t["check_at"] is not None}
+        swarms = {t["id"] for t in tasks if t["swarm"] is not None}
         marks = ",".join("?" for _ in task_ids)
         rows = self.db.query(
-            f"""SELECT s.task_id, s.state, g.name, g.owner_id FROM orchestration_steps s
+            f"""SELECT s.task_id,s.state,g.name,g.owner_id,s.position,s.current_attempt,a.result_received_at,
+                       CASE WHEN s.id='synthesis' AND s.state='queued' THEN
+                           s.agent_id IN (SELECT agent_id FROM orchestration_attempts
+                             WHERE state IN ('claimed','running','waiting_input','uncertain'))
+                       END AS busy,
+                       COUNT(*) OVER (PARTITION BY s.task_id)>1 AS multiple,q.id AS question_id,
+                       CASE WHEN a.state='result_reported' AND json_valid(a.result)
+                            THEN json_extract(a.result,'$.outcome')='failed' END AS failed
+                FROM orchestration_steps s
                 JOIN orchestration_agents g ON g.id=s.agent_id
-                LEFT JOIN orchestration_attempts a ON a.id=s.current_attempt
+                LEFT JOIN orchestration_attempts a ON a.id=s.current_attempt AND a.task_id=s.task_id
+                  AND a.step_id=s.id AND a.agent_id=s.agent_id AND a.generation=s.generation
+                  AND a.agent_generation=s.agent_generation
+                LEFT JOIN orchestration_questions q ON q.rowid=(
+                    SELECT x.rowid FROM orchestration_questions x
+                    WHERE x.task_id=s.task_id AND x.step_id=s.id AND x.attempt_id=a.id AND x.state='open'
+                    ORDER BY x.created_at,x.id LIMIT 1)
                 WHERE s.task_id IN ({marks}) ORDER BY s.task_id,
-                  CASE WHEN g.owner_id=? AND (s.state='uncertain' OR
-                       (s.state IN ('claimed','running','waiting_input') AND
-                        (a.lease_expires_at<=? OR a.desired_state='cancel'))) THEN 0
-                       WHEN s.state='waiting_input' AND EXISTS (
-                           SELECT 1 FROM orchestration_questions q WHERE q.task_id=s.task_id
-                             AND q.attempt_id=s.current_attempt AND q.state='open') THEN 1
-                       WHEN s.state='result_reported' THEN 2 ELSE 3 END,s.position""",
-            (*task_ids, actor_id, self._now()),
+                  CASE WHEN s.state='uncertain' OR
+                       (s.state IN ('claimed','running','waiting_input') AND a.lease_expires_at<=?) THEN 0
+                       WHEN a.desired_state='cancel' AND s.state IN ('claimed','running','waiting_input') THEN 1
+                       WHEN a.state='waiting_input' AND q.id IS NOT NULL THEN 2
+                       WHEN a.state='result_reported' AND a.result_eligible=1 THEN 3
+                       WHEN a.state IN ('claimed','running','waiting_input') THEN 4 ELSE 5 END,s.position""",
+            (*task_ids, self._now()),
         )
-        chosen: dict[str, str] = {}
-        first: dict[str, str] = {}
+        chosen: dict[str, sqlite3.Row] = {}
+        first: dict[str, sqlite3.Row] = {}
         done = {"accepted", "rejected", "failed", "cancelled", "expired", "revoked", "skipped"}
         for r in rows:
             if r["task_id"] in checks and (
@@ -619,9 +698,16 @@ class ThreadKeeper:
                 or (r["state"] != "uncertain" and r["state"] not in ACTIVE_ATTEMPTS)
             ):
                 continue
-            first.setdefault(r["task_id"], r["name"])
+            first.setdefault(r["task_id"], r)
             if r["state"] not in done:
-                chosen.setdefault(r["task_id"], r["name"])
+                prior = chosen.setdefault(r["task_id"], r)
+                if (
+                    r["failed"]
+                    and r["task_id"] in swarms
+                    and prior["state"] == "result_reported"
+                    and not prior["failed"]
+                ):
+                    chosen[r["task_id"]] = r
         return {task: chosen.get(task, first[task]) for task in first}
 
     def patrol(self) -> int:
@@ -634,24 +720,25 @@ class ThreadKeeper:
             for row in self.db.query(f"SELECT key FROM kv WHERE key IN ({marks})", keys)
         }
         nudges = [n for n in nudges if SAID + n.key not in known]
-        checks = {f.task_id for f in facts if f.need == "check"}
-        queued = self._nudge(nudges, checks) if self.cfg.notify else 0
+        queued = self._nudge(nudges, {f.task_id: f for f in facts}) if self.cfg.notify else 0
         for task_id in put_away:
             self.archive(task_id)
         return queued
 
-    def _nudge(self, nudges: list[words.Nudge], checks: set[str]) -> int:
+    def _nudge(self, nudges: list[words.Nudge], facts: dict[str, words.Facts]) -> int:
         if not nudges:
             return 0
         owned = self._owned_tasks(n.task_id for n in nudges)
         due: list[tuple[words.Nudge, sqlite3.Row]] = []
         for nudge in nudges:
             task = owned.get(nudge.task_id)
+            fact = facts[nudge.task_id]
             if (
                 task is not None
+                and task["event_id"] == fact.event_id
                 and task["state"] not in TASK_TERMINAL
                 and (
-                    nudge.task_id in checks
+                    fact.need == "check"
                     or (
                         task["desired_state"] == "run"
                         and task["deadline_at"] > self._now()
@@ -798,11 +885,18 @@ class ThreadKeeper:
                 need = words.need_of(task["state"], open_questions)
             row = rows.get(task["id"])
             archived = row is not None and row["archived_at"] is not None
+            failure = (
+                need == "accept" and task.get("swarm", {}).get("blocked_reason") == "member_failed"
+            )
             task["thread"] = {
                 "phase": "needs_you"
                 if need and not archived
                 else words.phase_of(task["state"], need, archived=archived),
-                "label": words.label_of(task["state"], need, stage=delivery.get("stage", "")),
+                "label": words.label_of(
+                    task["state"],
+                    "review_failure" if failure else need,
+                    stage=delivery.get("stage", ""),
+                ),
                 "need": need,
                 "archived": archived,
                 "snoozed_until": row["snoozed_until"] if row is not None else None,
@@ -824,7 +918,7 @@ class ThreadKeeper:
             ago = words.span(now - (f.since if f.need else f.activity))
             line = (
                 f"- {f.task_id}「{_context_text(f.title, 40)}」"
-                f" {words.label_of(f.state, f.need)}"
+                f" {'等汇总助手空闲' if f.waiting_for_agent else words.label_of(f.state, f.need)}"
                 + (f"，{_context_text(f.agent, 32)}" if f.agent else "")
                 + f"，{ago}前"
                 + questions.get(f.task_id, "")
@@ -873,8 +967,9 @@ class ThreadKeeper:
                                 JOIN orchestration_attempts a ON a.id=x.attempt_id AND a.task_id=x.task_id
                                 WHERE x.task_id=t.id AND x.state='open' AND a.state='waiting_input'
                                   AND a.step_id=s.id AND a.id=s.current_attempt AND a.generation=s.generation
+                                  AND a.agent_generation=s.agent_generation AND a.agent_id=s.agent_id
                                   AND a.desired_state='run' AND a.lease_expires_at>?
-                                ORDER BY x.created_at DESC,x.id LIMIT 1)
+                                ORDER BY s.position,x.created_at,x.id LIMIT 1)
                         FROM orchestration_tasks t WHERE t.id IN ({marks})
                     )""",
                 (self._now(), *ids),

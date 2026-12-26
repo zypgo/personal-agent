@@ -1,4 +1,4 @@
-# 0.4.0 多 Agent 协作
+# 多 Agent 协作
 
 ## 这是什么
 
@@ -61,7 +61,7 @@ flowchart TD
 
 1. 在目标空间的 **Agents** 里建连接；每个原生的 Bot 或执行端，分别注册。token 只在第一次显示，轮换之后，原来的 token 就失效了。
 2. 从接入指引里复制 MCP 地址、下载 OpenAPI 定义，或者下载单文件 Bridge。Bearer 凭据放在执行端的连接设置或私密环境里，不写进任务提示，也不写进 Git。Codex 和 Cursor 不用这些：建好连接，弹窗里就有一条现成的命令，在要干活的电脑上运行，再粘贴凭据，见 [Codex / Cursor Host](CLOUD_AGENTS.md#codex--cursor--栖序-host)。
-3. 打开 **任务 → 助手协作 → 交办新任务**，填写目标和可选的预期结果。在「如何分工」里选择调研、综合、验证或复核的组合，或手动选择助手。手选保留并行、顺序和并行后汇总，API 支持一般的无环依赖图。
+3. 打开 **任务 → 助手协作 → 交办新任务**，填写目标和可选的预期结果。在「如何分工」里选「指定助手」、[Swarm](CLOUD_AGENTS.md#swarm)、顺序组合或手动分工。手选保留并行、顺序和并行后汇总，API 支持一般的无环依赖图。
 4. 核对完整的外发正文和可见范围，然后确认计划。“保存计划”和“授权执行”是两个独立的操作。
 5. 已配置 Routine 的 Grok 可收到一次唤醒请求，仍要看实际领取回执。Muse 由手动操作或原生定时领取。自有的 Host 需在授权的机器上启动后领取。
 6. 执行端持续续租，也可以请求补充信息。原生的工具审批，仍按对应执行器自己的规则处理。
@@ -75,23 +75,27 @@ flowchart TD
 
 ## 在网页上预览分工
 
-在「如何分工」中选择「调研 → 综合 → 验证」「调研 → 综合 → 复核」或「起草 → 独立复核」。可设每步费用上限和「仅选近 2 分钟有响应的助手」。点「预览分工」才查询当前空间的可用连接，无需调用模型。
+「指定助手」固定一个连接。「Swarm」可为每个成员单独填写任务，指定或自动匹配成员和汇总助手。顺序组合「调研 → 综合 → 验证」「调研 → 综合 → 复核」和「起草 → 独立复核」也可指定各步助手。设置每步费用上限和「仅选近 2 分钟有响应的助手」后，点「预览分工」检查能否匹配，无需调用模型。
 
 逐步核对收件人、接单方式、费用档、依赖和正文，再点「生成待确认计划」。审批前不会派发。未匹配全部步骤时可查看原因、调整条件或切回手选。**手选不会沿用自动选人的费用和近期联系筛选**，请自行核对。
 
 浏览器接口沿用当前登录、目标空间的写权限和跨站请求防护。
 
-- `POST /api/v4/routing/preview?space=SPACE_ID` 只接收 `task_kind`、`max_cost`、`require_recent`、`visibility`。成功时返回 `routing.preview_id` 和 `routing.steps`，没有完整分工时返回空步骤及 `reasons`、`blocked_steps`。预览不预留名额。
-- `POST /api/v4/tasks?space=SPACE_ID` 沿用原任务字段。按预览提交时，另附 `routing`，其中只放上面四项和 `preview_id`。外层可见范围须一致。保留步骤顺序、ID、连接 ID 和依赖，各步骤均为必需。可编辑提示词和验收要求。
+- `POST /api/v4/routing/preview?space=SPACE_ID` 接收 `task_kind`、`max_cost`、`require_recent`、`visibility`，以及下文的 `seats`。成功时返回 `routing.preview_id` 和 `routing.steps`，没有完整分工时返回空步骤及 `reasons`、`blocked_steps`。预览不预留名额。
+- 「指定助手」、Swarm 和带 `seats` 的顺序组合使用 `POST /api/v4/routing/tasks?space=SPACE_ID`。在 `routing` 中原样带回预览条件和 `preview_id`。外层可见范围须一致。按预览保留步骤顺序、ID、实际连接 ID 和依赖，各步骤均为必需。可编辑提示词和验收要求。成功返回 `201` 和待批准任务。
+- 手动分工和未指定成员的原有顺序组合沿用 `POST /api/v4/tasks?space=SPACE_ID`。新接口返回 `404` 或 `405` 时保留草稿，核对服务版本并刷新，不能改发旧接口。若回执与预览不一致，先核实任务，不重复建单。
 - 建单时重新核对授权、连接代次、费用、联系和占用情况。预览失效时返回 `409`，需重新预览。若提交响应丢失，先用同一 `client_request_id` 和原参数重试，返回原任务及其当前状态，不延长期限。同一请求改条件或移除 `routing` 会冲突。
 
 ## 在对话里选择助手
+
+点名时先用 `inspect_workspace(topic="agents", query="资料核对")` 在当前空间有权使用的连接中查显示名。只接受 `matched` 返回的 `agent_id`。遇到 `ambiguous` 先让用户选择连接 ID，再带原名和 `resource_id` 复查。即使输出上限只容得下一条候选，也要按完整的 `match_count` 和判定处理。找不到或不可用时说明原因并询问，不能按品牌、相似名字或空闲程度代替用户选人。
 
 `list_agents` 只预览。它和 `delegate_agents` 共用以下条件，建单时在写入计划的事务里重新检查。预览不预留资源，不触发唤醒。指定连接不可用时会拒绝建单，不会擅自换人。
 
 | 工具参数 | 作用 |
 | --- | --- |
-| `task_kind` | 默认 `general`。单步可选 `research`、`synthesis`、`verify`、`review`、`coding`。组合计划见下表。 |
+| `task_kind` | 点名一人用 `single`，并行协作用 `swarm`。默认 `general`。专项单步可选 `research`、`synthesis`、`verify`、`review`、`coding`。组合计划见下表。 |
+| `seats` | 有序数组，每项给出 `id`、`role`、`agent_id`。指定时用实际连接 ID，未指定的成员才用 `auto`。 |
 | `required_capabilities` | 可选的能力名数组，每个收件人的连接所有者都必须声明全部所需能力。 |
 | `max_cost` | **每步**允许的最高费用档，从低到高为 `included`、`low`、`standard`、`high`。默认 `any`，才允许未知费用。 |
 | `require_recent` | 默认 `false`。设为 `true` 要求当前连接代次在过去 120 秒内有联系。近期有响应仍可能需要手动启动或等待原生定时。 |
@@ -102,6 +106,12 @@ flowchart TD
 已撤权或跨空间的连接不会入选。明确离线、还有未结束或状态不明的执行、当前代次已有未领取的唤醒、接单方式不受支持，都会阻止新委派。旧版手选计划可继续用没有特长声明的连接，不能据此推断它胜任专项工作。自动选择专项工作必须先有相应的所有者声明。在条件满足时，优先近期有响应、本人拥有、费用档较低的连接，再考虑 Grok 调研、Muse 综合、Codex 验证等偏好。查看 `agents[].blocked`、`routing.reasons` 以及每个入选步骤的 `fallback_reasons` 和 `warnings`，向用户说明无法匹配、换用其他提供方或需要手动接单的原因。
 
 ### 先批准分工，再逐步验收
+
+指定一人时，唯一一项为 `{"id":"single","role":"general","agent_id":"AGENT_ID"}`。将占位符换成查到的连接 ID。若要求专项能力，将 `general` 换成对应的专项角色。
+
+Swarm 省略 `seats` 时自动选两名通用成员和一名汇总助手。显式分工时，依次列出 `member_1` 到 `member_N`（2–5 名），分别指定通用或专项角色。最后追加 `id` 和 `role` 均为 `synthesis` 的汇总助手。只有用户明确自行汇总时，才省略最后一项。顺序组合按下表逐项指定，角色与步骤 ID 相同。
+
+沿用预览的条件和 `seats`，把返回的 `preview_id` 一并交给 `delegate_agents`。按 `routing.steps` 写出分工和验收要求。并行成员之间没有依赖，汇总步骤依赖全部并行成员。每人都要有独立的工作内容。若提交结果不明，用原参数和同一个 `task_key` 核对，避免重复建单。
 
 | `task_kind` | 必须按顺序填写的步骤 ID |
 | --- | --- |
@@ -143,9 +153,17 @@ flowchart TD
 
 ### 按需查看结果
 
-`agent_task_status` 不带任务 ID 时列出最近 20 个可见任务。仅带 `task_id` 仍返回原有详情，长内容可能被工具输出上限截断。日常查看优先用 `view="summary"`，从 `delivery.stage`、`delivery.next_action`、`steps[].wake_mode` 和 `depends_on` 判断进度。摘要只给证据引用，不带提示词、问答或结果正文。旧代连接的接单方式可能为空。
+用 `inspect_workspace(topic="agent_tasks")` 浏览任务。Swarm 摘要列出成员、汇总助手、已验收及仍在等待的步骤，按 `delivery.needs_you` 和 `delivery.next_action` 找待办。`swarm.synthesis_unlocked` 表示汇总需要的成果已全部验收，`synthesis_ready` 还要看汇总助手当前能否接单。旧任务保留原有字段。
 
-摘要太长时，按需把顶层 `next_offset` 的非空值作为下次的 `offset`。列表按任务数计，单个任务的摘要按步骤数计。若返回 `compact=true`，表示单项也超过了输出上限，只保留精简信息。用任务 ID 查看步骤，再按回执取证。每次请求都会重新查询，列表有新任务时应核对 ID。
+| `swarm.blocked_reason` | 怎么处理 |
+| --- | --- |
+| `agent_busy` | 等待汇总助手空闲。不要再派一份。 |
+| `member_failed` | 检查失败回报。待处理期间暂停新领和新唤醒，已领取的仍能交回。失败回报不能通过验收。 |
+| `incomplete_plan` | 核对原始步骤和回执。分工不完整时不能审批、派发或复用阵容。 |
+
+`agent_task_status` 不带任务 ID 时列出最近 20 个可见任务。仅带 `task_id` 时默认取详情，过长的 Swarm 详情会改为可分页的摘要。日常查看优先用 `view="summary"`，从 `delivery.stage`、`delivery.next_action`、`steps[].wake_mode` 和 `depends_on` 判断进度。摘要只给证据引用，不带提示词、问答或结果正文。旧代连接的接单方式可能为空。
+
+摘要太长时，按需把顶层 `next_offset` 的非空值作为下次的 `offset`。列表按任务数计，单个任务的摘要按步骤数计。若返回 `compact=true`，表示为适应输出上限只保留了精简信息。用任务 ID 查看步骤，再按回执取证。每次请求都会重新查询，列表有新任务时应核对 ID。
 
 需要核对原文时，从 `delivery.evidence` 取对应的 `step_id` 和 `attempt_id`。以下大写值均为占位符，读取每页都要重新校验当前空间和任务权限。
 
@@ -227,6 +245,10 @@ worker token 在数据库里只存哈希。Grok webhook 的 URL / key 放在部�
 - 服务端已有的模型预算继续有效；独立的栖序 runtime 限制单次费用，跨 attempt 的日费用还没有汇总。外部的 Grok / Muse / Codex / Cursor 费用来源各自不同，未知的费用不会显示成零。
 
 ## 升级与回退
+
+从 0.16.0 升级到 0.18.0，见[发布与回退检查](RELEASE_0_18_0.md)。两个版本的数据库 schema 均为 18。
+
+### 历史版本 0.3.2 升级到 0.4.0
 
 先备份整个实例，以及各空间的数据库、持久卷和私有配置。停掉旧进程，更新依赖，再启动：
 

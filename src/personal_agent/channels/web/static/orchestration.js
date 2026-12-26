@@ -3,8 +3,8 @@
 /** @typedef {import('./orchestration').Agent} Agent */
 /** @typedef {import('./orchestration').Task} Task */
 
-import {AGENT_KINDS,TASK_TERMINAL,REVIEW_STATES,PLAN_STATES,statusLabel,threadOf,currentAttempt,toneOf,progressOf,whoOf,latestProgress,rejectImpact,
-  taskLocale,taskText,deliveryOf,taskForRole,nextAction,planFacts,stepLabel,stepTone,decisionOpen,canAnswer,canReview,matchesAttempt,evidenceOf,reportLabel} from "./task-model.js";
+import {AGENT_KINDS,MEMBER_ROLES,TASK_TERMINAL,REVIEW_STATES,PLAN_STATES,statusLabel,threadOf,currentAttempt,toneOf,progressOf,whoOf,latestProgress,rejectImpact,
+  taskLocale,taskText,swarmOf,failurePending,actionLabel,swarmLabel,seatName,canReuseSwarm,shortAgentName,duplicateConnections,stepConnection,deliveryOf,taskForRole,nextAction,planFacts,stepLabel,stepTone,decisionOpen,canAnswer,canReview,matchesAttempt,evidenceOf,reportLabel} from "./task-model.js";
 import {createTaskGlyph,createStepBar} from "./product-shell.js";
 import {agoLabel,expiresIn} from "./format.js";
 // The words for states, tasks and agents live in task-model.js, which the chat reads as well; they are
@@ -129,28 +129,65 @@ const ASSIGNMENTS=Object.freeze({
   research_synthesis_review:["research","synthesis","review"],
   independent_review:["draft","review"],
 });
+const MEMBER_HINTS=["sourceHint","challengeHint","optionsHint","feasibilityHint","checksHint"];
 const COST_TIERS=["included","low","standard","high"];
-const ROUTE_REASONS=new Set(["budget_exhausted","no_authorized_agent","distinct_agents_required","private_shared_environment",
+const ROUTE_REASONS=new Set(["pinned_agent_unavailable","specialty_unconfirmed","budget_exhausted","no_authorized_agent","distinct_agents_required","private_shared_environment",
   "execution_occupied","unclaimed_wake","offline","no_recent_contact","unsupported_wake_mode","unknown_cost","cost_over_limit",
   "missing_required_capability","specialty_not_declared","preferred_no_recent_contact","prefer_own_connection","lower_cost","rank_or_distinct_recipient","no_authorized_preferred_provider"]);
 
-// Validate the exact recipient order and upstream access before offering the proposal.
-// 生成计划前校对接收者顺序和每步能看到的前序成果。
-function matchesPreview(preview,policy) {
-  if(!Object.hasOwn(ASSIGNMENTS,policy.task_kind) || preview?.requires_human_approval!==true
-    || !Object.entries(policy).every(([key,value])=>preview[key]===value)
-    || !/^[a-f0-9]{64}$/.test(preview.preview_id) || !Array.isArray(preview.steps) || preview.reasons?.length)return false;
-  const expected=ASSIGNMENTS[policy.task_kind],seen=new Set();
-  return preview.steps.length===expected.length && preview.steps.every((step,index)=>{
-    if(!step || step.id!==expected[index] || step.role!==step.id || typeof step.agent_id!=="string" || !step.agent_id || seen.has(step.agent_id)
+// Calculate direct dependencies independently of the preview. Swarm members cannot
+// see one another's reports. Only the optional final seat receives every accepted result.
+// 独立核对直接依赖。并行成员不能互读，只有可选的汇总席能接收全部已验收成果。
+function dependencies(kind,seats,index) {
+  if(kind==="swarm")return seats[index].id==="synthesis" ? seats.slice(0,index).map(seat=>seat.id) : [];
+  return index ? [seats[index-1].id] : [];
+}
+function seatsFor(policy) {
+  return policy.seats || ASSIGNMENTS[policy.task_kind]?.map(id=>({id,role:id,agent_id:"auto"})) || [];
+}
+function samePolicy(a,b) {
+  return a && b && ["task_kind","max_cost","require_recent","visibility"].every(key=>a[key]===b[key])
+    && (!b.seats || (Array.isArray(a.seats) && a.seats.length===b.seats.length
+      && b.seats.every((seat,i)=>["id","role","agent_id"].every(key=>seat[key]===a.seats[i]?.[key]))));
+}
+function matchesPreview(preview,policy,agents) {
+  if(preview?.requires_human_approval!==true || !samePolicy(preview,policy)
+    || typeof preview.preview_id!=="string" || !/^[a-f0-9]{64}$/.test(preview.preview_id)
+    || !Array.isArray(preview.steps) || preview.reasons?.length)return false;
+  const expected=seatsFor(policy),seen=new Set();
+  return expected.length>0 && preview.steps.length===expected.length && preview.steps.every((step,index)=>{
+    const seat=expected[index],pinned=seat.agent_id!=="auto",upstream=dependencies(policy.task_kind,expected,index);
+    if(!step || step.id!==seat.id || step.role!==seat.role || !resourceId(step.agent_id) || step.agent_id==="auto" || seen.has(step.agent_id)
       || !Number.isSafeInteger(step.agent_generation) || step.agent_generation<1 || typeof step.agent_name!=="string" || !step.agent_name.trim()
-      || !Array.isArray(step.depends_on) || step.depends_on.length!==(index ? 1 : 0)
-      || (index && step.depends_on[0]!==expected[index-1]))return false;
+      || !Array.isArray(step.depends_on) || step.depends_on.length!==upstream.length || upstream.some((id,i)=>step.depends_on[i]!==id))return false;
+    if((policy.seats || step.pinned!=null) && step.pinned!==pinned)return false;
+    if(pinned) {
+      const agent=agents.find(item=>item.id===seat.agent_id);
+      if(step.agent_id!==seat.agent_id || !agent || agent.revoked_at || agent.state==="revoked"
+        || agent.availability==="offline" || (agent.generation!=null && agent.generation!==step.agent_generation))return false;
+    }
     if(step.contact==="offline" || (policy.require_recent && step.contact!=="recent"))return false;
     if(!["manual","native_schedule","grok_routine"].includes(step.wake_mode))return false;
     if(policy.max_cost!=="any" && (!COST_TIERS.includes(step.cost) || COST_TIERS.indexOf(step.cost)>COST_TIERS.indexOf(policy.max_cost)))return false;
     seen.add(step.agent_id);
     return true;
+  });
+}
+
+// A downgraded server may know ordinary tasks without understanding an explicit assignment.
+// Check both the first receipt and later lookups against the reviewed connections and their generations.
+// 回退后的服务可能只认识普通任务。直接回执和后续查找都必须和预览时的连接及其代次一致。
+function matchesAssignment(task,body,generations) {
+  if(!body.routing?.seats)return true;
+  const swarm=swarmOf(task), team=body.routing.task_kind==="swarm";
+  if(team ? !swarm : task.swarm!=null)return false;
+  const seats=team ? [...swarm.members,swarm.synthesis] : [];
+  return task.visibility===body.visibility && task.steps?.length===body.steps.length && body.steps.every((expected,i)=>{
+    const step=task.steps[i],choice=body.routing.seats[i],seat=seats[i];
+    return step?.id===expected.id && step.agent_id===expected.agent_id && step.agent_generation===generations[i]
+      && step.required===true && Array.isArray(step.depends_on) && step.depends_on.length===expected.depends_on.length
+      && expected.depends_on.every((id,index)=>step.depends_on[index]===id)
+      && (!team || (seat.role===choice.role && seat.pinned===(choice.agent_id!=="auto")));
   });
 }
 
@@ -243,13 +280,81 @@ export function artifactPath(artifact) {
   return `/api/v4/artifacts/${encodeURIComponent(id)}`;
 }
 
-export function createOrchestrationUI({api,getContext,notice,showSecret,downloadArtifact,onOpenAgents,onOpenNote,document:doc=globalThis.document,confirm:confirmAction=globalThis.confirm,randomUUID=()=>globalThis.crypto.randomUUID()}) {
+// This summary only moves focus. Decisions remain in each step's existing guarded form.
+// 进度区域只负责定位。所有变更仍由步骤内原有的授权表单执行。
+export function swarmPanel(doc,task,locale,jump,reuse) {
+  const swarm=swarmOf(task);
+  if(!task.swarm)return null;
+  const t=(key,...args)=>taskText(key,locale,...args);
+  const el=(tag,text,cls)=>{const n=doc.createElement(tag);n.className=cls;if(text)n.textContent=text;return n;};
+  const root=el("section","","swarm-summary"),head=el("div","","swarm-head");
+  if(!swarm){root.append(el("p",t("incompletePlan"),"swarm-alert"));return root;}
+  const members=swarm.members,total=members.length;
+  const selected=ids=>members.filter(seat=>Array.isArray(ids) && ids.includes(seat.id));
+  const received=selected(swarm.received_step_ids),accepted=selected(swarm.accepted_step_ids);
+  root.setAttribute("aria-label",swarmLabel(task,locale));
+  head.append(el("strong",`Swarm · ${t("memberCount",total)}`,"swarm-count"));
+  if(reuse) {
+    const button=el("button",t("reuseSwarm"),"swarm-reuse");
+    button.type="button";button.name="reuse_swarm";
+    button.addEventListener("click",()=>reuse(button));
+    head.append(button);
+  }
+  root.append(head);
+  const gated=swarm.blocked_reason,blocked=selected(swarm.blocking_step_ids);
+  const ended=TASK_TERMINAL.has(task.state) || TASK_TERMINAL.has(swarm.phase);
+  const plan=swarm.phase==="awaiting_approval";
+  const issue={agent_busy:"agentBusy",member_failed:failurePending(task) ? "claimsPaused" : "memberFailed",execution_risk:"seatAlert",cancel_requested:"cancelPending"};
+  const problem=Object.hasOwn(issue,gated) ? t(issue[gated]) : "";
+  if(!plan)root.append(el("p",t("memberProgress",received.length,total,accepted.length),"swarm-counts"));
+  function item(seat,lead=false) {
+    const step=task.steps.find(value=>value.id===seat.id);
+    const button=el("button","","swarm-seat");
+    button.type="button";button.dataset.stepId=step.id;button.dataset.tone=stepTone(step,task);
+    const name=seatName(task,seat);
+    const role=lead ? t("gatherer") : MEMBER_ROLES.includes(seat.role) ? t(`specialty_${seat.role}`) : "";
+    const status=lead && gated==="agent_busy" ? t("agentBusy")
+      : lead && !ended && !plan && !problem && swarm.synthesis_ready ? t("handoffReady")
+      : lead && !ended && !plan && !problem && !swarm.synthesis_unlocked ? t("gated") : stepLabel(step,task,locale);
+    const evidence=evidenceOf(task,step);
+    // Multiple reports can await a decision at the same time. Each hint must reflect its own grants.
+    // 多份结果可同时待处理。各席位的下一步单独核对权限。
+    const action=seat.next_action;
+    const mine=(action==="review_result" && (canReview(task,step,"accept") || canReview(task,step,"reject")))
+      || (action==="answer" && task.questions?.some(q=>q.step_id===seat.id && canAnswer(task,q)))
+      || (task.delivery?.needs_you && !task.thread?.archived && (
+        (action==="verify_execution" && step.can_confirm_stopped===true)
+        || (action==="verify_wake" && task.wakes?.some(w=>w.step_id===seat.id && w.can_confirm_stopped===true
+          && w.claimed_at==null && ["sent","uncertain"].includes(w.state)))));
+    const next=action==="review_result" && evidence?.outcome==="failed" ? "handleFailure" : action;
+    const info=[role,seat.pinned && t("pinned"),status].filter(Boolean);
+    button.append(el("strong",name,"swarm-name"),el("span",info.join(" · "),"swarm-status"));
+    if(mine || evidence)button.append(el("span",mine ? t("nextForYou",t(next)) : t("view_evidence"),"swarm-link"));
+    button.addEventListener("click",()=>jump(seat.id,mine ? action : ""));
+    return button;
+  }
+  const group=el("div","","swarm-members");
+  for(const seat of members)group.append(item(seat));
+  root.append(group);
+  const waiting=blocked.map(seat=>seatName(task,seat)).join(locale==="en" ? ", " : "、");
+  const next=(gated!=="agent_busy" && problem) || (!ended && !plan && blocked.length
+    ? (waiting.length>48 ? t("pendingCount",blocked.length) : t("waitingOn",waiting)) : "");
+  if(next)root.append(el("p",next,problem ? "swarm-alert" : "swarm-blockers"));
+  if(swarm.synthesis) {
+    const gather=item(swarm.synthesis,true);gather.classList.add("swarm-gather");
+    root.append(gather);
+  } else root.append(el("p",t("noGatherer"),"swarm-owner"));
+  return root;
+}
+
+export function createOrchestrationUI({api,getContext,notice,showSecret,downloadArtifact,onOpenAgents,onOpenNote,composeRoot=null,onPlanCreated,document:doc=globalThis.document,confirm:confirmAction=globalThis.confirm,randomUUID=()=>globalThis.crypto.randomUUID()}) {
   const get = id=>doc.getElementById(id);
   const locale=taskLocale(doc), t=(key,...args)=>taskText(key,locale,...args);
   const detail=()=>get("collaboration-detail");
+  const formRoot=()=>composeRoot || get("collaboration-compose-content");
   let timeline=null, focusTarget=null, titleNode=null, writing=null, renderedContext="", previousDetail="";
   let summaries=true, refreshRequired=false, unresolvedPlan=null;
-  const stepDrafts=new Map();
+  const stepDrafts=new Map(),seatDrafts=new Map();
   const opened=new Map();
   const motionBehavior = ()=>(doc.defaultView || globalThis).matchMedia?.("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth";
   const state = {filter:"all",agents:[],members:[],lastTasks:[],task:null,taskId:null,steps:[],generation:0,agentsRead:0,tasksRead:0,detailRead:0,agentFormBuilt:false,taskFormBuilt:false,taskAgentsSignature:"",connections:new Map(),openConnections:new Set(),progress:new Map(),occupancies:new Map(),openOccupancies:new Set()};
@@ -389,8 +494,9 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
 
   function clear() {
     state.generation++;state.agentsRead++;state.tasksRead++;state.detailRead++;
-    timeline=null;focusTarget=null;titleNode=null;writing=null;renderedContext="";previousDetail="";summaries=true;refreshRequired=false;unresolvedPlan=null;opened.clear();stepDrafts.clear();
+    timeline=null;focusTarget=null;titleNode=null;writing=null;renderedContext="";previousDetail="";summaries=true;refreshRequired=false;unresolvedPlan=null;opened.clear();stepDrafts.clear();seatDrafts.clear();
     state.filter="all";state.agents=[];state.members=[];state.lastTasks=[];state.task=null;state.taskId=null;state.steps=[];state.agentFormBuilt=false;state.taskFormBuilt=false;state.taskAgentsSignature="";state.connections.clear();state.openConnections.clear();state.progress.clear();state.occupancies.clear();state.openOccupancies.clear();
+    if(composeRoot){composeRoot.replaceChildren();return;}
     for(const id of ["agents-list","agent-create-content","collaboration-compose-content","collaboration-list","collaboration-detail","thread-filter"])get(id)?.replaceChildren();
     if(detail()){detail().hidden=true;detail().onkeydown=null;}
     if(get("agent-create"))get("agent-create").open=false;
@@ -640,15 +746,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       .map(task=>taskForRole(task,context().me?.role));
     renderTaskList(currentList);
     get("collaboration-compose").hidden=!canWrite();
-    if(!state.taskFormBuilt)renderTaskForm();
-    else if(state.taskAgentsSignature!==choicesSignature() && !get("collaboration-compose-content").querySelector("form")?.dataset.busy) {
-      const form=get("collaboration-compose-content").querySelector("form");
-      const draft=form ? {kind:field(form,"task_kind").value,maxCost:field(form,"max_cost").value,recent:field(form,"require_recent").checked,title:field(form,"title").value,prompt:field(form,"prompt").value,acceptance:field(form,"acceptance").value,mode:field(form,"mode").value,timeout_s:field(form,"timeout_s").value,visibility:field(form,"space_visibility")?.checked,dirty:form.dataset.dirty,requestId:form.dataset.requestId} : null;
-      const count=state.steps.length;
-      state.steps=state.steps.filter(step=>state.agents.some(agent=>agent.id===step.agent_id && !agent.revoked_at && agent.state!=="revoked"));
-      if(draft && state.steps.length!==count)delete draft.requestId;
-      renderTaskForm(draft);
-    }
+    updateForm();
     if(!state.taskId)return;
     const current=state.lastTasks.find(task=>task.id===state.taskId);
     if(!current){closeTask(false);return;}
@@ -665,6 +763,17 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
           && JSON.stringify(previous)===JSON.stringify(current) && renderedContext===key())return;
     }
     await loadTask(force || stale || refreshRequired);
+  }
+  function updateForm() {
+    if(!state.taskFormBuilt)renderTaskForm();
+    else if(state.taskAgentsSignature!==choicesSignature() && !formRoot().querySelector("form")?.dataset.busy) {
+      const form=formRoot().querySelector("form");
+      const draft=form ? {kind:field(form,"task_kind").value,maxCost:field(form,"max_cost").value,recent:field(form,"require_recent").checked,title:field(form,"title").value,prompt:field(form,"prompt").value,acceptance:field(form,"acceptance").value,mode:field(form,"mode").value,timeout_s:field(form,"timeout_s").value,visibility:field(form,"space_visibility")?.checked,reuse:form.dataset.reuse,dirty:form.dataset.dirty,requestId:form.dataset.requestId} : null;
+      const count=state.steps.length;
+      state.steps=state.steps.filter(step=>state.agents.some(agent=>agent.id===step.agent_id && !agent.revoked_at && agent.state!=="revoked"));
+      if(draft && state.steps.length!==count)delete draft.requestId;
+      renderTaskForm(draft);
+    }
   }
   function renderFilter(counts,total) {
     const bar=get("thread-filter");
@@ -699,7 +808,8 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       // 一行说的，和聊天里的任务面板说的一样，用的也是同样的话：任务处在哪、谁在做、多久以前。
       const copy=node("span","","task-copy"),sub=node("span","","task-sub");
       sub.append(node("span",taskLabel(task),"task-state"));
-      if(who.label)sub.append(node("span",who.label,"task-who"));
+      const team=swarmLabel(task,locale);
+      if(team || who.label)sub.append(node("span",team || who.label,"task-who"));
       if(task.visibility==="space")sub.append(node("span",locale==="zh-CN" ? "项目可见" : t("space")));
       if(snoozed(task))sub.append(node("span","提醒推迟中"));
       const wake=(task.wakes || []).find(item=>item.claimed_at==null && ["failed","uncertain"].includes(item.state));if(wake)sub.append(node("span",wakeStatus(wake).label));
@@ -712,7 +822,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       button.setAttribute("aria-controls","collaboration-detail");
       button.setAttribute("aria-expanded",String(state.taskId===task.id));
       const intent=nextAction(task);
-      if(intent)button.append(node("span",t(intent),"or-intent"));
+      if(intent)button.append(node("span",actionLabel(task,locale),"or-intent"));
       action(button,()=>openTask(task.id),false);
       root.append(button);
       if(focusedTask===task.id) button.focus?.({preventScroll:true});
@@ -730,94 +840,276 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       root.append(empty);
     }
   }
-  // Only a deliberate preview sends the four selection criteria. Briefs stay in the form.
-  // 只在用户主动预览时提交四个选人条件，目标和指令留在表单中。
-  function routingEditor(form,manual,visibility,submit,draft) {
-    const scope=key(),live=()=>scope===key() && canWrite() && get("collaboration-compose-content").contains(form);
-    const flow=select("task_kind",["manual",...Object.keys(ASSIGNMENTS)].map(id=>[id,t(id)]));
+  // The draft owns the current seats. Their display positions can change when a member
+  // leaves. Never transfer instructions to a different seat or silently unpin a missing agent.
+  // 草稿记录各席的选择和指令。移除成员只改变显示顺序，连接失效也不能自动改选。
+  function newSeat(role="general",agent_id="auto",hint="") {
+    return {role,agent_id,hint,instruction:hint ? t(hint) : ""};
+  }
+  function seatsDraft(kind) {
+    if(!seatDrafts.has(kind)) {
+      const members=kind==="single" ? [newSeat("general","")] : kind==="swarm"
+        ? MEMBER_HINTS.slice(0,2).map(hint=>newSeat("general","auto",hint))
+        : ASSIGNMENTS[kind].map(role=>newSeat(role));
+      seatDrafts.set(kind,{members,lead:newSeat("synthesis","auto","gatherHint"),self:false});
+    }
+    return seatDrafts.get(kind);
+  }
+  const usable=agent=>agent && resourceId(agent.id) && agent.id!=="auto" && (!agent.state || agent.state==="active")
+    && !agent.revoked_at && agent.availability!=="offline";
+  function agentOptions() {
+    const active=state.agents.filter(usable),duplicates=duplicateConnections(active);
+    return active.map(agent=>{
+      const name=shortAgentName(agent.name,agent.id),duplicate=duplicates.has(agent.id);
+      const provider=Object.hasOwn(AGENT_KINDS,agent.kind) ? AGENT_KINDS[agent.kind] : "";
+      return [agent.id,[name,provider!==name && provider,duplicate && actorName(agent.owner_id),
+        duplicate && agent.id!==name && agent.id].filter(Boolean).join(" · ")];
+    });
+  }
+
+  function routingEditor({form,manual,visibility,submit,draft,settings,brief}) {
+    const scope=key(),live=()=>scope===key() && canWrite() && formRoot().contains(form);
+    const flow=select("task_kind",["manual","single","swarm",...Object.keys(ASSIGNMENTS)].map(id=>[id,t(id)]));
     const limit=select("max_cost",["any",...COST_TIERS].map(id=>[id,t(id)]));
     const recent=check("require_recent",t("requireRecent"),draft?.recent);
     if(draft){flow.value=draft.kind;limit.value=draft.maxCost;}
     const panel=node("div","","or-routing"),filters=node("div","","or-route-filters"),buttons=node("div","","actions");
+    const slots=node("div","","or-slots"),issues=node("p","","or-route-warning");
+    issues.setAttribute("role","status");
     const status=node("p","","or-preview-status"),steps=node("div","","or-route-steps");
     status.setAttribute("role","status");status.tabIndex=-1;
     const preview=node("button",t("preview"),"primary"),choose=node("button",t("manual"),"ghost");
-    preview.type=choose.type="button";
+    preview.type=choose.type="button";preview.name="preview";
     buttons.append(preview,choose);filters.append(label(t("maxCost"),limit),recent.el);
-    panel.append(filters,buttons,status,steps);form.append(label(t("flow"),flow),manual,panel);
-    const policy=()=>({task_kind:flow.value,max_cost:limit.value,require_recent:recent.control.checked,visibility:visibility()});
+    panel.append(filters,issues,buttons,status,steps);
+    form.append(slots,...settings,manual,panel);
+    const preset=()=>Object.hasOwn(ASSIGNMENTS,flow.value);
+    const options=agentOptions(),allowed=new Set(options.map(([id])=>id)),ambiguous=duplicateConnections(state.agents.filter(usable));
     const automatic=()=>flow.value!=="manual";
-    let serial=0,selection=null,edits=[];
+    let serial=0,selection=null,edits=[],rows=[],loading=false;
+    function policy() {
+      const body={task_kind:flow.value,max_cost:limit.value,require_recent:recent.control.checked,visibility:visibility()};
+      const seats=rows.map(({id,role,connection,seat})=>({id,role:role?.value || seat.role,agent_id:connection.value}));
+      if(!preset() || seats.some(seat=>seat.agent_id!=="auto"))body.seats=seats;
+      return body;
+    }
+    function invalid() {
+      if(!automatic())return "";
+      const pinned=new Set();
+      for(const {connection,role} of rows) {
+        const value=connection.value;
+        if(!value || (flow.value==="single" && value==="auto"))return t("selectOne");
+        if(role && !MEMBER_ROLES.includes(role.value))return t("specialty_not_declared");
+        if(value==="auto")continue;
+        if(!allowed.has(value))return t("pinned_agent_unavailable");
+        if(pinned.has(value))return t("different");
+        pinned.add(value);
+      }
+      return "";
+    }
     function sync() {
-      submit.disabled=automatic() && !selection;
+      const issue=invalid();
+      submit.disabled=automatic() && (!selection || Boolean(issue));
+      preview.disabled=loading || Boolean(issue);
       preview.className=selection ? "ghost" : "primary";
       preview.textContent=t(selection || status.textContent ? "retryPreview" : "preview");
       choose.hidden=!status.textContent && !selection;
+      issues.hidden=!issue || (flow.value==="single" && !rows[0]?.connection.value && options.length>0);
+      issues.textContent=issue;
     }
     function invalidate(message="") {
-      for(const {field,id} of edits)stepDrafts.set(id,field.value);
-      edits=[];selection=null;serial++;
+      for(const {field,key} of edits)stepDrafts.set(key,field.value);
+      edits=[];selection=null;serial++;loading=false;
       steps.replaceChildren();status.textContent=message;status.hidden=!message;
-      preview.disabled=false;panel.setAttribute("aria-busy","false");
-      panel.hidden=!automatic();manual.hidden=automatic();sync();
+      panel.setAttribute("aria-busy","false");panel.hidden=!automatic();manual.hidden=automatic();
+      sync();
     }
     function changed() {
       if(!live())return;
-      const outdated=selection || preview.disabled;
+      const outdated=selection || loading;
       delete form.dataset.requestId;form.dataset.dirty="1";
       invalidate(automatic() && outdated ? t("previewChanged") : "");
     }
-    for(const control of [flow,limit,recent.control])control.addEventListener("change",changed);
-    choose.addEventListener("click",()=>{flow.value="manual";changed();field(form,"mode").focus?.();});
+    function caption(id,index) {
+      if(flow.value==="single")return t("single");
+      if(preset())return t(`specialty_${id}`);
+      return id==="synthesis" ? t("gatherer") : t("seat",index+1);
+    }
+    function paintSeats() {
+      brief.textContent=t(flow.value==="single" ? "soloBrief" : "brief");
+      slots.replaceChildren();rows=[];
+      slots.hidden=!automatic();
+      if(!automatic())return;
+      const kind=flow.value,draft=seatsDraft(kind),swarm=kind==="swarm";
+      const list=node("div","","or-seat-list"),group=node(preset() ? "details" : "div","","or-seat-group");
+      const heading=node("div","","or-seat-heading"),count=node("strong",swarm ? t("memberCount",draft.members.length) : "");
+      if(preset()) {
+        group.append(node("summary",t("pinPreset")));
+        group.open=draft.members.some(seat=>seat.agent_id!=="auto");
+      }
+      if(swarm){heading.append(count);group.append(heading);}
+      group.append(list);slots.append(group);
+      const rebuild=index=>{
+        if(!live())return;
+        paintSeats();changed();
+        (rows[index]?.connection || field(form,"add_member"))?.focus?.();
+      };
+      function renderSeat(seat,id,index) {
+        const title=caption(id,index),lead=swarm && id==="synthesis";
+        const row=node("fieldset","",lead?"or-seat or-gather":"or-seat"),legend=node("legend",title);
+        row.dataset.seat=id;
+        row.append(legend);
+        const controls=node("div","","or-seat-controls");
+        const missing=seat.agent_id && seat.agent_id!=="auto" && !allowed.has(seat.agent_id);
+        const choices=kind==="single" ? [["",t("selectOne")]] : [["auto",t("automatic")]];
+        if(missing)choices.push([seat.agent_id,[seat.name,t("pinned_agent_unavailable")].filter(Boolean).join(" · ")]);
+        const connection=select(`seat_${id}`,[...choices,...options]);
+        connection.value=seat.agent_id;
+        connection.setAttribute("aria-label",`${title} · ${t("connection")}`);
+        const identity=node("span","","or-seat-identity");
+        identity.id=`seat-info-${id}`;identity.setAttribute("aria-live","polite");
+        connection.setAttribute("aria-describedby",identity.id);
+        function identify() {
+          const value=connection.value;
+          const gone=Boolean(value && value!=="auto" && !allowed.has(value));
+          identity.hidden=!gone && !ambiguous.has(value);
+          identity.textContent=identity.hidden ? "" : [gone && t("pinned_agent_unavailable"),value].filter(Boolean).join(" · ");
+          connection.setAttribute("aria-invalid",String(gone));
+        }
+        connection.addEventListener("change",()=>{
+          if(!live() || !slots.contains(connection))return;
+          seat.agent_id=connection.value;seat.name=shortAgentName(agentById(connection.value)?.name);
+          identify();changed();
+        });
+        identify();
+        controls.append(connection);
+        let role=null;
+        if(!lead && !preset()) {
+          role=select(`role_${id}`,MEMBER_ROLES.map(value=>[value,t(`specialty_${value}`)]));
+          role.value=seat.role;role.setAttribute("aria-label",`${title} · ${t("specialty")}`);
+          role.addEventListener("change",()=>{
+            if(!live() || !slots.contains(role))return;
+            seat.role=role.value;changed();
+          });
+          controls.append(role);
+        }
+        const remove=swarm && !lead && draft.members.length>2;
+        if(remove) {
+          const button=node("button","×","or-remove ghost");button.type="button";button.name=`remove_member_${index+1}`;
+          button.setAttribute("aria-label",t("removeSeat",index+1));button.title=t("removeMember");
+          button.addEventListener("click",()=>{
+            if(!live() || !slots.contains(button) || draft.members.length<=2)return;
+            if((seat.agent_id!=="auto" || seat.role!=="general" || seat.instruction!==t(seat.hint)) && !confirmAction(t("removeEdited")))return;
+            draft.members.splice(index,1);rebuild(Math.min(index,draft.members.length-1));
+          });
+          controls.append(button);
+        }
+        row.append(controls,identity);
+        const ref={seat,id,connection,role};
+        if(!preset()) {
+          const description=t(lead?"gatherBrief":swarm?"memberBrief":"singleBrief");
+          const instruction=textarea(`route_${id}`,description,2,3500);
+          instruction.value=seat.instruction;instruction.setAttribute("aria-label",`${title} · ${description}`);
+          instruction.addEventListener("input",()=>{
+            if(!live() || !slots.contains(instruction))return;
+            seat.instruction=instruction.value;delete form.dataset.requestId;
+          });
+          ref.instruction=instruction;
+          row.append(instruction);
+        }
+        rows.push(ref);
+        (lead ? group : list).append(row);
+      }
+      draft.members.forEach((seat,index)=>renderSeat(seat,swarm ? `member_${index+1}` : kind==="single" ? kind : seat.role,index));
+      if(swarm) {
+        const add=node("button",t("addMember"),"ghost or-small");add.type="button";add.name="add_member";
+        add.disabled=draft.members.length>=MEMBER_HINTS.length;
+        add.addEventListener("click",()=>{
+          if(!live() || !slots.contains(add) || draft.members.length>=MEMBER_HINTS.length)return;
+          const free=MEMBER_HINTS.find(hint=>!draft.members.some(seat=>seat.hint===hint));
+          draft.members.push(newSeat("general","auto",free));rebuild(draft.members.length-1);
+        });
+        heading.append(add);
+        const self=check("self_synthesis",t("collectMyself"),draft.self);
+        self.control.addEventListener("change",()=>{
+          if(!live() || !slots.contains(self.control))return;
+          draft.self=self.control.checked;paintSeats();changed();field(form,"self_synthesis")?.focus?.();
+        });
+        group.append(self.el);
+        if(!draft.self)renderSeat(draft.lead,"synthesis",draft.members.length);
+      }
+      if(!options.length) {
+        slots.append(node("p",t("no_authorized_agent"),"hint"));
+        if(onOpenAgents)slots.append(action(node("button",t("connect"),"ghost"),()=>onOpenAgents()));
+      }
+    }
+    flow.addEventListener("change",()=>{if(live()){paintSeats();changed();}});
+    for(const control of [limit,recent.control])control.addEventListener("change",changed);
+    choose.addEventListener("click",()=>{flow.value="manual";paintSeats();changed();field(form,"mode").focus?.();});
     const reasons=items=>Array.isArray(items) ? [...new Set(items.filter(id=>ROUTE_REASONS.has(id)))].map(id=>t(id)) : [];
     function blocked(routing) {
       const lines=[];
-      for(const role of ASSIGNMENTS[flow.value]) {
-        const why=reasons(routing.blocked_steps?.[role]);
-        if(why.length)lines.push([t(`specialty_${role}`),...why].join(" · "));
-      }
+      rows.forEach(({id},index)=>{
+        const why=reasons(routing.blocked_steps?.[id]);
+        if(why.length)lines.push([caption(id,index),...why].join(" · "));
+      });
       status.hidden=false;
       status.textContent=[t("incomplete"),...(lines.length ? [] : reasons(routing.reasons))].join(" · ");
       for(const line of lines)steps.append(node("p",line,"hint"));
     }
-    function showStep(step,index) {
+    function showStep(step,index,duplicates) {
       const id=step.id,row=node("section","","or-step-draft");
-      const heading=node("h3",`${index+1}. ${t(`specialty_${id}`)} · ${step.agent_name}`);
+      const name=shortAgentName(step.agent_name,step.agent_id);
+      const exact=(ambiguous.has(step.agent_id) || duplicates.has(step.agent_id)) && step.agent_id!==name;
+      const heading=node("h3",`${preset()?`${index+1}. `:""}${caption(id,index)} · ${name}${exact?` · ${step.agent_id}`:""}`);
       const mode=Object.hasOwn(WAKE_LABELS,step.wake_mode) ? t(WAKE_LABELS[step.wake_mode]) : t("unsupported_wake_mode");
       const cost=COST_TIERS.includes(step.cost) ? t("costValue",t(step.cost)) : t("unknown_cost");
       const kind=Object.hasOwn(AGENT_KINDS,step.agent_kind) ? AGENT_KINDS[step.agent_kind] : "";
-      const details=[kind!==step.agent_name && kind,cost,step.contact==="recent" ? t("recentContact") : t("no_recent_contact"),mode,
+      const details=[kind!==step.agent_name && kind,step.pinned && t("pinned"),cost,step.contact==="recent" ? t("recentContact") : t("no_recent_contact"),mode,
         step.shared_environment && t("routeShared")];
       row.append(heading,node("p",details.filter(Boolean).join(" · "),"or-route-facts"));
       if(step.warnings?.includes("alternate_provider"))row.append(node("p",[t("alternate_provider"),...reasons(step.fallback_reasons)].join(" · "),"or-route-warning"));
-      if(index)row.append(node("p",t("handoff",t("step",index)),"or-dependency"));
-      const instruction=textarea(`route_${id}`,"",2,3500);
-      instruction.value=stepDrafts.get(id) ?? t(`${id}Hint`);
-      instruction.setAttribute("aria-label",`${t(`specialty_${id}`)} · ${t("instruction")}`);
-      instruction.addEventListener("input",()=>{if(live())stepDrafts.set(id,instruction.value);delete form.dataset.requestId;});
-      edits.push({field:instruction,id});
-      row.append(label(t("instruction"),instruction));steps.append(row);
+      if(step.warnings?.includes("specialty_unconfirmed"))row.append(node("p",t("specialty_unconfirmed"),"or-route-warning"));
+      if(preset()) {
+        if(index)row.append(node("p",t("handoff",t("step",index)),"or-dependency"));
+        const instruction=textarea(`route_${id}`,"",2,3500),key=`${flow.value}:${id}`;
+        instruction.value=stepDrafts.get(key) ?? t(`${id}Hint`);
+        instruction.setAttribute("aria-label",`${t(`specialty_${id}`)} · ${t("instruction")}`);
+        instruction.addEventListener("input",()=>{if(live() && steps.contains(instruction))stepDrafts.set(key,instruction.value);delete form.dataset.requestId;});
+        edits.push({field:instruction,key});
+        row.append(label(t("instruction"),instruction));
+      }
+      if(flow.value==="swarm" && id==="synthesis") {
+        row.classList.add("or-gather");
+        row.append(node("p",t("handoffAll"),"or-dependency"));
+      }
+      steps.append(row);
     }
     preview.addEventListener("click",async()=>{
-      if(!live() || !automatic() || preview.disabled || form.dataset.busy)return;
+      if(!live() || !automatic() || preview.disabled || invalid() || form.dataset.busy)return;
       delete form.dataset.requestId;
-      invalidate(t("preparing"));preview.disabled=true;panel.setAttribute("aria-busy","true");
+      invalidate(t("preparing"));loading=true;preview.disabled=true;panel.setAttribute("aria-busy","true");
       const turn=serial,body=policy();
       try {
         const {routing}=await request("/api/v4/routing/preview",{method:"POST",body});
         if(turn!==serial || !live())return;
-        if(!Object.entries(body).every(([k,v])=>policy()[k]===v)){invalidate(t("previewChanged"));return;}
+        if(!samePolicy(policy(),body)){invalidate(t("previewChanged"));return;}
         if(Array.isArray(routing?.steps) && !routing.steps.length)blocked(routing);
-        else if(matchesPreview(routing,body)) {
-          routing.steps.forEach(showStep);
-          selection=routing;status.textContent=t("previewReady",edits.length);
+        else if(matchesPreview(routing,body,state.agents)) {
+          const duplicates=duplicateConnections(routing.steps);
+          routing.steps.forEach((step,index)=>showStep(step,index,duplicates));
+          selection=routing;
+          status.textContent=flow.value==="swarm"
+            ? [t("swarm"),t("memberCount",seatsDraft("swarm").members.length),seatsDraft("swarm").self && t("collectMyself")].filter(Boolean).join(" · ")
+            : t("previewReady",routing.steps.length);
         } else status.textContent=t("previewUnavailable");
       } catch(error) {
         if(turn!==serial || !live() || error?.name==="AbortError")return;
-        status.textContent=t([401,403].includes(error?.status) ? "previewDenied" : "previewUnavailable");
+        const unsupported=body.seats && [404,405].includes(error?.status);
+        status.textContent=t(unsupported ? "upgradeRequired" : [401,403].includes(error?.status) ? "previewDenied" : "previewUnavailable");
       } finally {
         if(turn===serial && live()){
-          preview.disabled=false;panel.setAttribute("aria-busy","false");sync();
+          loading=false;panel.setAttribute("aria-busy","false");sync();
           status.focus?.({preventScroll:true});status.scrollIntoView?.({block:selection ? "start" : "nearest",behavior:motionBehavior()});
         }
       }
@@ -826,9 +1118,12 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       if(!live())throw interrupted();
       if(!automatic())return buildCollaborationTask(fields,requestId);
       const conditions=policy();
-      if(!selection)throw new Error(status.textContent || t("preview"));
-      if(!matchesPreview(selection,conditions)){invalidate(t("previewChanged"));throw new Error(t("previewChanged"));}
-      const steps=selection.steps.map((step,index)=>({agent_id:step.agent_id,instruction:edits[index].field.value}));
+      if(!selection)throw new Error(invalid() || status.textContent || t("preview"));
+      if(invalid() || !matchesPreview(selection,conditions,state.agents)){invalidate(t("previewChanged"));throw new Error(t("previewChanged"));}
+      const steps=selection.steps.map((step,index)=>({
+        agent_id:step.agent_id,instruction:(preset()?edits[index].field:rows[index].instruction).value,
+      }));
+      if(flow.value==="swarm" && steps.some(step=>!step.instruction.trim()))throw new Error(t("missingInstruction"));
       const body=buildCollaborationTask({...fields,mode:"parallel",steps},requestId);
       body.steps.forEach((step,index)=>{
         const selected=selection.steps[index];
@@ -837,18 +1132,79 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       body.routing={...conditions,preview_id:selection.preview_id};
       return body;
     }
-    invalidate(automatic() ? t("previewChanged") : "");
-    return {propose,changed,sync,stale(){invalidate(t("previewChanged"));status.focus?.();}};
+    paintSeats();invalidate(draft?.dirty && automatic() ? t("previewChanged") : "");
+    return {propose,changed,sync,flow,generations:()=>selection?.steps.map(step=>step.agent_generation),
+      stale(reason="previewChanged"){invalidate(t(reason));status.focus?.();}};
   }
 
+  const eligibleToReuse=task=>canReuseSwarm(task,{...context().me,space_id:context().space});
+  const activeForm=()=>formRoot()?.querySelector("form");
+  const hasDraft=()=>{
+    const form=activeForm();
+    return Boolean(form && (form.dataset.dirty || form.dataset.busy || unresolvedPlan || state.steps.length ||
+      ["title","prompt","acceptance"].some(name=>field(form,name)?.value?.trim())));
+  };
+  const initialDraft=(kind,prompt="")=>({kind,prompt,title:Array.from(prompt.trim().split(/\r?\n/)[0]).slice(0,60).join(""),
+    maxCost:"any",recent:false,acceptance:"",mode:"parallel",timeout_s:"3600",visibility:false});
+  function showComposer() {
+    if(!composeRoot)get("collaboration-compose").open=true;
+    const form=activeForm();
+    const target=unresolvedPlan ? field(form,"lookup") : field(form,"title");
+    target?.focus?.({preventScroll:true});target?.scrollIntoView?.({block:"center",behavior:motionBehavior()});
+  }
+  function reuseTeam(task) {
+    if(!eligibleToReuse(task) || writing || activeForm()?.dataset.busy)return false;
+    if(!composeRoot && (state.task!==task || renderedContext!==key()))return false;
+    if(unresolvedPlan){notice(t("resolveFirst"),true);showComposer();return false;}
+    if((hasDraft() || (!composeRoot && editing(detail()))) && !confirmAction(t("newDraftConfirm")))return false;
+    // Only carry seats, never copy the source task, a preview, requests or any of their contents.
+    // 只复用成员和角色，不带入旧任务、预览、请求或任何正文。
+    const swarm=swarmOf(task);
+    state.steps=[];stepDrafts.clear();seatDrafts.clear();
+    const copy=(seat,hint)=>({...newSeat(seat.role,seat.agent_id,hint),name:seatName(task,seat)});
+    const lead=swarm.synthesis ? copy(swarm.synthesis,"gatherHint") : newSeat("synthesis","auto","gatherHint");
+    seatDrafts.set("swarm",{members:swarm.members.map((seat,i)=>copy(seat,MEMBER_HINTS[i])),lead,self:!swarm.synthesis});
+    if(!composeRoot)closeTask(false);
+    renderTaskForm({...initialDraft("swarm"),reuse:"1"});
+    showComposer();return true;
+  }
+  // Chat opens the very same form in a sheet. No text in a URL, browser storage or a poll.
+  // 聊天在面板里复用同一表单。草稿不进地址、浏览器存储或轮询请求。
+  async function openComposer(kind,text="",team=null) {
+    if(!composeRoot || !canWrite() || !["single","swarm"].includes(kind) || activeForm()?.dataset.busy)return false;
+    if(team && !eligibleToReuse(team))return false;
+    const serial=++state.agentsRead;
+    const [agents,members]=await Promise.all([request("/api/v4/agents"),request("/api/v3/members")]);
+    if(serial!==state.agentsRead || !canWrite())return false;
+    state.agents=agents.agents || [];state.members=members.members || [];
+    if(team) {
+      if(!reuseTeam(team) && activeForm())updateForm();
+    } else if(!activeForm() || !hasDraft())renderTaskForm(initialDraft(kind,text));
+    else {
+      updateForm();
+      const form=activeForm(),choice=field(form,"task_kind");
+      if(!unresolvedPlan && choice.value!==kind) {
+        choice.value=kind;
+        choice.dispatchEvent(new Event("change",{bubbles:true}));
+      }
+      if(unresolvedPlan || field(form,"prompt").value!==text)notice(t(unresolvedPlan ? "resolveFirst" : "draftKept"),false);
+    }
+    return Boolean(activeForm());
+  }
+  function discardComposer() {
+    if(!composeRoot || activeForm()?.dataset.busy)return false;
+    if(unresolvedPlan){notice(t("resolveFirst"),true);showComposer();return false;}
+    if(hasDraft() && !confirmAction(t("discardConfirm")))return false;
+    clear();return true;
+  }
   function renderTaskForm(draft=null) {
-    state.taskFormBuilt=true;const root=get("collaboration-compose-content");root.replaceChildren();if(!canWrite())return;
+    state.taskFormBuilt=true;const root=formRoot();root.replaceChildren();if(!canWrite())return;
     state.taskAgentsSignature=choicesSignature();
-    const summary=get("collaboration-compose").querySelector("summary > span");
+    const summary=!composeRoot && get("collaboration-compose").querySelector("summary > span");
     if(summary)summary.textContent=t("compose");
     const form=node("form");form.id="collaboration-task-form";form.lang=locale;
     const title=input("title",{required:true,maxLength:200});
-    const prompt=textarea("prompt","",3,12000);prompt.required=true;
+    const prompt=textarea("prompt","",composeRoot ? 2 : 3,12000);prompt.required=true;
     const acceptance=textarea("acceptance","",2,4000);
     const visibility=check("space_visibility",t("share"));
     const timeout=select("timeout_s",[["3600",t("hours",1)],["21600",t("hours",6)],["86400",t("hours",24)],["604800",t("days",7)]]);
@@ -889,18 +1245,23 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     if(draft) {
       title.value=draft.title;prompt.value=draft.prompt;acceptance.value=draft.acceptance;mode.value=draft.mode;
       timeout.value=draft.timeout_s;visibility.control.checked=Boolean(draft.visibility);
-      if(draft.dirty)form.dataset.dirty=draft.dirty;
+      if(draft.dirty || draft.reuse)form.dataset.dirty="1";
+      if(draft.reuse)form.dataset.reuse="1";
       if(draft.requestId)form.dataset.requestId=draft.requestId;
     }
     renderSelectedSteps();
     const submit=node("button",t("createPlan"),"primary");submit.type="submit";
     manual.append(label(t("mode"),mode),choicesSection,steps);
-    form.append(label(t("title"),title),label(t("brief"),prompt),label(t("criteria"),acceptance));
+    const start=node("div","","or-route-filters");
+    const brief=node("span"),goal=node("label");
+    goal.append(brief,prompt);
+    form.append(start,goal);
     const settings=node("div","","or-route-filters");settings.append(label(t("limit"),timeout));
     if(context().me?.spaces?.find(space=>space.id===context().space)?.kind==="project")settings.append(visibility.el);
-    form.append(settings);
+    if(draft?.reuse)form.append(node("p",t("reviewScope"),"or-preview-status"));
     const scope=()=>visibility.control.checked?"space":"private";
-    const editor=routingEditor(form,manual,scope,submit,draft);
+    const editor=routingEditor({form,manual,visibility:scope,submit,draft,brief,settings:[label(t("criteria"),acceptance),settings]});
+    start.append(label(t("flow"),editor.flow),label(t("title"),title));
     visibility.control.addEventListener("change",editor.changed);
     // Keep one unresolved request outside the live form. Re-previewing and rebuilding the
     // recipient list can replace controls, but cannot turn a lost reply into a second plan.
@@ -908,19 +1269,24 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const identity=key(),uncertain=()=>unresolvedPlan?.identity===identity ? unresolvedPlan : null;
     const warning=node("p",t("unconfirmedPlan"),"or-attention");
     warning.setAttribute("role","alert");
-    const lookup=node("button",t("findPlan"),"ghost");lookup.type="button";
+    const lookup=node("button",t("findPlan"),"ghost");lookup.type="button";lookup.name="lookup";
     form.append(node("p",t("planOnly"),"hint"),warning,lookup,submit);
     function sync() {
-      editor.sync();warning.hidden=lookup.hidden=!uncertain();
-      submit.textContent=t(uncertain() ? "checkPlan" : "createPlan");
+      const pending=uncertain();
+      editor.sync();warning.hidden=lookup.hidden=!pending;
+      warning.textContent=t(pending?.mismatch ? "assignmentMismatch" : "unconfirmedPlan");
+      submit.hidden=Boolean(pending?.mismatch);
+      submit.textContent=t(pending ? "checkPlan" : "createPlan");
     }
     sync();
     async function saved(task,found=false,keepDraft=false) {
       unresolvedPlan=null;delete form.dataset.requestId;
       if(!keepDraft) {
-        state.steps=[];stepDrafts.clear();state.taskFormBuilt=false;
-        get("collaboration-compose").open=false;root.replaceChildren();
+        state.steps=[];stepDrafts.clear();seatDrafts.clear();state.taskFormBuilt=false;
+        if(!composeRoot)get("collaboration-compose").open=false;
+        root.replaceChildren();
       }
+      if(onPlanCreated)return onPlanCreated(task,{found,keepDraft,prompt:prompt.value});
       state.taskId=task.id;
       notice(t(found ? "foundPlan" : "planSaved"));await loadTasks(true);
       titleNode?.focus?.({preventScroll:true});titleNode?.scrollIntoView?.({block:"start",behavior:motionBehavior()});
@@ -938,7 +1304,12 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       const queue=await readQueue();
       if(!root.contains(form) || key()!==identity || pending!==uncertain())throw interrupted();
       if(!Array.isArray(queue?.tasks))throw new Error(t("unconfirmedPlan"));
-      return queue.tasks.find(item=>receipt(item,pending.id));
+      const item=queue.tasks.find(task=>receipt(task,pending.id));
+      if((item && !matchesAssignment(item,JSON.parse(pending.body),pending.generations)) || (!item && pending.mismatch)) {
+        pending.mismatch=true;sync();
+        throw new Error(t("assignmentMismatch"));
+      }
+      return item;
     }
     let checking=false;
     lookup.addEventListener("click",async()=>{
@@ -971,17 +1342,21 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
           return;
         }
       }
-      let data;
+      const assigned=Boolean(body.routing?.seats),generations=editor.generations();
+      let data,mismatch=false;
       try {
-        data=await request("/api/v4/tasks",{method:"POST",body});
+        data=await request(assigned ? "/api/v4/routing/tasks" : "/api/v4/tasks",{method:"POST",body});
         if(!root.contains(form) || key()!==identity)throw interrupted();
         const task=data?.task ?? data;
         if(!receipt(task,body.client_request_id))throw Object.assign(new Error(t("unconfirmedPlan")),{status:0});
+        mismatch=!matchesAssignment(task,body,generations);
+        if(mismatch)throw new Error(t("assignmentMismatch"));
       }catch(error){
         if(identity!==key() || !root.contains(form))throw interrupted();
         if(body.routing && error?.status===409){editor.stale();throw new Error(t("previewChanged"));}
-        if(error?.status===0 || error instanceof TypeError || error?.status>=500) {
-          unresolvedPlan={identity,id:body.client_request_id,body:JSON.stringify(body)};
+        if(assigned && [404,405].includes(error?.status)){editor.stale("upgradeRequired");throw new Error(t("upgradeRequired"));}
+        if(mismatch || error?.status===0 || error instanceof TypeError || error?.status>=500) {
+          unresolvedPlan={identity,id:body.client_request_id,body:JSON.stringify(body),generations,mismatch};
         }
         throw error;
       }
@@ -1083,12 +1458,21 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const meta=node("p","","task-detail-meta"),chip=node("span",taskLabel(task),"task-chip");chip.dataset.tone=toneOf(task,thread);meta.append(chip);
     const updated=agoLabel(Number(task.updated_at),nowSeconds),left=Number(task.deadline_at)-nowSeconds;
     const timing=locale==="zh-CN" ? [updated && `更新于 ${updated}`,!TASK_TERMINAL.has(task.state) && left>0 ? `期限还剩 ${expiresIn(Number(task.deadline_at),nowSeconds)}` : ""] : [when(task.updated_at)];
-    meta.append(node("span",[(!info || task.steps?.length!==1) && who.label,t(task.visibility==="space" ? "space" : "private"),...timing].filter(Boolean).join(" · ")));
+    meta.append(node("span",[!swarmOf(task) && (!info || task.steps?.length!==1) && who.label,t(task.visibility==="space" ? "space" : "private"),...timing].filter(Boolean).join(" · ")));
     if(task.deadline_at)meta.title=when(task.deadline_at);
     root.append(heading,meta);
     const steps=task.steps || [],accepted=steps.filter(step=>step.state==="accepted").length;
     const facts=planFacts(task,locale),count=t("progress",accepted,steps.length);
-    if(!info || steps.length>1) {
+    const jumpTargets=new Map();
+    const team=swarmPanel(doc,task,locale,id=>{
+      if(state.task!==task || key()!==renderedContext)return;
+      const dest=jumpTargets.get(id);
+      if(!dest)return;
+      if(dest.tagName==="SUMMARY")dest.parentElement.open=true;
+      dest.focus?.({preventScroll:true});dest.scrollIntoView?.({block:"center",behavior:motionBehavior()});
+    },eligibleToReuse(task) ? ()=>reuseTeam(task) : null);
+    if(team)root.append(team);
+    else if(!info || steps.length>1) {
       root.append(node("p",[facts.order,count].filter(Boolean).join(" · "),"or-count"));
       const progress=node("progress");progress.max=Math.max(steps.length,1);progress.value=accepted;progress.setAttribute("aria-label",count);root.append(progress);
     }
@@ -1097,8 +1481,14 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     if(!info && ["waiting_claim","queued","approved"].includes(task.state))root.append(node("p","等待领取。手动模式需要你在对应 Agent 里启动领取。","hint"));
     if(PLAN_STATES.has(task.state))target(task,"approve",null,titleNode);
     if(info)renderTimeline(root,task);
-    for(const question of task.questions || [])if(question.state==="open")renderQuestion(root,task,question);
-    for(const [index,step] of steps.entries())renderStep(root,task,step,index);
+    for(const question of task.questions || [])if(question.state==="open") {
+      const section=renderQuestion(root,task,question);
+      if(canAnswer(task,question) && !jumpTargets.has(question.step_id))jumpTargets.set(question.step_id,section);
+    }
+    for(const [index,step] of steps.entries()) {
+      const target=renderStep(root,task,step,index);
+      if(!jumpTargets.has(step.id))jumpTargets.set(step.id,target);
+    }
     for(const question of task.questions || [])if(question.state!=="open")renderQuestion(root,task,question);
     if(PLAN_STATES.has(task.state) && decisionOpen(task))renderPlanReview(root,task);
     if(canManageTask(task) && !TASK_TERMINAL.has(task.state) && !["cancel_requested","cancelling"].includes(task.state)
@@ -1206,7 +1596,8 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
     const waitingAgent=step.state==="waiting_input" && !(task.questions || []).some(question=>question.step_id===step.id && question.state==="open");
     const label=step.delivery_stage ? stepLabel(step,task,locale) : waitingAgent ? "等待 Agent 继续" : stepLabel(step,task);
     const single=task.steps?.length===1 && deliveryOf(task);
-    head.append(node("h3",single ? stepAgentName(step) : `${index+1}. ${stepAgentName(step)}`));
+    const name=deliveryOf(task) && step.agent_name ? stepConnection(task,step) : stepAgentName(step);
+    head.append(node("h3",single ? name : `${index+1}. ${name}`));
     if(!single || step.delivery_stage!==single.stage)head.append(badge(step.delivery_stage || (waitingDependency ? "blocked" : step.state),label));
     section.append(head);
     const agent=agentForStep(step);
@@ -1216,14 +1607,18 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       const facts=[agent.name!==kind && !(single && kind.endsWith(agent.name)) && kind,owner].filter(Boolean);
       if(facts.length)section.append(node("p",facts.join(" · "),"hint"));
     }
-    if(!waitingDependency && ["waiting_claim","queued","ready"].includes(step.state) && !TASK_TERMINAL.has(task.state)) {
+    if(task.swarm?.blocked_reason!=="agent_busy" && !waitingDependency && ["waiting_claim","queued","ready"].includes(step.state) && !TASK_TERMINAL.has(task.state)) {
       if(!task.delivery && agent)section.append(node("p",wakeDescription(agent),"hint"));
       else if(step.delivery_stage==="unclaimed") {
         const mode=step.agent_wake_mode ?? (step.agent_generation!=null && agent?.generation===step.agent_generation ? agent.wake_mode : null);
         if(Object.hasOwn(WAKE_LABELS,mode))section.append(node("p",t(WAKE_LABELS[mode]),"hint"));
       }
     }
-    for(const wake of task.wakes || [])if(wake.step_id===step.id)renderWake(section,task,step,wake);
+    let checkWake;
+    for(const wake of task.wakes || [])if(wake.step_id===step.id) {
+      const summary=renderWake(section,task,step,wake);
+      if(summary && !checkWake)checkWake=summary;
+    }
     if(step.depends_on?.length) {
       const prior=step.depends_on.map(id=>(task.steps || []).findIndex(item=>item.id===id)).filter(at=>at>=0).map(at=>t("step",at+1));
       if(prior.length)section.append(node("p",t("depends",prior.join(locale==="en" ? ", " : "、")),"or-dependency"));
@@ -1241,11 +1636,13 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       section.append(node("p",[t("progressText"),when(event?.created_at)].filter(Boolean).join(" · "),"eyebrow"),node("p",message.length>500 ? `${message.slice(0,500)}…` : message,"or-prewrap"));
       if(message.length>500){const complete=fold(`message:${step.id}`,"查看完整进展");complete.append(node("pre",message));section.append(complete);}
     }
-    if(result || receipt)renderResult(section,task,step,attempt,result,receipt);
+    const report=(result || receipt) && renderResult(section,task,step,attempt,result,receipt);
     if(step.rejection_reason)section.append(node("p",t("reason"),"eyebrow"),node("p",step.rejection_reason,"or-prewrap"));
-    if(matchesAttempt(task,step))renderStop(section,task,step,attempt);
+    const checkRun=matchesAttempt(task,step) && renderStop(section,task,step,attempt);
     if(!task.delivery && ["failed","rejected","revoked","expired","skipped"].includes(step.state) && !result)section.append(node("p","该步骤没有可验收成果。依赖它的后续步骤不会自动执行。","hint"));
     root.append(section);
+    head.tabIndex=-1;
+    return checkRun || checkWake || report || (deliveryOf(task)?.step_id===step.id && focusTarget) || head;
   }
   function renderResult(section,task,step,attempt,result,receipt) {
     const allow=action=>canManageTask(task) && canReview(task,step,action,attempt) && (action!=="accept" || canAcceptTask(task));
@@ -1277,7 +1674,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       pane.append(files);
     }
     section.append(pane);
-    if(!reviewing)return;
+    if(!reviewing)return pane.children[0];
     const decision={step_id:step.id,attempt_id:attempt.id,revision:task.revision,plan_hash:task.plan_hash};
     const actions=node("div","","actions or-review");
     if(allow("accept"))actions.append(action(node("button",t("accept"),"primary"),async()=>{
@@ -1296,6 +1693,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       rejection.append(form);actions.append(rejection);
     }
     pane.append(actions);
+    return pane.children[0];
   }
   function renderStop(section,task,step,attempt) {
     const generation=Number.isSafeInteger(attempt.generation) && attempt.generation>0 ? t("generation",attempt.generation) : "";
@@ -1342,12 +1740,15 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       await decide(task,"stopped",{step_id:step.id,attempt_id:attemptId,note:verify ? note.value.trim() : STOPPED_NOTE},t("stopRecorded"));
     });
     pane.append(form);section.append(pane);
+    if(!accepted)return pane.children[0];
   }
   function renderQuestion(root,task,question) {
     const step=task.steps?.find(item=>item.id===question.step_id);
     const allowed=()=>canManageTask(task) && canAnswer(task,question);
     const section=node("section","","task-question");
-    section.append(node("h3",question.state==="open" ? (allowed() ? t("waiting_input") : t("readOnly")) : question.state==="answered" ? t("answered") : t("noQuestion")),node("p",question.text || question.question || "","or-prewrap"));
+    const title=question.state==="open" ? (allowed() ? t("waiting_input") : t("readOnly")) : question.state==="answered" ? t("answered") : t("noQuestion");
+    section.tabIndex=-1;
+    section.append(node("h3",task.swarm && step ? `${stepConnection(task,step)} · ${title}` : title),node("p",question.text || question.question || "","or-prewrap"));
     if(question.state!=="open"){
       if(question.answer)section.append(node("p",question.answer,"or-prewrap"));
       if(question.state==="answered" && step?.state==="waiting_input" && !TASK_TERMINAL.has(task.state))section.append(node("p","回答已发送，等待执行端读取并继续。","hint"));
@@ -1367,7 +1768,7 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       });
       section.append(form);
     }
-    root.append(section);
+    root.append(section);return section;
   }
   function renderWake(root,task,step,wake) {
     const status=wakeStatus(wake);
@@ -1385,10 +1786,11 @@ export function createOrchestrationUI({api,getContext,notice,showSecret,download
       if(allowed() && confirmAction(t("wakeEffect")))await decide(task,`wakes/${encodeURIComponent(id)}/stopped`,{note:STOPPED_NOTE},t("wakeStopped"));
     });
     pane.append(form);root.append(pane);
+    return pane.children[0];
   }
   async function refreshTasks(force=false) {
     if(force && !refreshRequired && editing(get("collaboration-detail"))){notice("已保留尚未提交的内容；提交后会刷新任务详情。");await loadTasks(false);}
     else await loadTasks(force);
   }
-  return {loadAgents,loadTasks,refreshTasks,openTask,clear,renderTask,renderAgents,get selectedTaskId(){return state.taskId;}};
+  return {loadAgents,loadTasks,refreshTasks,openTask,openComposer,discardComposer,hasDraft,clear,renderTask,renderAgents,get selectedTaskId(){return state.taskId;}};
 }

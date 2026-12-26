@@ -150,6 +150,19 @@ test("offline, a file it kept is served", async () => {
   assert.equal(await response.text(), "old /static/md.js");
 });
 
+test("the offline chat can reuse this version's public task styles without caching another copy or ignoring other queries", async () => {
+  const worker = boot({ version: "demo" });
+  await lifecycle(worker, "install");
+  worker.state.online = false;
+  for (const name of ["orchestration", "assistant", "product-shell"]) {
+    const path = `/static/${name}.css`;
+    assert.equal(await (await ask(worker, path + "?v=demo").answer).text(), "shell " + ORIGIN + path);
+    for (const query of ["?v=old", "?v=demo&space=other"]) assert.equal((await ask(worker, path + query).answer).status, 503);
+  }
+  assert.equal((await ask(worker, "/static/assistant.js?v=demo").answer).status, 503);
+  assert.equal(ask(worker, "/api/v4/tasks?v=demo").answer, null);
+});
+
 test("offline, a known page with a space query can fall back to the public shell", async () => {
   const worker = boot({ stores: { "pa-shell-v1": ["/"] } });
   worker.state.online = false;

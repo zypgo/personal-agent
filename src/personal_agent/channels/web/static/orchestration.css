@@ -470,6 +470,243 @@
   outline: 2px solid var(--accent);
 }
 
+.or-seat-group,
+.or-slots,
+.or-seat-list,
+.swarm-summary,
+.swarm-members {
+  min-width: 0;
+}
+
+.or-seat-list,
+.swarm-members {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: 0.75rem;
+}
+
+.or-seat-group > summary {
+  min-height: var(--control-h);
+  cursor: pointer;
+  line-height: var(--control-h);
+  color: var(--accent);
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+}
+
+.or-seat-heading,
+.swarm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  color: var(--ink);
+  font-size: var(--fs-subhead);
+}
+
+.or-seat-heading {
+  margin-bottom: 0.4rem;
+}
+
+.or-seat {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 0;
+  padding: 0.4rem 0.75rem 0.75rem;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--r-m);
+}
+
+.or-seat legend {
+  padding: 0 0.3rem;
+  font-weight: var(--w-medium);
+  font-size: var(--fs-footnote);
+  color: var(--ink);
+}
+
+.or-seat-controls {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.or-seat-controls select {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.or-seat-controls select + select {
+  flex: 0 1 36%;
+}
+
+.or-seat:lang(en) .or-seat-controls select + select {
+  flex-basis: 8.25rem;
+}
+
+/* Give long role names their own line in a narrow seat, including a desktop side panel.
+   空间较窄时，长角色名单独一行，桌面侧栏也适用。 */
+@container (max-width: 19rem) {
+  .or-seat-controls:lang(en),
+  .or-seat-controls:lang(ja) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .or-seat-controls:is(:lang(en), :lang(ja)) select:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+#collaboration-task-form .or-seat :is(select, textarea) {
+  padding: 0.55rem 0.625rem;
+  line-height: 1.4;
+  border-radius: var(--r-s);
+}
+
+#collaboration-task-form .or-seat textarea {
+  display: block;
+  margin-top: 0.5rem;
+}
+
+.or-seat-identity:not([hidden]) {
+  display: block;
+  margin-top: 0.4rem;
+  font-size: var(--fs-footnote);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.or-seat [aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--danger);
+}
+
+#collaboration-task-form .or-remove {
+  width: var(--control-h);
+  padding: 0;
+  flex: none;
+  font-size: var(--fs-title2);
+  color: var(--ink-2);
+}
+
+#collaboration-task-form button,
+#collaboration-task-form summary {
+  min-height: var(--control-h);
+}
+
+.or-seat-group > .or-check {
+  width: fit-content;
+  margin-block: 0.25rem;
+}
+
+.or-gather {
+  grid-column: 1 / -1;
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.or-seat.or-gather > legend {
+  color: var(--accent);
+}
+
+.or-seat.or-gather > legend::before {
+  content: "→ ";
+}
+
+.swarm-summary {
+  margin: 0.6rem 0 1rem;
+  padding: 0.65rem 0.8rem 0.8rem;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.swarm-summary .swarm-reuse,
+.swarm-summary .swarm-seat {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  flex-direction: column;
+  min-height: var(--control-h);
+  color: var(--accent);
+  font-size: var(--fs-footnote);
+  cursor: pointer;
+}
+
+.swarm-summary .swarm-reuse {
+  border: 0;
+  padding: 0.15rem 0.35rem;
+  background: transparent;
+  font-weight: var(--w-medium);
+}
+
+.swarm-members {
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+}
+
+.swarm-summary .swarm-seat {
+  width: 100%;
+  min-width: 0;
+  padding: 0.625rem 0.75rem;
+  gap: 0.2rem;
+  border: 0;
+  border-radius: var(--r-s);
+  background: var(--surface);
+  line-height: 1.4;
+  text-align: left;
+}
+
+.swarm-name,
+.swarm-status,
+.swarm-link {
+  max-width: 100%;
+  text-wrap: pretty;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.swarm-name {
+  font-size: var(--fs-subhead);
+  font-weight: var(--w-medium);
+  color: var(--ink);
+}
+
+.swarm-status,
+.swarm-summary p {
+  font-size: var(--fs-footnote);
+  color: var(--ink-2);
+  font-weight: var(--w-regular);
+}
+
+.swarm-summary p {
+  margin: 0.3rem 0;
+  line-height: 1.5;
+}
+
+.swarm-summary .swarm-alert,
+.swarm-seat[data-tone="bad"] .swarm-status {
+  color: var(--danger);
+}
+
+.swarm-summary .swarm-seat:hover,
+.swarm-summary .swarm-seat:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.swarm-summary .swarm-gather {
+  margin-top: 0.45rem;
+}
+
+.swarm-gather .swarm-name::before {
+  content: "→ ";
+  color: var(--accent);
+}
+
+.swarm-summary .swarm-owner {
+  margin-bottom: 0;
+}
+
 .or-selected-steps {
   display: flex;
   flex-direction: column;

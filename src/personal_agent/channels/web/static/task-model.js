@@ -6,6 +6,7 @@
 // 聊天里的任务面板、决定卡片和「任务」页都读它，所以它们用同样的话说同一件事。这里没有任何东西碰页面，
 // 所以 Node 能测试它。
 
+export const MEMBER_ROLES = Object.freeze(["general", "research", "synthesis", "verify", "review", "coding"]);
 export const AGENT_KINDS = Object.freeze({ grok: "Grok", muse: "Meta Muse", personal_agent: "栖序", codex: "Codex", cursor: "Cursor" });
 
 const STATES = Object.freeze({
@@ -192,9 +193,67 @@ const COPY = {
   invalidSkills: ["能力标识最多 32 项，费用请从上方选择。", "能力識別碼最多 32 項，費用請從上方選擇。", "Check the IDs (up to 32). Set the cost above.", "能力 ID は 32 件までです。費用は上の欄で選択してください。"],
   compose: ["交办新任务", "交辦新任務", "New task", "タスクを依頼"],
   title: ["任务名称", "任務名稱", "Task name", "タスク名"],
+  soloBrief: ["任务目标与资料", "任務目標與資料", "Task goal and context", "タスクの目標と資料"],
   brief: ["发给每位助手的目标与资料", "傳給每位助手的目標與資料", "Brief shared with each assistant", "各担当に渡す目標と資料"],
   criteria: ["预期结果（选填）", "預期結果（選填）", "Expected result (optional)", "期待する結果（任意）"],
   flow: ["如何分工", "如何分工", "Assignment", "分担方法"],
+  single: ["指定助手", "指定助手", "Choose assistant", "担当を指定"],
+  swarm: ["Swarm", "Swarm", "Swarm", "Swarm"],
+  specialty_general: ["通用", "通用", "General", "汎用"],
+  automatic: ["自动匹配", "自動配對", "Auto-select", "自動選択"],
+  pinned: ["已指定", "已指定", "Selected by you", "指定済み"],
+  connection: ["助手", "助手", "Assistant", "担当"],
+  seat: ["成员 {0}", "成員 {0}", "Member {0}", "メンバー {0}"],
+  memberBrief: ["成员任务", "成員任務", "Assignment", "担当内容"],
+  singleBrief: ["补充要求", "補充要求", "Additional instructions", "追加の指示"],
+  gatherer: ["汇总助手", "彙整助手", "Synthesizer", "まとめ役"],
+  gatherBrief: ["汇总要求", "彙整要求", "Synthesis instructions", "まとめの指示"],
+  reuseSwarm: ["复用阵容", "沿用陣容", "Reuse team", "編成を再利用"],
+  reviewScope: ["请重新核对费用和可见范围", "請重新核對費用與可見範圍", "Review cost and visibility", "費用と公開範囲を再確認してください"],
+  newDraftConfirm: ["将用这组成员新建空白草稿，当前草稿会丢失。继续吗？", "將以這組成員建立空白草稿，目前草稿將遺失。繼續嗎？", "Replace your unsent draft with a blank task for this team?", "現在の下書きを破棄してこの編成で新規作成しますか？"],
+  resolveFirst: ["请先核对上次提交的计划", "請先核對上次提交的計畫", "Check the previous submission first", "前回の送信結果を先に確認してください"],
+  noGatherer: ["发起人汇总", "發起人彙整", "Requester summarizes", "依頼者がまとめる"],
+  gated: ["等待成员成果验收", "等待成員成果驗收", "Waiting for acceptance", "メンバーの検収待ち"],
+  collectMyself: ["我来汇总", "我來彙整", "I’ll synthesize", "自分でまとめる"],
+  memberCount: ["{0} 人并行", "{0} 人並行", "{0} in parallel", "{0} 人で並行"],
+  addMember: ["添加成员", "新增成員", "Add member", "メンバーを追加"],
+  removeMember: ["移除", "移除", "Remove", "削除"],
+  removeSeat: ["移除成员 {0}", "移除成員 {0}", "Remove member {0}", "メンバー {0} を削除"],
+  removeEdited: ["此成员的任务和选择将被移除。继续吗？", "此成員的任務與選擇將被移除。繼續嗎？", "Remove this member and discard their assignment?", "メンバーと編集した担当内容を削除しますか？"],
+  pinPreset: ["指定各步助手", "指定各步助手", "Choose per step", "手順ごとに指定"],
+  selectOne: ["请选择一位助手", "請選擇一位助手", "Select an assistant", "担当を選択してください"],
+  different: ["每席须选择不同的连接", "每席須選擇不同的連接", "Choose a different connection for each seat", "別々の接続先を選択してください"],
+  missingInstruction: ["请填写各自的任务要求", "請填寫各自的任務要求", "Enter instructions for each seat", "各担当の指示を入力してください"],
+  pinned_agent_unavailable: ["指定的助手不可用，请重新选择", "指定的助手無法使用，請重新選擇", "Selected assistant unavailable. Choose again.", "指定の担当は利用できません。選び直してください"],
+  specialty_unconfirmed: ["未声明专长", "未聲明專長", "No declared specialty", "専門分野の申告なし"],
+  sourceHint: ["查找并核对关键依据，注明来源和证据缺口。", "查找並核對關鍵依據，註明來源與證據缺口。", "Find and verify the key evidence. Cite sources and gaps.", "根拠を調べ、出典と不足点を示してください。"],
+  challengeHint: ["独立检查假设与反例，指出风险和需要复核之处。", "獨立檢查假設與反例，指出風險與需要複核之處。", "Independently challenge assumptions. Identify counterexamples and risks.", "前提を独立して検証し、反例とリスクを挙げてください。"],
+  optionsHint: ["比较可选方案，列出各自的适用条件与代价。", "比較可選方案，列出各自的適用條件與代價。", "Compare alternatives, their trade-offs and when they apply.", "選択肢の条件と費用を比較してください。"],
+  feasibilityHint: ["检查落地条件和依赖，给出可执行的步骤。", "檢查實作條件和相依性，提供可執行的步驟。", "Check feasibility and dependencies. Propose practical steps.", "実現条件と依存関係を確認し、手順を提案してください。"],
+  checksHint: ["设计独立的检验方法，说明如何确认目标达成。", "設計獨立的檢驗方法，說明如何確認目標達成。", "Design an independent test for whether the goal is met.", "達成を確認するための独立した検証方法を考えてください。"],
+  gatherHint: ["汇总各成员已验收的成果，区分共识、分歧和待核实项。", "彙整各成員已驗收的成果，區分共識、分歧和待查項目。", "Combine accepted results. Separate agreements, disagreements and open questions.", "検収済みの成果から一致点、相違点、未確認事項をまとめてください。"],
+  pendingCount: ["还有 {0} 位成员的结果未验收", "還有 {0} 位成員的結果未驗收", "Member results pending acceptance · {0}", "残り {0} 件の検収待ち"],
+  waitingOn: ["待交付或验收 · {0}", "待交付或驗收 · {0}", "Pending delivery or review · {0}", "提出または検収待ち · {0}"],
+  handoffReady: ["可领取汇总任务", "可領取彙整任務", "Ready for synthesis pickup", "まとめを受領可能"],
+  failedPending: ["等待处理失败结果", "等待處理失敗結果", "Waiting for a failure review", "失敗の報告を確認待ち"],
+  claimsPaused: ["已暂停领取新任务，正在执行的助手仍可交回结果。", "已暫停領取新任務，正在執行的助手仍可交回結果。", "New pickups paused. Active assistants can still report results.", "新規の受領は停止中です。実行中の担当は結果を提出できます。"],
+  handleFailure: ["处理失败结果", "處理失敗結果", "Review failure", "失敗を確認"],
+  memberFailed: ["成员未通过，后续已受阻", "成員未通過，後續已受阻", "A member failed. Further work is blocked.", "メンバーの失敗により後続作業を保留中"],
+  cancelPending: ["正在取消，请核实执行已停止", "正在取消，請核實執行已停止", "Cancelling. Verify that work has stopped.", "取り消し中です。実行停止を確認してください"],
+  memberProgress: ["成功回报 {0}/{1} · 已验收 {2}/{1}", "成功回報 {0}/{1} · 已驗收 {2}/{1}", "Successful reports {0}/{1} · Accepted {2}/{1}", "成功報告 {0}/{1} · 検収済み {2}/{1}"],
+  nextForYou: ["下一步 · {0}", "下一步 · {0}", "Next · {0}", "次の操作 · {0}"],
+  agentBusy: ["等待助手空闲", "等待助手空閒", "Waiting for assistant availability", "担当が空くまで待機"],
+  incompletePlan: ["阵容记录不完整，已阻止派发", "陣容記錄不完整，已阻止派發", "Incomplete team record. Dispatch blocked.", "編成記録が不完全なため依頼を停止しました"],
+  seatAlert: ["需核查执行", "需確認執行", "Verify execution", "実行を確認"],
+  newAssignment: ["新任务", "新任務", "New task", "新規タスク"],
+  loadingAgents: ["正在读取可用助手…", "正在讀取可用助手…", "Loading assistants…", "担当を読み込み中…"],
+  loadAgentsFailed: ["无法读取助手，请重试", "無法讀取助手，請重試", "Could not load assistants. Try again.", "担当を読み込めません。再試行してください"],
+  closeDraft: ["关闭并保留草稿", "關閉並保留草稿", "Close and keep draft", "下書きを残して閉じる"],
+  discardDraft: ["舍弃草稿", "捨棄草稿", "Discard draft", "下書きを破棄"],
+  discardConfirm: ["将丢弃这份未提交的任务草稿。继续吗？", "將捨棄這份未提交的任務草稿。繼續嗎？", "Discard this unsent task draft?", "未送信の下書きを破棄しますか？"],
+  draftKept: ["已保留原任务草稿", "已保留原任務草稿", "Previous task draft kept", "前の下書きを保持しました"],
+  textOnly: ["只带入文字，附件仍留在对话中。", "只帶入文字，附件仍留在對話中。", "Only text is copied. Attachments stay in chat.", "本文のみ使用し、添付はチャットに残ります。"],
+  tooLongDraft: ["目标超过 12000 字，请先精简对话草稿。", "目標超過 12000 字，請先精簡對話草稿。", "Shorten the chat draft to 12,000 characters first.", "チャットの下書きを 12,000 文字以内にしてください。"],
   manual: ["手动选择助手", "手動選擇助手", "Select assistants manually", "手動で担当を選択"],
   research_synthesis_verify: ["调研 → 综合 → 验证", "調研 → 綜合 → 驗證", "Research → Synthesis → Verification", "調査 → 統合 → 検証"],
   research_synthesis_review: ["调研 → 综合 → 复核", "調研 → 綜合 → 複核", "Research → Synthesis → Review", "調査 → 統合 → レビュー"],
@@ -235,6 +294,8 @@ const COPY = {
   verifyHint: ["核验上一步的结论，列出方法、证据及未验证项。", "核驗上一步的結論，列出方法、證據及未驗證項。", "Verify the preceding conclusions. List methods, evidence and unresolved items.", "前の結論を検証し、方法、証拠、未検証項目を示してください。"],
   reviewHint: ["独立复核上一步的成果，指出问题和改进建议。", "獨立複核上一步的成果，指出問題和改進建議。", "Independently review the preceding result. Identify issues and suggest corrections.", "前の成果を独立してレビューし、問題点と改善案を示してください。"],
   draftHint: ["根据目标起草可供独立复核的成果。", "根據目標起草可供獨立複核的成果。", "Prepare a draft for independent review.", "独立レビュー用の原案を作成してください。"],
+  upgradeRequired: ["当前服务不支持这项分工。请先复制草稿，刷新后核对计划。", "目前服務不支援這項分工。請先複製草稿，重新整理後核對計畫。", "This server doesn’t support these assignments. Keep a copy of the draft and refresh to check your plans.", "このサーバーは現在の分担に対応していません。下書きを控え、再読み込みして計画を確認してください。"],
+  assignmentMismatch: ["回执与预览的分工不符。请在任务页核对，暂勿批准或重建。", "回執與預覽的分工不符。請在任務頁核對，暫勿核准或重建。", "Assignments differ from the preview. Check Tasks before approving or creating another plan.", "応答とプレビューの分担が一致しません。承認や再作成をせず、タスクで確認してください。"],
   unconfirmedPlan: ["上次建单结果未知。重试前会先查找原计划，只会按原内容重试。", "上次建單結果未知。重試前會先尋找原計畫，只會按原內容重試。", "Last submission unconfirmed. We’ll check for the plan before retrying the same request.", "前回の結果は未確認です。元の計画を検索してから同じ内容でのみ再試行します。"],
   findPlan: ["只查原计划", "只查原計畫", "Look up original only", "元の計画を検索のみ"],
   missingPlan: ["暂未找到原计划，未重新提交。", "暫未找到原計畫，未重新提交。", "No plan found yet. Nothing was resubmitted.", "元の計画が見つかりません。再送信はしていません。"],
@@ -283,6 +344,83 @@ export function deliveryOf(task) {
   return STAGES.has(info?.stage) && typeof info.needs_you === "boolean" ? info : null;
 }
 
+// Mirror clean_label for short connection labels only. All choices still bind to real IDs.
+// 仅连接短名按 clean_label 清洗。所有选择仍绑定真实的连接标识。
+export function shortAgentName(value, fallback = "") {
+  const clean = String(value || "").replace(/\r\n|[\u2028\u2029]/g,"\n")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\p{Cf}\p{Co}\p{Cs}\p{Cn}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu,"")
+    .trim().replace(/\s+/gu," ");
+  return Array.from(clean).slice(0,60).join("").normalize("NFC") || fallback;
+}
+export function duplicateConnections(entries) {
+  const names = new Map(), duplicate = new Set();
+  for (const item of entries || []) {
+    const id = item.agent_id ?? item.id;
+    if (!id) continue;
+    const key = shortAgentName(item.agent_name ?? item.name,id).toUpperCase().toLowerCase().normalize("NFC");
+    const other = names.get(key);
+    if (other && other !== id) { duplicate.add(id); duplicate.add(other); }
+    names.set(key,id);
+  }
+  return duplicate;
+}
+export function stepConnection(task, step, duplicate = duplicateConnections(task.steps)) {
+  const name = shortAgentName(step.agent_name, step.agent_id);
+  const named = task.swarm || ["single","draft","research","synthesis","review","verify"].includes(step.id);
+  // A compact approval card may have no catalog. A selected recipient must be identifiable there too.
+  // 对话审批卡片不一定带有连接目录，仍需能辨认即将收到内容的连接。
+  const precise = duplicate.has(step.agent_id) || (named && PLAN_STATES.has(task.state));
+  return precise && step.agent_id && name !== step.agent_id ? `${name} · ${step.agent_id}` : name;
+}
+
+// Only explicit Swarm plans get a team view. A legacy parallel plan has no implicit team.
+// 只有服务端明确标记的 Swarm 才显示阵容，不按旧计划的依赖关系猜测。
+export function swarmOf(task) {
+  const swarm = task?.swarm;
+  if (swarm?.blocked_reason === "incomplete_plan" || !Array.isArray(swarm?.members) || swarm.members.length < 2 || swarm.members.length > 5
+    || (swarm.synthesis !== null && swarm.synthesis?.id !== "synthesis") || !Array.isArray(task.steps)) return null;
+  const seats = swarm.synthesis ? [...swarm.members, swarm.synthesis] : swarm.members;
+  const ids = new Set();
+  if (seats.length !== task.steps.length || !seats.every((seat, i) => {
+    if (!seat || seat.id !== (i === swarm.members.length ? "synthesis" : `member_${i + 1}`)
+      || !(i === swarm.members.length ? seat.role === "synthesis" : MEMBER_ROLES.includes(seat.role))
+      || typeof seat.agent_id !== "string" || !seat.agent_id || seat.agent_id === "auto" || ids.has(seat.agent_id)) return false;
+    ids.add(seat.agent_id);
+    const step = task.steps[i], upstream = i === swarm.members.length ? swarm.members.map(member => member.id) : [];
+    return step?.id === seat.id && step.agent_id === seat.agent_id && step.required === true && typeof seat.pinned === "boolean"
+      && Array.isArray(step.depends_on) && step.depends_on.length === upstream.length && upstream.every((id,index) => id === step.depends_on[index]);
+  })) return null;
+  return swarm;
+}
+
+export function failurePending(task) {
+  return task.swarm?.blocked_reason === "member_failed" && task.swarm.phase === "blocked"
+    && task.desired_state === "run" && !TASK_TERMINAL.has(task.state);
+}
+
+export function actionLabel(task, locale) {
+  const action = nextAction(task);
+  return taskText(action === "review_result" && failurePending(task) ? "handleFailure" : action, locale);
+}
+
+export const seatName = (task, seat) => {
+  const step = task.steps.find(item => item.id === seat.id);
+  return step ? stepConnection(task, step) : shortAgentName(seat.agent_name,"Agent");
+};
+
+export function swarmLabel(task, locale) {
+  const swarm = swarmOf(task);
+  if (!swarm) return "";
+  const last = swarm.synthesis ? seatName(task, swarm.synthesis) : taskText("noGatherer", locale);
+  return `Swarm · ${taskText("memberCount", locale, swarm.members.length)} → ${last}`;
+}
+
+export function canReuseSwarm(task, me) {
+  const swarm = swarmOf(task);
+  return Boolean(swarm && me?.space_id && me.principal?.id && ["owner", "member"].includes(me.role)
+    && task.space_id === me.space_id && task.actor_id === me.principal.id && task.can_manage === true);
+}
+
 // A viewer cannot act, even while a stale card still advertises a decision.
 // 即使旧卡片仍列出操作，访客也只能查看。
 export function taskForRole(task, role) {
@@ -326,6 +464,7 @@ export function reportLabel(row, locale) {
 }
 
 export function decisionOpen(task) {
+  if (task.swarm != null && !swarmOf(task)) return false;
   if (TASK_TERMINAL.has(task.state) || task.thread?.archived || task.desired_state === "cancel") return false;
   if (task.delivery == null) return true;
   const info = deliveryOf(task);
@@ -369,7 +508,9 @@ export function threadOf(task, locale) {
   const need = Object.hasOwn(NEED, action) ? NEED[action] : null;
   const ended = over || TIMEOUTS.has(info.stage) || TASK_TERMINAL.has(info.stage);
   const phase = archived ? "archived" : need ? "needs_you" : info.stage === "succeeded" ? "done" : ended ? "closed" : "running";
-  return { ...base, phase, archived, need, label: taskText(info.stage, locale) };
+  const label = failurePending(task) ? "failedPending"
+    : !ended && task.swarm?.blocked_reason === "agent_busy" ? "agentBusy" : info.stage;
+  return { ...base, phase, archived, need, label: taskText(label, locale) };
 }
 
 /**
@@ -439,6 +580,11 @@ export function stepTone(step, task) {
 
 /** What a step is called when the person reads it.  人读到一个步骤时，它叫什么。 */
 export function stepLabel(step, task, locale) {
+  if (failurePending(task)) {
+    if (evidenceOf(task, step)?.outcome === "failed") return taskText("reportFailed", locale);
+    if (["blocked","unclaimed"].includes(step.delivery_stage)) return taskText("failedPending", locale);
+  }
+  if (step.id === task.swarm?.synthesis?.id && task.swarm?.blocked_reason === "agent_busy") return taskText("agentBusy", locale);
   if (STEP_STAGES.has(step.delivery_stage)) return taskText(step.delivery_stage, locale);
   if (blockedBy(step, task)) return statusLabel("blocked");
   if (step.state === "waiting_input" && !(task.questions || []).some(question => question.step_id === step.id && question.state === "open")) return "等待助手继续";
@@ -467,7 +613,7 @@ export function progressOf(task, kind = "agent") {
  */
 export function whoOf(task, kind = "agent", locale) {
   if (kind !== "agent") return { names: [], label: "电脑任务" };
-  const names = [...new Set((task.steps || []).map(step => step.agent_name || AGENT_KINDS[step.agent_kind]).filter(Boolean))];
+  const names = [...new Set((task.steps || []).map(step => shortAgentName(step.agent_name, AGENT_KINDS[step.agent_kind])).filter(Boolean))];
   return { names, label: names.length > 2 ? taskText("moreNames", locale, names[0], names.length, names.length - 1) : names.join(locale === "en" ? ", " : "、") };
 }
 
@@ -535,7 +681,7 @@ export function spanLabel(seconds) {
 export function askerOf(task, question) {
   const id = question?.step_id;
   const step = id ? (task.steps || []).find(item => item.id === id) : undefined;
-  return step?.agent_name || AGENT_KINDS[step?.agent_kind] || "";
+  return step?.agent_name ? stepConnection(task,step) : AGENT_KINDS[step?.agent_kind] || "";
 }
 
 /** The words of a result, whichever shape it came in.  一个成果的文字，不管它是什么形状。 */

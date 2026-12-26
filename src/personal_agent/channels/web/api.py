@@ -785,7 +785,7 @@ def body_limit_for(app: App) -> Callable[[str, str], int]:
         if method == "POST" and path.startswith("/api/v4/"):
             if "/worker/" in path and (path.endswith("/result") or path.endswith("/mcp")):
                 return 16 * 1024 * 1024
-            if path == "/api/v4/tasks":
+            if path in ("/api/v4/tasks", "/api/v4/routing/tasks"):
                 return 1024 * 1024
         if method == "POST" and path.startswith("/api/v3/nodes/attempts/"):
             return 16 * 1024 * 1024

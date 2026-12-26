@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
@@ -38,6 +39,45 @@ def _result(value: object) -> ToolResult:
     return ToolResult(json.dumps(value, ensure_ascii=False, allow_nan=False), untrusted=True)
 
 
+def _inspection(value: dict[str, Any], cap: int) -> ToolResult:
+    """Keep the name decision or Swarm progress intact under the tool output limit."""
+    result = _result(value)
+    if len(result) <= cap:
+        return result
+    data = value["data"]
+    if value["topic"] == "agents" and isinstance(data, dict) and "match_count" in data:
+        # Never turn a partial page into a unique match. The full count and
+        # decision came from the authorized directory before this display cut.
+        # 仅缩短展示，沿用授权全集的匹配总数和判定。
+        rows = data["matches"]
+        for row in rows:
+            row.pop("name", None)
+    elif value["topic"] in {"agent_tasks", "overview"}:
+        rows = data["agent_tasks"] if value["topic"] == "overview" else data
+        if not isinstance(rows, list) or not any("swarm" in row for row in rows):
+            return result
+        for row in rows:
+            if swarm := row.get("swarm"):
+                swarm["member_count"] = len(swarm.pop("members"))
+                swarm.pop("synthesis")
+    else:
+        return result
+
+    candidates = rows.copy()
+    rows.clear()
+    value.update(compact=True, omitted=len(candidates))
+    remaining = cap - len(_result(value))
+    if remaining < 0:
+        return ToolResult("Inspect one workspace topic at a time.", error=True)
+    for row in candidates:
+        remaining -= len(_result(row)) + (2 if rows else 0)
+        if remaining < 0:
+            break
+        rows.append(row)
+        value["omitted"] -= 1
+    return _result(value)
+
+
 @function_tool(
     name_override="workspace_capabilities",
     description_override="What this workspace can do right now: what you can look at (the topics for inspect_workspace), which tools exist, and which changes the owner has to confirm on a card. Check it before you manage projects, members, devices, channels, the knowledge base, computer jobs or agent connections. What is offered depends on the owner's role.",
@@ -53,7 +93,12 @@ async def workspace_capabilities_tool(ctx: RunContextWrapper[RunContext]) -> str
 
 @function_tool(
     name_override="inspect_workspace",
-    description_override="Look something up in the workspace (read-only). topic: one from workspace_capabilities. resource_id: one task, agent, execution attempt or knowledge note. query: search the knowledge base. limit: 1 to 50.",
+    description_override=(
+        "Read a workspace topic. For agents, query the exact connection name. If ambiguous, "
+        "ask the owner to choose a returned ID and repeat with that resource_id and name. "
+        "Only a matched agent_id can be pinned. Check eligibility with list_agents. "
+        "For knowledge, query searches notes. resource_id selects one record. Limit 1 to 50."
+    ),
 )
 async def inspect_workspace_tool(
     ctx: RunContextWrapper[RunContext],
@@ -65,7 +110,7 @@ async def inspect_workspace_tool(
     rc = ctx.context
     try:
         _check(rc)
-        return _result(
+        return _inspection(
             inspect_workspace(
                 rc.app,
                 rc.principal_id,
@@ -73,7 +118,8 @@ async def inspect_workspace_tool(
                 resource_id=resource_id,
                 query=query,
                 limit=limit,
-            )
+            ),
+            rc.app.config.runtime.tool_output_chars,
         )
     except _ERRORS as exc:
         return ToolResult(str(exc), error=True)
