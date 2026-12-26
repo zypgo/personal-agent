@@ -38,7 +38,7 @@ from personal_agent.clock import Clock, SystemClock
 from personal_agent.config import MemoryConfig
 from personal_agent.core.tokens import estimate_tokens
 from personal_agent.db import Database
-from personal_agent.memory.journal import MISSING, MemoryJournal
+from personal_agent.memory.journal import MISSING, REVIEW, MemoryJournal, Snapshot
 from personal_agent.memory.tasks import TaskHead, task_index
 from personal_agent.paths import Paths
 from personal_agent.security.redact import find_secrets, injection_hints
@@ -363,14 +363,56 @@ class MemoryStore:
         new: str | None,
         actor: Actor,
         run_id: str | None,
+        *,
+        expected: Snapshot | None = None,
     ) -> None:
         with self.db.tx():
-            if new is not None:
+            if new is not None and expected is None:
                 self._parents(target.physical)
             self._record(target.virtual, action, old, new, actor, run_id)
             self._journal.stage(
-                target.physical, ("file", new.encode()) if new is not None else MISSING
+                target.physical,
+                ("file", new.encode()) if new is not None else MISSING,
+                source=actor.value if actor in (Actor.AGENT, Actor.DREAM) else "unknown",
+                expected=expected,
             )
+
+    def commit_note(
+        self, key: str, before: bytes | None, text: str | None, *, sizes: dict[str, int]
+    ) -> None:
+        """Commit one owner-reviewed file. The manager holds the store and database locks.
+
+        Account from sizes only. Walking and importing unrelated note contents here would
+        read outside the owner's selection and could change other versions during review.
+        """
+        target = self._parse(key)
+        self._require_writable(target, Actor.USER)
+        if target.physical != self._journal.root / key.removeprefix("/memories/"):
+            raise PathError("invalid")
+        if text is not None:
+            self._check_content(target, text)
+            size = len(text.encode())
+            if (
+                size > self.cfg.max_file_bytes
+                or sum(sizes.values()) - sizes.get(key, 0) + size > self.cfg.max_total_bytes
+                or (before is None and len(sizes) >= self.cfg.max_files)
+            ):
+                raise PathError("too_large")
+        expected = MISSING if before is None else ("file", before)
+        action = "delete" if text is None else "create" if before is None else "update"
+        self._save(
+            target,
+            action,
+            before.decode() if before is not None else None,
+            text,
+            Actor.USER,
+            None,
+            expected=expected,
+        )
+        if text is None:
+            self._forget_use(key)
+        # A delivery, tidy-up or tool started before this review cannot overwrite it later.
+        self._journal.reviewed(key)
 
     def recover(self) -> None:
         """Finish committed file projections after a process stopped; safe to repeat.
@@ -405,6 +447,10 @@ class MemoryStore:
     ) -> None:
         cap = self.cfg.max_file_bytes
         with self.db.tx():
+            if run_id and actor in (Actor.AGENT, Actor.DREAM):
+                for destination in (path, old) if action == "rename" else (path,):
+                    if destination is not None and self._reviewed_after(destination, run_id):
+                        raise PathError("Error: the owner changed this note. Review it again.")
             self.db.execute(
                 """INSERT INTO memory_versions(path, action, old_content, new_content, actor, run_id, created_at)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -418,6 +464,20 @@ class MemoryStore:
                     self.clock.now(),
                 ),
             )
+
+    def _reviewed_after(self, path: str, run_id: str) -> bool:
+        key = REVIEW + path
+        return (
+            self.db.one(
+                """SELECT 1 FROM kv AS k LEFT JOIN runs AS r ON r.id = ?
+               WHERE (k.key=? OR (k.key>=? AND k.key<?))
+               AND (r.id IS NULL OR r.started_at < k.updated_at OR
+                    (r.started_at=k.updated_at AND r.rowid <= CAST(k.value AS INTEGER)))
+               LIMIT 1""",
+                (run_id, key, key + "/", key + "0"),
+            )
+            is not None
+        )
 
     # ------------------------------------------------------------------------------------
     # commands (agent-facing; return the strings the model reads)
@@ -820,7 +880,7 @@ class MemoryStore:
             entries[source.physical] = self._journal.get(source.physical)
             for path, snapshot in entries.items():
                 new_path = dest.physical / path.relative_to(source.physical)
-                self._journal.stage(new_path, snapshot)
+                self._journal.stage(new_path, snapshot, moved_from=self._journal.key(path))
                 self._journal.stage(path, MISSING)
             self._record(dest.virtual, "rename", source.virtual, dest.virtual, actor, run_id)
             self._move_use(source.virtual, dest.virtual)
@@ -1050,7 +1110,7 @@ class MemoryStore:
                        AND (run_id IS NULL OR run_id != ?) LIMIT 1""",
                     (row["id"], row["path"], len(prefix), prefix, run_id),
                 )
-                if later is not None:
+                if later is not None or self._reviewed_after(row["path"], run_id):
                     raise MemoryConflictError(
                         f"Cannot undo {row['path']}: it has a later edit; review it first"
                     )

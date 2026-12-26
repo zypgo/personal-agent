@@ -18,7 +18,7 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -697,11 +697,23 @@ class Database:
                 self._depth = 1
                 try:
                     yield self
+                    self._conn.execute("COMMIT")
+                    if self._conn.in_transaction:
+                        raise sqlite3.OperationalError("COMMIT left the transaction open")
                 except BaseException:
-                    self._conn.execute("ROLLBACK")
+                    # A refused COMMIT can leave the writer lock held. Keep the original
+                    # error and retire the connection if rollback cannot be confirmed.
+                    # 提交被拒后可能仍持有写锁。保留原异常，无法确认事务结束就关闭连接。
+                    recovered = False
+                    with suppress(BaseException):
+                        if self._conn.in_transaction:
+                            self._conn.execute("ROLLBACK")
+                        recovered = not self._conn.in_transaction
+                    if not recovered:
+                        with suppress(BaseException):
+                            self._conn.close()
                     raise
                 else:
-                    self._conn.execute("COMMIT")
                     callbacks, self._after_commit = self._after_commit, []
                 finally:
                     self._depth = 0

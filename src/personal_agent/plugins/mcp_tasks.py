@@ -1,42 +1,21 @@
-"""The MCP tasks extension (`io.modelcontextprotocol/tasks`, SEP-2663): long-running tool calls.
+"""Follow MCP tasks (SEP-2663) without replaying a tool call.
 
-A server that finds a tool call will take a while may answer it with a task handle instead of a
-result. The client then asks `tasks/get` until the task is done, answers anything the server needs
-meanwhile (`tasks/update`), and can give up with `tasks/cancel`. The SDK carries the wire types of
-the older, incompatible design only, so the extension is built here against the specification.
-
-What this module does:
-
-* A call that turns into a task is followed for up to `wait_s`. A task that finishes in that time
-  gives the model its ordinary result, as if the call had been quick.
-* A task that is still going at that point is not abandoned or waited for: the model gets its id
-  and can ask again (`mcp_hub` tool, action `task`), cancel it, or carry on with something else. The id
-  is all the state there is, so a restart loses nothing.
-* What a task asks of the owner (`input_required`) goes through the same handlers as any other
-  request a server makes, not around them.
-
-MCP tasks 扩展（`io.modelcontextprotocol/tasks`，SEP-2663）：耗时很长的工具调用。
-
-服务器发现一次工具调用要花一阵子时，可以不给结果，而是回一个任务句柄。客户端然后用 `tasks/get` 去问，
-直到任务结束；期间服务器需要什么就回答（`tasks/update`）；也可以用 `tasks/cancel` 放弃。SDK 里只带着旧
-的、不兼容的那一版设计的线路类型，所以这个扩展按规范在这里自己实现。
-
-这个模块做的事：
-
-* 变成任务的调用，最多跟进 `wait_s`。在这段时间里完成的任务，给模型的是普通结果，就像这次调用很快一样。
-* 到那时还没结束的任务，既不放弃、也不干等：模型拿到它的 id，之后可以再问（`mcp_hub` 工具，action 为
-  `task`）、取消它，或者先去做别的。id 就是全部状态，所以重启也不会丢东西。
-* 任务向主人要的东西（`input_required`），和服务器提的其他请求走同样的处理函数，不绕开它们。
+Each managed task has a local, scoped receipt. The private record holds the remote handle
+and hashes for deduplication. Answers and results live only for the duration of a request.
+A cancellation acknowledgement confirms the request. Only tasks/get can confirm a stop.
 """
 
 from __future__ import annotations
 
 import asyncio
-import logging
+import hashlib
+import json
+import math
 import re
-import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
@@ -52,12 +31,16 @@ from mcp_types import (
     Result,
     TextContent,
 )
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError
+
+from personal_agent.plugins.mcp_convert import check_schema
 
 if TYPE_CHECKING:
     from mcp.client.session import ClientSession
 
-log = logging.getLogger(__name__)
+    from personal_agent.clock import Clock
+    from personal_agent.db import Database
+    from personal_agent.plugins.mcp_input import ActiveCall
 
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
 """The label a client and a server declare to say they both speak this extension."""
@@ -65,8 +48,15 @@ TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
 TaskStatus = Literal["working", "input_required", "completed", "cancelled", "failed"]
 TERMINAL: frozenset[str] = frozenset({"completed", "cancelled", "failed"})
 
-MIN_POLL_S = 0.05
-MAX_POLL_S = 10.0
+MIN_POLL_S = 1.0
+MAX_POLL_S = 86_400.0
+MAX_POLLS = 120
+MAX_RECEIPTS = 128
+MAX_INPUTS = 32
+MAX_RECORD_BYTES = 16 * 1024
+_MAX_AGE = 86_400
+_PREFIX = "mcp:task:v1:"
+_REF = re.compile(r"t_[a-f0-9]{32}")
 DEFAULT_POLL_S = 2.0
 MAX_STATUS_MESSAGE = 400
 _TASK_ID = re.compile(r"^[A-Za-z0-9_.:\-]{1,128}$")
@@ -82,33 +72,53 @@ class ProductResult(CallToolResult):
     """
 
 
+class TaskReceipt(Exception):
+    """A local acknowledgement, caught outside the SDK's final output validator."""
+
+    def __init__(self, result: ProductResult) -> None:
+        super().__init__("Local MCP task receipt")
+        self.result = result
+
+
+@dataclass(frozen=True)
+class TaskOrigin:
+    """Reviewed definition and caller scope, captured before the tool is invoked."""
+
+    source: str
+    tool: str
+    digest: str
+    output_schema: dict[str, Any] | None
+
+
 # ---- the wire shapes ---------------------------------------------------------------------------
 # ---- 线路上的形状 ----
 class CreateTaskResult(Result):
     """What a server answers a call with, instead of its result."""
 
+    model_config = ConfigDict(extra="forbid")
     result_type: Literal["task"] = "task"
     task_id: str
     status: TaskStatus = "working"
     status_message: str | None = None
     created_at: str | None = None
     last_updated_at: str | None = None
-    ttl_ms: int | None = None
-    poll_interval_ms: int | None = None
+    ttl_ms: StrictInt | None = Field(None, ge=0, le=2**53 - 1)
+    poll_interval_ms: StrictInt | None = Field(None, ge=0, le=2**53 - 1)
 
 
 class GetTaskResult(Result):
     """A task as `tasks/get` reports it. `result`, `error` and `input_requests` appear with the
     status they belong to."""
 
-    result_type: str | None = "complete"
+    model_config = ConfigDict(extra="forbid")
+    result_type: Literal["complete"] = "complete"
     task_id: str
     status: TaskStatus
     status_message: str | None = None
     created_at: str | None = None
     last_updated_at: str | None = None
-    ttl_ms: int | None = None
-    poll_interval_ms: int | None = None
+    ttl_ms: StrictInt | None = Field(None, ge=0, le=2**53 - 1)
+    poll_interval_ms: StrictInt | None = Field(None, ge=0, le=2**53 - 1)
     input_requests: InputRequests | None = None
     result: dict[str, Any] | None = None
     error: dict[str, Any] | None = None
@@ -141,26 +151,238 @@ class CancelTaskRequest(Request[TaskIdParams, Literal["tasks/cancel"]]):
     name_param = "taskId"
 
 
+class TaskUnavailable(ValueError):
+    """The original task cannot be proven, or a concurrent operation won the receipt."""
+
+
+def _stamp(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.tzinfo is not None and "T" in value and len(value) <= 40:
+            return stamp.timestamp()
+    except (ValueError, OverflowError, OSError):
+        pass
+    raise TaskUnavailable
+
+
+class TaskRecord(BaseModel):
+    """A single generation of a receipt. Never hold a DB transaction over an await."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, allow_inf_nan=False)
+    ref: str = Field(pattern=r"^t_[a-f0-9]{32}$")
+    server: str = Field(min_length=1, max_length=256)
+    remote: str = Field(repr=False, pattern=r"^[A-Za-z0-9_.:\-]{1,128}$")
+    source: str = Field(min_length=1, max_length=512)
+    tool: str = Field(min_length=1, max_length=256)
+    digest: str = Field(min_length=1, max_length=512)
+    expires: float
+    created: float | None
+    updated: float | None
+    status: TaskStatus
+    revision: int = Field(default=0, ge=0)
+    next_poll: float = 0.0
+    poll_s: float = Field(default=DEFAULT_POLL_S, ge=0, le=MAX_POLL_S)
+    awaiting_status: bool = False
+    inputs: dict[str, str] = Field(default_factory=dict, max_length=MAX_INPUTS, repr=False)
+    phase: Literal[
+        "idle",
+        "answering",
+        "updating",
+        "blocked",
+        "cancelling",
+        "cancel_requested",
+        "cancel_failed",
+        "conflict",
+    ] = "idle"
+
+    def matches(self, origin: TaskOrigin) -> bool:
+        return (self.source, self.tool, self.digest) == (origin.source, origin.tool, origin.digest)
+
+    @property
+    def can_cancel(self) -> bool:
+        return self.status not in TERMINAL and self.phase in ("idle", "answering", "blocked")
+
+    def observation(self, task: CreateTaskResult | GetTaskResult, now: float) -> dict[str, Any]:
+        if task.task_id != self.remote or (self.status in TERMINAL and task.status != self.status):
+            raise TaskUnavailable
+        created = _stamp(task.created_at)
+        updated = _stamp(task.last_updated_at)
+        if self.created is not None:
+            if created is not None and created != self.created:
+                raise TaskUnavailable
+            created = self.created
+        if updated is not None and (
+            (self.updated is not None and updated < self.updated)
+            or (created is not None and updated < created)
+        ):
+            raise TaskUnavailable
+        expires = self.expires
+        if task.ttl_ms is not None:
+            if created is None:
+                raise TaskUnavailable
+            expires = min(expires, created + task.ttl_ms / 1000)
+        if expires <= now:
+            raise TaskUnavailable
+        return dict(
+            status=task.status,
+            expires=expires,
+            created=created,
+            updated=self.updated if updated is None else updated,
+            poll_s=self.poll_s if task.poll_interval_ms is None else poll_delay(task),
+        )
+
+
+@dataclass(frozen=True)
+class TaskStore:
+    """Private receipts in this space's kv. Each write compares the last observed version."""
+
+    db: Database
+    clock: Clock
+
+    def _read(self, ref: str, raw: str | None) -> TaskRecord:
+        if not isinstance(raw, str) or not raw or len(raw) > MAX_RECORD_BYTES:
+            raise TaskUnavailable
+        # A truncated or accidentally edited handle must never point a cancel at another job.
+        checksum, _, body = raw.partition(".")
+        if hashlib.sha256(body.encode()).hexdigest() != checksum:
+            raise TaskUnavailable
+        try:
+            record = TaskRecord.model_validate_json(body)
+        except ValidationError:
+            raise TaskUnavailable from None
+        if record.ref != ref or any(
+            not re.fullmatch("[0-9a-f]{64}", value)
+            for pair in record.inputs.items()
+            for value in pair
+        ):
+            raise TaskUnavailable
+        return record
+
+    def _save(self, record: TaskRecord) -> TaskRecord:
+        body = record.model_dump_json()
+        raw = hashlib.sha256(body.encode()).hexdigest() + "." + body
+        if len(raw.encode()) > MAX_RECORD_BYTES:
+            raise TaskUnavailable
+        self._read(record.ref, raw)
+        self.db.kv_set(_PREFIX + record.ref, raw, now=self.clock.now())
+        return record
+
+    def register(self, server: str, task: CreateTaskResult, origin: TaskOrigin) -> TaskRecord:
+        now = self.clock.now()
+        if not valid_task_id(task.task_id):
+            raise TaskUnavailable
+        record = TaskRecord(
+            ref="t_" + uuid.uuid4().hex,
+            server=server,
+            remote=task.task_id,
+            source=origin.source,
+            tool=origin.tool,
+            digest=origin.digest,
+            status=task.status,
+            expires=now + _MAX_AGE,
+            created=None,
+            updated=None,
+        )
+        record = record.model_copy(update=record.observation(task, now))
+        conflict = False
+        with self.db.tx():
+            rows = self.db.query(
+                "SELECT key, substr(value, 1, ?) AS value FROM kv WHERE key GLOB ? LIMIT ?",
+                (MAX_RECORD_BYTES + 1, _PREFIX + "*", MAX_RECEIPTS + 1),
+            )
+            count = 0
+            for row in rows:
+                old = self._read(row["key"][len(_PREFIX) :], row["value"])
+                if old.expires <= now:
+                    self.db.execute("DELETE FROM kv WHERE key = ?", (row["key"],))
+                    continue
+                count += 1
+                if (old.server, old.remote) == (server, record.remote):
+                    self._save(old.model_copy(update={"phase": "conflict"}))
+                    conflict = True
+                if old.ref == record.ref:
+                    conflict = True
+            if not conflict and count < MAX_RECEIPTS and len(rows) <= MAX_RECEIPTS:
+                return self._save(record)
+        # A duplicate handle makes the previous binding ambiguous too. Commit that fact.
+        raise TaskUnavailable
+
+    def lookup(self, ref: str) -> TaskRecord:
+        """Read a private receipt without discovery. Its caller must still prove the origin."""
+        if not valid_task_ref(ref):
+            raise TaskUnavailable
+        row = self.db.one(
+            "SELECT substr(value, 1, ?) FROM kv WHERE key = ?",
+            (MAX_RECORD_BYTES + 1, _PREFIX + ref),
+        )
+        record = self._read(ref, row[0] if row else None)
+        now = self.clock.now()
+        if record.phase == "conflict" or not now < record.expires <= now + _MAX_AGE:
+            raise TaskUnavailable
+        return record
+
+    def load(self, server: str, ref: str) -> TaskRecord:
+        record = self.lookup(ref)
+        if record.server != server:
+            raise TaskUnavailable
+        return record
+
+    def check(self, record: TaskRecord) -> None:
+        if self.load(record.server, record.ref) != record:
+            raise TaskUnavailable
+
+    def advance(self, record: TaskRecord, **changes: Any) -> TaskRecord:
+        with self.db.tx():
+            self.check(record)
+            return self._save(record.model_copy(update=dict(changes, revision=record.revision + 1)))
+
+
 # ---- talking to the server -----------------------------------------------------------------------
 # ---- 和服务器交谈 ----
 async def fetch_task(session: ClientSession, task_id: str) -> GetTaskResult:
+    if not valid_task_id(task_id):
+        raise TaskUnavailable
     return await session.send_request(
         GetTaskRequest(params=TaskIdParams(task_id=task_id)), GetTaskResult
     )
 
 
+class _TaskAck(EmptyResult):
+    """Reject replies carrying a different task ID, a result or a status."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def _ack(result: EmptyResult) -> None:
+    # The SDK also models an empty acknowledgement as {} with result_type omitted.
+    if (
+        not isinstance(result, EmptyResult)
+        or ("result_type" in result.model_fields_set and result.result_type != "complete")
+        or result.model_extra
+    ):
+        raise TaskUnavailable
+
+
 async def cancel_task(session: ClientSession, task_id: str) -> None:
-    await session.send_request(CancelTaskRequest(params=TaskIdParams(task_id=task_id)), EmptyResult)
+    if not valid_task_id(task_id):
+        raise TaskUnavailable
+    ack = await session.send_request(
+        CancelTaskRequest(params=TaskIdParams(task_id=task_id)), _TaskAck
+    )
+    _ack(ack)
 
 
 async def _update_task(session: ClientSession, task_id: str, responses: InputResponses) -> None:
-    await session.send_request(
+    ack = await session.send_request(
         UpdateTaskRequest(params=UpdateTaskParams(task_id=task_id, input_responses=responses)),
-        EmptyResult,
+        _TaskAck,
     )
+    _ack(ack)
 
 
-def poll_delay(task: GetTaskResult) -> float:
+def poll_delay(task: CreateTaskResult | GetTaskResult) -> float:
     """How long to wait before asking again: what the server suggests, kept within sane bounds.
 
     再问之前等多久：服务器建议的值，限制在合理范围内。
@@ -201,86 +423,19 @@ def pending_text(pending: Pending) -> str:
     )
 
 
-def valid_task_id(task_id: str) -> bool:
-    """A task id is the server's text and ends up in what the model reads: plain characters only.
+def valid_task_ref(ref: str) -> bool:
+    return isinstance(ref, str) and _REF.fullmatch(ref) is not None
 
-    任务 id 是服务器的文字，最后会出现在模型读到的内容里：只允许普通字符。
-    """
-    return bool(_TASK_ID.match(task_id))
+
+def valid_task_id(task_id: str) -> bool:
+    """An opaque server handle, matched verbatim before it enters a protocol request."""
+    return isinstance(task_id, str) and _TASK_ID.fullmatch(task_id) is not None
 
 
 def _failure(error: dict[str, Any] | None, fallback: str) -> str:
     message = _one_line(str((error or {}).get("message") or "")) or fallback
     code = (error or {}).get("code")
     return f"{message} (code {code})" if code is not None else message
-
-
-async def follow(
-    session: ClientSession,
-    task_id: str,
-    *,
-    server: str,
-    tool: str,
-    wait_s: float,
-    on_pending: Callable[[Pending], None] | None = None,
-) -> CallToolResult:
-    """Ask about a task until it is finished or `wait_s` has passed; answer what it asks.
-
-    Returns the tool's own result when it completed. A task that failed or was cancelled comes
-    back as an error result (a task failing is a failure of the call, and says so); a task still
-    running comes back as a result that names it. The time spent waiting for the owner to answer a
-    question is not counted against `wait_s`.
-
-    问一个任务，直到它结束或者 `wait_s` 过去；它问什么就答什么。
-
-    任务完成时，返回工具自己的结果。失败或被取消的任务，以错误结果的形式返回（任务失败就是这次调用
-    失败，并且如实说明）；仍在运行的任务，返回一个点出它的结果。等主人回答一个问题所花的时间，不算
-    在 `wait_s` 里。
-    """
-    if not valid_task_id(task_id):
-        return _product(
-            "The server gave a task id that cannot be used, so the task was left alone."
-        )
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + wait_s
-    answered: set[str] = set()
-    # The server has made the task durable before it answered, so the first look need not wait.
-    # 服务器在回答之前已经把任务持久化了，所以第一次查看不必等。
-    current = await fetch_task(session, task_id)
-    while True:
-        if current.status == "completed":
-            return _completed(current)
-        if current.status == "failed":
-            return _error(f"The task failed: {_failure(current.error, 'no reason was given')}")
-        if current.status == "cancelled":
-            return _error("The task was cancelled" + _because(current.status_message))
-        if current.status == "input_required":
-            spent = await _answer_inputs(session, current, answered)
-            if spent is None:
-                await _try_cancel(session, current.task_id)
-                return _error(
-                    "The task asked for something that was not given, so it was cancelled."
-                )
-            deadline += spent
-        remaining = deadline - loop.time()
-        if remaining <= 0:
-            pending = Pending(
-                server,
-                current.task_id,
-                tool,
-                current.status,
-                "",
-            )
-            if on_pending is not None:
-                on_pending(pending)
-            return _product(pending_text(pending))
-        await asyncio.sleep(min(poll_delay(current), max(MIN_POLL_S, remaining)))
-        current = await fetch_task(session, task_id)
-
-
-def _because(message: str | None) -> str:
-    text = _one_line(message)
-    return f": {text}" if text else "."
 
 
 def _error(text: str) -> CallToolResult:
@@ -291,50 +446,353 @@ def _product(text: str, *, error: bool = False) -> ProductResult:
     return ProductResult(content=[TextContent(text=text)], is_error=error)
 
 
-def _completed(task: GetTaskResult) -> CallToolResult:
-    """The tool's own result, carried inside a finished task.
+def _encoded(value: object, limit: int) -> bytes:
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if len(raw) > limit:
+        raise TaskUnavailable
+    return raw
 
-    装在已完成任务里的、工具自己的结果。
-    """
+
+def checked_result(result: CallToolResult, schema: dict[str, Any] | None) -> CallToolResult:
+    """Validate the reviewed output contract, without another tools/list or URI retrieval."""
+    if isinstance(result, ProductResult):
+        return result
+    if result.result_type != "complete":
+        return _product("The task finished, but its result could not be read.", error=True)
+    if result.is_error or schema is None:
+        return result
     try:
-        return CallToolResult.model_validate(task.result or {})
-    except ValidationError:
-        log.warning("a finished MCP task carried a result that is not a tool result")
-        return _error("The task finished, but its result could not be read.")
+        from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+        from referencing import Registry
+
+        if "structured_content" not in result.model_fields_set:
+            raise TaskUnavailable
+        check_schema(schema)
+        _encoded(result.structured_content, 1024 * 1024)
+        validator = validator_for(schema)
+        valid = validator(schema, registry=Registry()).is_valid(result.structured_content)
+    except Exception:
+        # Never show a validation error containing the schema, a data fragment or a URL.
+        valid = False
+    if valid:
+        return result
+    return _product(
+        "The task finished, but its result failed output validation. Do not repeat the tool call.",
+        error=True,
+    )
 
 
-async def _answer_inputs(
-    session: ClientSession, task: GetTaskResult, answered: set[str]
-) -> float | None:
-    """Answer what a task is waiting for, through the client's own handlers. Returns the seconds it
-    took (spent mostly on the owner), or None when something was refused.
-
-    通过客户端自己的处理函数，回答任务在等的东西。返回花了多少秒（主要花在主人身上）；有任何东西被
-    拒绝，就返回 None。
-    """
-    from mcp.client.session import ClientRequestContext
-
-    started = time.monotonic()
-    responses: InputResponses = {}
-    for key, request in (task.input_requests or {}).items():
-        if key in answered:
-            continue
-        ctx = ClientRequestContext(session=session, request_id=key)
-        reply = await session.dispatch_input_request(ctx, request)
-        if isinstance(reply, ErrorData):
-            return None
-        responses[key] = reply
-    if responses:
-        await _update_task(session, task.task_id, responses)
-        answered.update(responses)
-    return time.monotonic() - started
-
-
-async def _try_cancel(session: ClientSession, task_id: str) -> None:
+def _completed(task: GetTaskResult, schema: dict[str, Any] | None) -> CallToolResult:
     try:
-        await cancel_task(session, task_id)
-    except (MCPError, OSError, TimeoutError):
-        log.info("could not cancel MCP task %s", task_id, exc_info=True)
+        if task.result and task.result.keys() & {
+            "taskId",
+            "task_id",
+            "inputRequests",
+            "input_requests",
+        }:
+            raise TaskUnavailable
+        result = CallToolResult.model_validate(task.result, strict=True)
+    except (TaskUnavailable, ValidationError):
+        return _product("The task finished, but its result could not be read.", error=True)
+    return checked_result(result, schema)
+
+
+def _check_shape(task: GetTaskResult, task_id: str) -> None:
+    if (
+        task.task_id != task_id
+        or task.result_type != "complete"
+        or (task.status == "input_required") != bool(task.input_requests)
+        or (task.input_requests is not None and task.status != "input_required")
+        or (task.result is not None and task.status != "completed")
+        or (task.error is not None and task.status != "failed")
+    ):
+        raise TaskUnavailable
+
+
+def _input_keys(task: GetTaskResult) -> dict[str, tuple[str, str]]:
+    requests = task.input_requests or {}
+    if len(requests) > MAX_INPUTS:
+        raise TaskUnavailable
+    keys = {}
+    for key, request in requests.items():
+        if not key or len(key) > 1024:
+            raise TaskUnavailable
+        payload = request.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        keys[key] = (
+            hashlib.sha256(key.encode()).hexdigest(),
+            hashlib.sha256(_encoded(payload, 128 * 1024)).hexdigest(),
+        )
+    return keys
+
+
+@dataclass
+class _Follow:
+    session: ClientSession
+    server: str
+    tool: str
+    task_id: str
+    call: ActiveCall | None
+    store: TaskStore | None = None
+    record: TaskRecord | None = None
+    schema: dict[str, Any] | None = None
+
+    def start(self, created: CreateTaskResult | None) -> None:
+        if hasattr(self.session, "server_capabilities"):
+            caps = self.session.server_capabilities
+            if (
+                not caps
+                or TASKS_EXTENSION not in (caps.extensions or {})
+                or self.session.protocol_version != "2026-07-28"
+            ):
+                raise TaskUnavailable
+        if self.call is None:
+            return
+        call = self.call
+        call.require_current()
+        store, origin = call.task_store, call.task_origin
+        if (
+            not store
+            or not origin
+            or self.server != call.server
+            or not self.tool
+            or origin.tool != self.tool
+        ):
+            raise TaskUnavailable
+        if created is not None:
+            if call.receipt_ref is not None:
+                raise TaskUnavailable
+            record = store.register(self.server, created, origin)
+            call.receipt_ref = record.ref
+        else:
+            record = store.load(self.server, call.receipt_ref or "")
+        if not record.matches(origin) or record.remote != self.task_id:
+            raise TaskUnavailable
+        self.store, self.record, self.schema = store, record, origin.output_schema
+        call.effect_state = "acknowledged"
+
+    def check_receipt(self) -> None:
+        if self.call is not None:
+            if (
+                self.store is None
+                or self.record is None
+                or self.call.receipt_ref != self.record.ref
+            ):
+                raise TaskUnavailable
+            self.store.check(self.record)
+
+    def check(self) -> None:
+        if self.call is not None:
+            self.call.require_current()
+            self.check_receipt()
+
+    def advance(self, **changes: Any) -> None:
+        if self.store is not None and self.record is not None:
+            self.record = self.store.advance(self.record, **changes)
+
+    def pending(self, status: str, notify: Callable[[Pending], None] | None) -> ProductResult:
+        self.check()
+        ref = self.record.ref if self.record else self.task_id
+        item = Pending(self.server, ref, "" if self.record else self.tool, status, "")
+        if notify is not None:
+            notify(item)
+        if self.record and self.record.phase.startswith("cancel"):
+            return _product(
+                f"Last task state: {status}. Cancellation has not been confirmed. "
+                f'Check with action "task", server "{self.server}", task_id "{ref}".'
+            )
+        return _product(pending_text(item))
+
+    def unknown(self) -> ProductResult:
+        hint = ""
+        if self.call is not None:
+            self.call.effect_state = "unknown"
+            if self.record is not None:
+                hint = f' Check with action "task", server "{self.server}", task_id "{self.record.ref}".'
+        return _product(
+            "The task outcome is unknown. Do not repeat the tool call." + hint, error=True
+        )
+
+    async def poll(self, wait_s: float, notify: Callable[[Pending], None] | None) -> CallToolResult:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_s
+        answered = dict(self.record.inputs) if self.record else {}
+        if self.store and self.record and self.record.next_poll > self.store.clock.now():
+            if self.record.awaiting_status or self.record.phase in ("updating", "answering"):
+                return self.unknown()
+            if self.record.status in TERMINAL:
+                return _product(
+                    f"The last confirmed task state was {self.record.status}. No new result is available yet.",
+                    error=True,
+                )
+            return self.pending(self.record.status, notify)
+        for attempt in range(MAX_POLLS):
+            self.check()
+            # Creation is durable. A zero wait allows just the first, bounded observation.
+            budget = deadline - loop.time()
+            if attempt and budget <= 0:
+                break
+            if self.store:
+                self.advance(next_poll=self.store.clock.now() + MIN_POLL_S, awaiting_status=True)
+            if self.call is not None:
+                self.call.effect_state = "unknown"
+            async with asyncio.timeout(min(30.0, budget if wait_s else 1.0)):
+                current = await fetch_task(self.session, self.task_id)
+            self.check()
+            try:
+                _check_shape(current, self.task_id)
+                delay = poll_delay(current)
+                if self.store and self.record:
+                    now = self.store.clock.now()
+                    state = self.record.observation(current, now)
+                    delay = state["poll_s"]
+                    self.advance(**state, next_poll=now + delay, awaiting_status=False)
+                if self.call is not None:
+                    self.call.effect_state = "acknowledged"
+            except TaskUnavailable:
+                self.advance(phase="conflict")
+                raise
+            if current.status == "completed":
+                return _completed(current, self.schema)
+            if current.status == "failed":
+                return _error(f"The task failed: {_failure(current.error, 'no reason was given')}")
+            if current.status == "cancelled":
+                return _error("The task was cancelled" + _because(current.status_message))
+            if current.status == "input_required":
+                if self.record and self.record.phase != "idle":
+                    if self.record.phase.startswith("cancel"):
+                        return self.pending(current.status, notify)
+                    return self.unknown()
+                answered_at = await self.inputs(current, answered, deadline)
+                if isinstance(answered_at, ProductResult):
+                    return answered_at
+                deadline = answered_at
+            if (
+                attempt + 1 == MAX_POLLS
+                or loop.time() + delay >= deadline
+                or (
+                    self.store
+                    and self.record
+                    and self.store.clock.now() + delay >= self.record.expires
+                )
+            ):
+                break
+            await asyncio.sleep(delay)
+            if loop.time() >= deadline:
+                break
+        return self.pending(current.status, notify)
+
+    async def inputs(
+        self, task: GetTaskResult, answered: dict[str, str], deadline: float
+    ) -> float | ProductResult:
+        from mcp.client.session import ClientRequestContext
+
+        keys = _input_keys(task)
+        if any(key in answered and answered[key] != digest for key, digest in keys.values()):
+            raise TaskUnavailable
+        needed = [k for k, (digest, _) in keys.items() if digest not in answered]
+        if not needed:
+            return deadline
+        answered.update(keys.values())
+        if len(answered) > MAX_INPUTS:
+            raise TaskUnavailable
+        self.advance(phase="answering", inputs=dict(answered))
+        responses: InputResponses = {}
+        loop = asyncio.get_running_loop()
+        for key in needed:
+            self.check()
+            ctx = ClientRequestContext(session=self.session, request_id=key)
+            started = self.call.owner_wait_s if self.call else loop.time()
+            ttl = (
+                self.record.expires - self.store.clock.now() if self.record and self.store else None
+            )
+            async with asyncio.timeout(ttl):
+                reply = await self.session.dispatch_input_request(
+                    ctx, (task.input_requests or {})[key]
+                )
+            self.check()
+            deadline += (self.call.owner_wait_s if self.call else loop.time()) - started
+            if isinstance(reply, ErrorData):
+                if self.record:
+                    self.advance(phase="blocked")
+                    return _product(
+                        f"No input was sent. The task may still be running. To request cancellation "
+                        f'use action "cancel_task", server "{self.server}", task_id "{self.record.ref}".',
+                        error=True,
+                    )
+                # Direct protocol clients have no approval layer or managed receipt.
+                try:
+                    await cancel_task(self.session, self.task_id)
+                except Exception:
+                    return _product(
+                        "No input was sent. The cancellation outcome is unknown.", error=True
+                    )
+                return _product(
+                    "No input was sent. Cancellation was requested. Stopping is not confirmed.",
+                    error=True,
+                )
+            responses[key] = reply
+        self.check()
+        if loop.time() >= deadline:
+            self.advance(phase="blocked")
+            return self.unknown()
+        self.advance(phase="updating")
+        if self.call is not None:
+            self.call.effect_state = "unknown"
+        async with asyncio.timeout_at(deadline):
+            await _update_task(self.session, self.task_id, responses)
+        self.check()
+        self.advance(phase="idle")
+        if self.call is not None:
+            self.call.effect_state = "acknowledged"
+        return deadline
+
+
+async def follow(
+    session: ClientSession,
+    task_id: str,
+    *,
+    server: str,
+    tool: str,
+    wait_s: float,
+    on_pending: Callable[[Pending], None] | None = None,
+    created: CreateTaskResult | None = None,
+) -> CallToolResult:
+    """Follow exactly the task we started, pausing the wait budget for owner questions."""
+    from personal_agent.plugins.mcp_conn import request_guard
+    from personal_agent.plugins.mcp_input import ACTIVE
+
+    flow = _Follow(session, server, tool, task_id, ACTIVE.get())
+    if not valid_task_id(task_id):
+        if flow.call is not None:
+            return flow.unknown()
+        return _product("The server gave a task id that cannot be used.", error=True)
+    try:
+        if not math.isfinite(wait_s) or wait_s < 0:
+            raise TaskUnavailable
+        flow.start(created)
+        if flow.call is not None:
+            flow.call.check_task = flow.check_receipt
+        try:
+            with request_guard(flow.check_receipt):
+                return await flow.poll(wait_s, on_pending)
+        finally:
+            if flow.call is not None:
+                flow.call.check_task = None
+    except asyncio.CancelledError:
+        if flow.call is not None:
+            flow.call.effect_state = "unknown"
+        raise
+    except (TaskUnavailable, MCPError, TimeoutError, OSError, ValueError, RecursionError):
+        return flow.unknown()
+    except Exception:
+        if flow.call is not None:
+            flow.call.effect_state = "unknown"
+        raise
+
+
+def _because(message: str | None) -> str:
+    text = _one_line(message)
+    return f": {text}" if text else "."
 
 
 # ---- the extension --------------------------------------------------------------------------------
@@ -359,8 +817,14 @@ class TasksExtension(ClientExtension):
 
     def claims(self) -> Sequence[ResultClaim[Any]]:
         return [
-            ResultClaim(result_type="task", model=CreateTaskResult, resolve=self._resolve),
+            ResultClaim(result_type="task", model=CreateTaskResult, resolve=self._claim),
         ]
+
+    async def _claim(self, created: CreateTaskResult, ctx: ClaimContext) -> CallToolResult:
+        result = await self._resolve(created, ctx)
+        if isinstance(result, ProductResult):
+            raise TaskReceipt(result)
+        return result
 
     async def _resolve(self, created: CreateTaskResult, ctx: ClaimContext) -> CallToolResult:
         if self._extend is not None:
@@ -374,4 +838,5 @@ class TasksExtension(ClientExtension):
             tool=ctx.tool_name,
             wait_s=self._wait_s,
             on_pending=self._on_pending,
+            created=created,
         )

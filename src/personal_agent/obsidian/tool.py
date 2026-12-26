@@ -208,6 +208,9 @@ def register_obsidian(registry: ToolRegistry) -> None:
             detail=detail,
             review=review,
             category_for=category,
+            effect=lambda rc, args: (
+                "read_only" if category(rc, args) is Category.READ else "may_write"
+            ),
             validate=validate,
             floor=floor,
             available=available,

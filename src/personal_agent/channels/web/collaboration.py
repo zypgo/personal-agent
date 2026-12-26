@@ -5,6 +5,8 @@ V3 的浏览器端点和 runner 端点，全都挡在现有的 HTTP 安全 Guard
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from dataclasses import asdict
 from ipaddress import ip_address
@@ -25,6 +27,7 @@ from personal_agent.channels.web import vault_views as views
 from personal_agent.channels.web.openapi import Endpoint, document, router
 from personal_agent.channels.web.security import hostname
 from personal_agent.collaboration.models import AccessDenied, IdentityError, InvalidInvite
+from personal_agent.core.sessions import DEFAULT_SESSION
 from personal_agent.execution.models import ExecutionConflict, ExecutionError, ExecutionNotFound
 from personal_agent.execution.workspaces import snapshot
 from personal_agent.memory.store import Actor
@@ -39,6 +42,51 @@ if TYPE_CHECKING:
 
 COOKIE = "pa_session"
 _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+def page_context(session: WebSession, space: str, membership: int | None) -> str:
+    """An equality check for a page opened before a login change. Never authenticates.
+
+    比较页面最初核准的身份与空间。标记不使用登录密钥，也不授予权限。
+    """
+    fields = (
+        "qixu-page-v1",
+        session.id,
+        session.created_at,
+        session.principal_id,
+        session.authz_version,
+        space,
+        membership,
+    )
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()[:32]
+
+
+def page_markers(
+    app: App, session: WebSession, membership: int | None, key: str = DEFAULT_SESSION
+) -> dict[str, str]:
+    page = page_context(session, app.space_id, membership)
+    current = f"qixu-chat-v1:{page}:{app.sessions.generation(key)}"
+    return {
+        "page_context": page,
+        "chat_generation": hashlib.sha256(current.encode()).hexdigest()[:32],
+    }
+
+
+def check_page(
+    request: Request,
+    session: WebSession,
+    space: str,
+    membership: int | None,
+    *,
+    required: bool = False,
+) -> None:
+    params = request.query_params
+    if not required and "page_context" not in params:
+        return
+    if params.getlist("space") != [space] or params.getlist("page_context") != [
+        page_context(session, space, membership)
+    ]:
+        raise HTTPException(403, "forbidden")
 
 
 def answer(data: Any, status: int = 200) -> JSONResponse:
@@ -116,14 +164,38 @@ class V3Api:
         session = self.root.web_auth.lookup(token)
         if session is None:
             raise HTTPException(401, "Not signed in.")
+        page_check = request.scope.get("state", {}).get("check_page")
 
         def revalidate() -> None:
             current = self.root.web_auth.lookup(token)
             if current is None or current.id != session.id:
                 raise HTTPException(401, "Not signed in.")
+            if page_check is not None:
+                page_check()
 
         request.scope.setdefault("state", {})["v3_revalidate"] = revalidate
         return session
+
+    def bind_page(self, request: Request) -> None:
+        """Check an explicit browser context before dispatch, including downloads and logout.
+
+        在分发前核对浏览器显式绑定，下载和注销也必须来自原页面的登录。
+        """
+        session = self.session(request)
+        spaces = request.query_params.getlist("space")
+        if len(spaces) != 1 or not spaces[0]:
+            raise HTTPException(403, "forbidden")
+        space = spaces[0]
+        member = self.identities.require_access(session.principal_id, space)
+        check_page(request, session, space, member.version, required=True)
+        check_login = request.state.v3_revalidate
+
+        def verify() -> None:
+            check_login()
+            self.identities.require_access(session.principal_id, space, version=member.version)
+
+        request.state.check_page = verify
+        request.state.v3_revalidate = verify
 
     def selected(
         self, request: Request, *, write: bool = False, manage: bool = False
@@ -136,6 +208,7 @@ class V3Api:
         membership = self.identities.require_access(
             session.principal_id, space_id, write=write, manage=manage
         )
+        check_page(request, session, space_id, membership.version)
         session_check = request.scope["state"]["v3_revalidate"]
 
         def revalidate() -> None:
@@ -185,9 +258,17 @@ class V3Api:
     async def me(self, request: Request) -> Response:
         app, session = self.selected(request)
         principal = self.identities.principal(session.principal_id)
+        targets = request.query_params.getlist("switch_to")
+        if targets:
+            if len(targets) != 1 or not targets[0] or "page_context" not in request.query_params:
+                raise HTTPException(403, "forbidden")
+            self.identities.require_access(principal.id, targets[0])
+            app = self.spaces.get(targets[0])
         membership = self.identities.require_access(principal.id, app.space_id)
+        request.state.v3_revalidate()
         return answer(
             {
+                **page_markers(app, session, membership.version),
                 "principal": asdict(principal),
                 "spaces": [asdict(s) for s in self.identities.spaces_for(principal.id)],
                 "space_id": app.space_id,
@@ -782,6 +863,26 @@ class V3Api:
         _, vault = self.vault_for(request)
         return answer(views.issues_view(vault))
 
+    async def memory_status(self, request: Request) -> Response:
+        from personal_agent.channels.web.memory_views import serve
+
+        return await serve(self, request, "status")
+
+    async def memory_query(self, request: Request) -> Response:
+        from personal_agent.channels.web.memory_views import serve
+
+        return await serve(self, request, "query")
+
+    async def memory_write(self, request: Request) -> Response:
+        from personal_agent.channels.web.memory_views import serve
+
+        return await serve(self, request, "write")
+
+    async def mcp_status(self, request: Request) -> Response:
+        from personal_agent.channels.web.mcp_views import diagnostics
+
+        return diagnostics(self, request)
+
     async def obsidian_status(self, request: Request) -> Response:
         from personal_agent.channels.web.obsidian_views import serve
 
@@ -1040,11 +1141,28 @@ class SpaceRouter:
             await self.fallback(scope, receive, send)
             return
         path = scope["path"]
+        if path.startswith("/api/"):
+            request = Request(scope)
+            if "page_context" in request.query_params:
+                try:
+                    self.v3.bind_page(request)
+                except (HTTPException, IdentityError) as exc:
+                    unauthenticated = isinstance(exc, HTTPException) and exc.status_code == 401
+                    await answer(
+                        {"error": "not_signed_in" if unauthenticated else "forbidden"},
+                        401 if unauthenticated else 403,
+                    )(scope, receive, send)
+                    return
+            if "switch_to" in request.query_params and path != "/api/v3/me":
+                await answer({"error": "invalid"}, 400)(scope, receive, send)
+                return
         if path.startswith("/api/v4/"):
             await self.agents_asgi(scope, receive, send)
             return
         if path.startswith("/api/v3/"):
-            if path.startswith("/api/v3/obsidian/") and path.endswith("/"):
+            if path.startswith(
+                ("/api/v3/obsidian/", "/api/v3/memory/", "/api/v3/mcp/")
+            ) and path.endswith("/"):
                 # A slash redirect would ask clients to replay a private request body.
                 # 不让末尾斜杠触发携带笔记正文的重定向。
                 await answer({"error": "invalid_request"}, 400)(scope, receive, send)

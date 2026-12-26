@@ -128,13 +128,25 @@ class SavedRun:
 
         旧的响应既不能恢复、也不能放弃一次更新的挂起。
         """
-        generation = event.payload.get("generation")
-        if generation is None and event.external_id:
-            # Events written by older versions encoded the generation in this id only.
-            # 旧版本写入的事件，只在这个 id 里编码了代数。
-            suffix = event.external_id.rsplit(":", 1)[-1]
-            generation = int(suffix) if suffix.isdigit() else None
-        return generation is None or generation == self.generation
+        if (
+            event.session_key != self.session_key
+            or event.kind != Kind.APPROVAL_RESPONSE
+            or event.trust != Trust.OWNER
+            or event.source != "approval"
+            or event.payload.get("run_id") != self.run_id
+        ):
+            return False
+        # Early checkpoints recorded the round in the idempotency key only.
+        # If present, it must match both the run and the suspended round.
+        if event.external_id is not None:
+            expected = f"resume:{self.run_id}:{self.generation}"
+            legacy = self.generation == 1 and event.external_id == f"resume:{self.run_id}"
+            if event.external_id != expected and not legacy:
+                return False
+        if "generation" not in event.payload:
+            return self.generation == 1 or event.external_id is not None
+        generation = event.payload["generation"]
+        return type(generation) is int and generation == self.generation
 
 
 def _approval(row: sqlite3.Row) -> Approval:
@@ -481,6 +493,17 @@ class Approvals:
             loads(row["meta"], {}),
             row["generation"],
         )
+
+    def abandoned_run(self, event: Event) -> SavedRun | None:
+        """Only the last discarded answer for a fully decided round retires the run."""
+        saved = self.load_run(str(event.payload.get("run_id") or ""))
+        if saved is None or not saved.accepts(event):
+            return None
+        if any(a.status == "pending" for a in self.for_run(saved.run_id)):
+            return None
+        if any(saved.accepts(other) for other in self.inbox.live_responses(event.session_key)):
+            return None
+        return saved
 
     def drop_run(self, run_id: str) -> None:
         with self.db.tx():

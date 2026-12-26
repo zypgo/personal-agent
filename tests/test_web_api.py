@@ -350,6 +350,9 @@ def test_a_message_is_queued_for_the_agent_and_comes_back_as_a_turn(web):
         "membership_version": 1,
         "principal_version": 1,
         "client_request_id": "client-0001",
+        "web_session_id": web.app.web_auth.lookup(web.token()).id,
+        "skip_memory": True,
+        "session_generation": 0,
     }
     assert web.woken == 1
 

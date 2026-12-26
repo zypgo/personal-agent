@@ -63,8 +63,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
+import math
 import os
 import re
 import select
@@ -73,11 +75,13 @@ import tempfile
 import threading
 import time
 import webbrowser
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 from urllib.parse import parse_qs, urlsplit
+from weakref import WeakValueDictionary
 
 import httpx2
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -90,7 +94,7 @@ from mcp.client.auth.extensions.client_credentials import (
     SignedJWTParameters,
 )
 from mcp.client.auth.oauth2 import OAuthContext
-from mcp.client.auth.utils import issuers_match
+from mcp.client.auth.utils import extract_field_from_www_auth, issuers_match
 from mcp.shared.auth import (
     AuthorizationCodeResult,
     OAuthClientInformationFull,
@@ -103,6 +107,14 @@ from pydantic import AnyUrl
 
 from personal_agent.config import McpServerConfig
 from personal_agent.plugins.mcp_conn import McpStartError, NeedsLogin, unwrap
+from personal_agent.plugins.mcp_wire import (
+    HANDSHAKE,
+    McpOperationError,
+    SentPost,
+    first_sse_open,
+    read_bounded,
+    sent_post,
+)
 
 log = logging.getLogger(__name__)
 
@@ -118,7 +130,13 @@ class _SignInIsNotAnError(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         exc = record.exc_info[1] if record.exc_info else None
-        return not isinstance(unwrap(exc), NeedsLogin)
+        if isinstance(unwrap(exc), NeedsLogin):
+            return False
+        # SDK errors can contain callback state, provider bodies and redirect URLs.
+        record.msg = "MCP OAuth failure" if exc else "MCP OAuth event"
+        record.args = ()
+        record.exc_info = record.exc_text = None
+        return True
 
 
 logging.getLogger("mcp.client.auth.oauth2").addFilter(_SignInIsNotAnError())
@@ -131,8 +149,33 @@ CALLBACK_PATH = "/callback"
 CLIENT_METADATA_PATH = "/oauth/client-metadata.json"
 """Where the web channel serves the client ID metadata document (see `client_metadata_document`)."""
 MAX_REQUEST_BYTES = 16_384
+MAX_METADATA_BYTES = 64 * 1024
+MAX_TOKEN_BYTES = 16 * 1024
+MAX_AUTH_FILE_BYTES = 256 * 1024
+MAX_SCOPES = 64
+MAX_SCOPE_BYTES = 256
+MAX_SCOPE_LIST_BYTES = 4096
 CLIENT_NAME = "Qixu 栖序 (personal-agent)"
 _NAME_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def _bounded_input(text: str) -> str:
+    try:
+        if len(text) <= MAX_REQUEST_BYTES and len(text.encode()) <= MAX_REQUEST_BYTES:
+            return text
+    except UnicodeError:
+        pass
+    raise OAuthFlowError("invalid authorization response")
+
+
+def _callback_fields(query: str) -> dict[str, str]:
+    if not query.isprintable() and query:
+        raise OAuthFlowError("invalid authorization response")
+    fields = parse_qs(_bounded_input(query), keep_blank_values=True)
+    if any(len(fields.get(key, ())) > 1 for key in ("code", "state", "iss", "error")):
+        raise OAuthFlowError("ambiguous authorization response")
+    return {key: values[0] for key, values in fields.items()}
+
 
 _PAGE = (
     "<!doctype html><meta charset=utf-8><title>Qixu</title>"
@@ -173,6 +216,18 @@ def token_file(directory: Path, server: str) -> Path:
     return directory / f"{_NAME_SAFE.sub('_', server)}.json"
 
 
+@dataclass
+class _TokenEpoch:
+    """Invalidate live users of a file even if unlink fails or no file exists yet."""
+
+    number: int = 0
+
+
+_epochs: WeakValueDictionary[Path, _TokenEpoch] = WeakValueDictionary()
+_storing: ContextVar[_Durable | None] = ContextVar("oauth_store", default=None)
+_signing: ContextVar[_Provider | None] = ContextVar("oauth_login", default=None)
+
+
 # ---- where the tokens live -----------------------------------------------------------------------
 # ---- 令牌放在哪 ----
 class FileTokenStorage:
@@ -199,6 +254,7 @@ class FileTokenStorage:
         入：它只放在这里的内存中，绝不写进文件。
         """
         self.path = path
+        self.epoch = _epochs.setdefault(path.absolute(), _TokenEpoch())
         self._client_id = client_id
         self._client_secret = client_secret
         self._auth_method = auth_method
@@ -206,20 +262,36 @@ class FileTokenStorage:
         self._port = port
 
     # ---- the file ---------------------------------------------------------------------------
+    def _bytes(self) -> bytes:
+        with self.path.open("rb") as handle:
+            raw = handle.read(MAX_AUTH_FILE_BYTES + 1)
+        if len(raw) > MAX_AUTH_FILE_BYTES:
+            raise McpOperationError("too_large")
+        return raw
+
     def _read(self) -> dict[str, Any]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads(self._bytes().decode(), object_pairs_hook=_unique_object)
+        except (OSError, ValueError, RecursionError, McpOperationError):
             return {}
         return data if isinstance(data, dict) else {}
 
     def _write(self, data: dict[str, Any]) -> None:
+        payload = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+        if len(payload) > MAX_AUTH_FILE_BYTES:
+            raise McpOperationError("too_large")
+        with contextlib.suppress(FileNotFoundError):
+            if self.path.stat().st_size > MAX_AUTH_FILE_BYTES:
+                raise McpOperationError("too_large")
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         descriptor, temp = tempfile.mkstemp(dir=self.path.parent, prefix=".auth-", suffix=".tmp")
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(data, handle)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(payload)
             os.chmod(temp, 0o600)
+            source = _storing.get()
+            if source is not None and source.context.storage is self:
+                source.check_credentials()
             os.replace(temp, self.path)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -230,15 +302,27 @@ class FileTokenStorage:
         tokens = self._read().get("tokens")
         return isinstance(tokens, dict) and bool(tokens.get("access_token"))
 
+    def login_epoch(self) -> str:
+        """The Hub compares this publication marker to the generation in its database."""
+        data = self._read()
+        if "login_epoch" not in data:
+            return ""
+        marker = data["login_epoch"]
+        if isinstance(marker, str) and re.fullmatch(r"published\.[a-f0-9]{32}", marker):
+            return marker
+        return "invalid"
+
     def clear(self) -> bool:
         """Forget the sign-in. True if there was one.
 
         忘掉这次登录。原来有登录就返回 True。
         """
-        existed = self.path.exists()
-        with contextlib.suppress(OSError):
+        self.epoch.number += 1
+        try:
             self.path.unlink()
-        return existed
+        except FileNotFoundError:
+            return False
+        return True
 
     # ---- what the SDK asks for ----------------------------------------------------------------
     async def get_tokens(self) -> OAuthToken | None:
@@ -250,6 +334,8 @@ class FileTokenStorage:
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         data = self._read()
+        # An interrupted replacement must never inherit the previous grant.
+        data.pop("binding", None)
         data["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
         # The SDK keeps "when does it run out" only in memory; the file keeps it, so that a token
         # read back after a restart is known to be stale and gets refreshed, not sent and turned down.
@@ -259,6 +345,22 @@ class FileTokenStorage:
             data["expires_at"] = time.time() + tokens.expires_in
         else:
             data.pop("expires_at", None)
+        provider = _storing.get()
+        if provider is not None and provider.context.storage is self:
+            # Bind discovery, registration and token in the very same atomic replacement.
+            provider.check_credentials()
+            ctx = provider.context
+            if _signing.get() is provider and ctx.client_info is not None and not self._client_id:
+                data["client"] = ctx.client_info.model_dump(mode="json", exclude_none=True)
+            data["requested_scope"] = ctx.client_metadata.scope or ""
+            data["binding"] = provider._binding(tokens)
+            data["discovery"] = self._discovery_record(
+                ctx.auth_server_url, ctx.oauth_metadata, ctx.protected_resource_metadata
+            )
+            if provider.pending_login is not None:
+                provider.pending_login.candidate = data
+                provider.pending_login.verified = False
+                return
         self._write(data)
 
     def expires_at(self) -> float | None:
@@ -267,11 +369,11 @@ class FileTokenStorage:
         已存的访问令牌什么时候到期（自纪元起的秒数），提供方说过的话。
         """
         value = self._read().get("expires_at")
-        return (
-            float(value)
-            if isinstance(value, (int, float)) and not isinstance(value, bool)
-            else None
-        )
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            with contextlib.suppress(OverflowError):
+                if math.isfinite(value):
+                    return float(value)
+        return None
 
     def _preregistered(self) -> OAuthClientInformationFull | None:
         if not self._client_id:
@@ -312,6 +414,11 @@ class FileTokenStorage:
         return None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        login = _signing.get()
+        if login is not None and login.context.storage is self:
+            # The SDK holds this registration in memory until the grant is complete.
+            login.check_credentials()
+            return
         data = self._read()
         data["client"] = client_info.model_dump(mode="json", exclude_none=True)
         self._write(data)
@@ -323,6 +430,8 @@ class FileTokenStorage:
         auth_server_url: str | None,
         metadata: OAuthMetadata | None,
         resource: ProtectedResourceMetadata | None,
+        *,
+        binding: str | None = None,
     ) -> None:
         """Remember where the authorization server is (what the sign-in just found out), so that a
         token can be refreshed at its token endpoint after a restart.
@@ -330,12 +439,38 @@ class FileTokenStorage:
         记住授权服务器在哪（刚才这次登录查明的），这样重启之后，令牌才能在它的令牌端点上刷新。
         """
         data = self._read()
-        data["discovery"] = {
+        data["binding"] = binding
+        data["discovery"] = self._discovery_record(auth_server_url, metadata, resource)
+        self._write(data)
+
+    @staticmethod
+    def _discovery_record(
+        auth_server_url: str | None,
+        metadata: OAuthMetadata | None,
+        resource: ProtectedResourceMetadata | None,
+    ) -> dict[str, Any]:
+        return {
             "auth_server_url": auth_server_url,
             "metadata": metadata.model_dump(mode="json", exclude_none=True) if metadata else None,
             "resource": resource.model_dump(mode="json", exclude_none=True) if resource else None,
         }
-        self._write(data)
+
+    def matches_grant(self, binding: str, tokens: OAuthToken) -> bool:
+        data = self._read()
+        return data.get("binding") == binding and data.get("tokens") == tokens.model_dump(
+            mode="json", exclude_none=True
+        )
+
+    def requested_scope(self) -> str | None:
+        value = self._read().get("requested_scope")
+        return value if isinstance(value, str) else None
+
+    def revision(self) -> bytes | None:
+        """A live provider must observe logout or replacement by a different process."""
+        try:
+            return hashlib.sha256(self._bytes()).digest()
+        except FileNotFoundError:
+            return None
 
     def discovery(
         self,
@@ -376,7 +511,9 @@ class LoopbackCallback:
     async def __aenter__(self) -> LoopbackCallback:
         self._result = asyncio.get_running_loop().create_future()
         try:
-            self._server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
+            self._server = await asyncio.start_server(
+                self._serve, "127.0.0.1", self.port, limit=MAX_REQUEST_BYTES
+            )
         except OSError as exc:
             raise OAuthFlowError(
                 f"port {self.port} is not free ({exc.strerror}); choose another with "
@@ -403,18 +540,29 @@ class LoopbackCallback:
         except (TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, OSError):
             writer.close()
             return
-        line = head[:MAX_REQUEST_BYTES].split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
-        parts = line.split(" ")
-        target = urlsplit(parts[1]) if len(parts) >= 2 and parts[0] == "GET" else None
-        if target is None or target.path != CALLBACK_PATH:
+        try:
+            if len(head) > MAX_REQUEST_BYTES:
+                raise ValueError
+            line = head.partition(b"\r\n")[0].decode("ascii")
+            method, address, version = line.split(" ")
+            if not line.isprintable() or version not in {"HTTP/1.0", "HTTP/1.1"} or "#" in address:
+                raise ValueError
+            target = urlsplit(address)
+        except ValueError:
+            await self._reply(writer, 400, "Not signed in", "Invalid authorization response.")
+            return
+        if method != "GET" or target.scheme or target.netloc or target.path != CALLBACK_PATH:
             await self._reply(writer, 404, "Not found", "This address is only for signing in.")
             return
-        query = {k: v[0] for k, v in parse_qs(target.query).items()}
+        try:
+            query = _callback_fields(target.query)
+        except OAuthFlowError:
+            await self._reply(writer, 400, "Not signed in", "Invalid authorization response.")
+            return
         assert self._result is not None
         if "error" in query:
-            reason = query.get("error_description") or query["error"]
             if not self._result.done():
-                self._result.set_exception(OAuthFlowError(f"the provider refused: {reason[:200]}"))
+                self._result.set_exception(OAuthFlowError("the provider refused authorization"))
             await self._reply(
                 writer, 400, "Not signed in", "The provider refused. Go back to the terminal."
             )
@@ -429,7 +577,7 @@ class LoopbackCallback:
                 )
             )
         await self._reply(
-            writer, 200, "Signed in", "You can close this tab and go back to the terminal."
+            writer, 200, "Response received", "You can close this tab and check the terminal."
         )
 
     @staticmethod
@@ -459,14 +607,19 @@ def parse_callback_text(text: str) -> AuthorizationCodeResult:
     浏览器的回答，按贴回来的那部分来读：它最后停在的整个地址，或者只是其中的查询部分
     （`code=...&state=...`）。
     """
-    text = text.strip()
+    text = _bounded_input(text).strip()
     if not text:
         raise OAuthFlowError("nothing was pasted")
-    query = urlsplit(text).query if "://" in text or text.startswith("/") else text.lstrip("?")
-    found = {k: v[0] for k, v in parse_qs(query).items()}
+    if not text.isprintable():
+        raise OAuthFlowError("invalid authorization response")
+    try:
+        address = text.startswith("/") or re.match(r"^https?://", text, re.I)
+        query = urlsplit(text).query if address else text.lstrip("?")
+    except ValueError:
+        raise OAuthFlowError("invalid authorization response") from None
+    found = _callback_fields(query)
     if "error" in found:
-        reason = found.get("error_description") or found["error"]
-        raise OAuthFlowError(f"the provider refused: {reason[:200]}")
+        raise OAuthFlowError("the provider refused authorization")
     if not found.get("code"):
         raise OAuthFlowError(
             "there is no `code=` in what was pasted; paste the whole address the browser ended on"
@@ -522,14 +675,28 @@ def read_line(stop: threading.Event, stream: TextIO | None = None) -> str | None
         try:
             ready, _, _ = select.select([stream], [], [], 0.25)
         except (OSError, ValueError):  # no file descriptor to wait on (a replaced stdin)
-            return stream.readline() if not stop.is_set() else None
-        if ready:
-            return stream.readline()
+            ready = [stream]
+        if ready and not stop.is_set():
+            return _bounded_input(stream.readline(MAX_REQUEST_BYTES + 1))
     return None
 
 
 # ---- the provider ----------------------------------------------------------------------------------
 # ---- 提供者 ----
+@dataclass(frozen=True, repr=False)
+class AuthReview:
+    """Only for the initiating owner. Approval includes one continuation of this operation."""
+
+    server: str
+    method: str
+    tool: str | None
+    reason: str
+    previous_issuer: str | None
+    issuer: str
+    previous_scopes: tuple[str, ...]
+    scopes: tuple[str, ...]
+
+
 @dataclass
 class Interactive:
     """What an interactive sign-in does with the authorization address and the answer.
@@ -540,6 +707,159 @@ class Interactive:
     show: Callable[[str], None]
     callback: CallbackSource
     open_browser: bool = True
+    review: Callable[[AuthReview], Awaitable[bool]] | None = None
+    require_current: Callable[[], None] | None = None
+
+
+@dataclass(repr=False)
+class _Challenge:
+    post: SentPost
+    storage: FileTokenStorage
+    current: Callable[[], None]
+    review: Callable[[AuthReview], Awaitable[bool]]
+    previous_issuer: str | None
+    previous_client: str | None
+    step_up: bool
+    approved: AuthReview | None = None
+    issued: bool = False
+
+    def verify(self) -> None:
+        self.post.check()
+        self.verify_owner()
+
+    def verify_owner(self) -> None:
+        try:
+            self.current()
+        except Exception:
+            raise McpOperationError("stale") from None
+
+
+_challenge: ContextVar[_Challenge | None] = ContextVar("oauth_challenge", default=None)
+_AUTH_FIELD = re.compile(
+    r'[ \t]*([A-Za-z][A-Za-z0-9_-]*)=(?:"([\x20-\x21\x23-\x5b\x5d-\x7e]*)"|([A-Za-z0-9._~:/+-]+))[ \t]*'
+)
+
+
+def _one_bearer(response: httpx2.Response) -> bool:
+    """Require a single challenge and the same interpretation as the SDK's field extractor."""
+    headers = response.headers.get_list("www-authenticate")
+    if len(headers) != 1 or len(headers[0]) > MAX_REQUEST_BYTES:
+        return False
+    header = headers[0]
+    if not header.lower().startswith("bearer "):
+        return False
+    fields: dict[str, str] = {}
+    pos = len("bearer ")
+    while pos < len(header):
+        match = _AUTH_FIELD.match(header, pos)
+        if not match or match[1].lower() in fields:
+            return False
+        fields[match[1].lower()] = match[2] if match[2] is not None else match[3]
+        pos = match.end()
+        if pos == len(header):
+            break
+        if header[pos] != "," or pos + 1 == len(header):
+            return False
+        pos += 1
+    return bool(fields) and all(
+        fields.get(name) == extract_field_from_www_auth(response, name)
+        for name in ("error", "scope", "resource_metadata")
+    )
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    item = dict(pairs)
+    if len(item) != len(pairs):
+        raise ValueError("duplicate OAuth field")
+    return item
+
+
+def _initial_challenge(response: httpx2.Response, raw: bytes) -> None:
+    # First login supports older servers with no parameters. Conflicting instructions,
+    # even before the first grant, cannot choose a browser destination or scope.
+    headers = response.headers.get_list("www-authenticate")
+    if headers and not (
+        len(headers) == 1 and (headers[0].strip().lower() == "bearer" or _one_bearer(response))
+    ):
+        raise McpOperationError("invalid")
+    if raw.lstrip().startswith(b"{"):
+        try:
+            data = json.loads(raw, object_pairs_hook=_unique_object)
+        except (ValueError, RecursionError):
+            raise McpOperationError("invalid") from None
+        error = extract_field_from_www_auth(response, "error")
+        if "result" in data or (error is not None and data.get("error", error) != error):
+            raise McpOperationError("invalid")
+
+
+def _scope_limits(scopes: list[str]) -> None:
+    if len(scopes) > MAX_SCOPES:
+        raise McpOperationError("too_large")
+    for scope in scopes:
+        if not isinstance(scope, str) or not re.fullmatch(r"[\x21\x23-\x5b\x5d-\x7e]+", scope):
+            raise McpOperationError("invalid")
+        if len(scope) > MAX_SCOPE_BYTES:
+            raise McpOperationError("too_large")
+    if len(" ".join(scopes)) > MAX_SCOPE_LIST_BYTES:
+        raise McpOperationError("too_large")
+
+
+def _check_metadata(raw: bytes) -> None:
+    """Reject ambiguous JSON and oversized scope sets before the SDK can compose a login URL."""
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        raise McpOperationError("integrity") from None
+    if not isinstance(data, dict):
+        raise McpOperationError("integrity")
+    offered = data.get("scopes_supported")
+    if isinstance(offered, list):
+        _scope_limits(offered)
+    if isinstance(scope := data.get("scope"), str):
+        _scope_limits(scope.split())
+    for name in ("issuer", "authorization_endpoint", "registration_endpoint", "token_endpoint"):
+        address = data.get(name)
+        if isinstance(address, str) and len(address.encode()) > MAX_REQUEST_BYTES:
+            raise McpOperationError("too_large")
+
+
+async def _explicit_refusal(response: httpx2.Response, post: SentPost) -> bool:
+    """Only a clear Bearer challenge can precede review. Ambiguous tool outcomes stop."""
+    if not _one_bearer(response):
+        return False
+    status = response.status_code
+    error = extract_field_from_www_auth(response, "error")
+    if status == 403:
+        if error != "insufficient_scope" or not extract_field_from_www_auth(response, "scope"):
+            return False
+    elif status != 401 or error not in (None, "invalid_token"):
+        return False
+    read_only = post.method in HANDSHAKE or post.method == "tools/list"
+    if not read_only and (not post.tool or len(post.tool) > 128 or not post.tool.isprintable()):
+        return False
+    # A sensitive operation additionally requires an unambiguous, bounded OAuth error body.
+    try:
+        length = response.headers.get("content-length")
+        size = int(length) if length is not None else None
+        if (
+            size is not None and not 0 <= size <= MAX_REQUEST_BYTES
+        ) or "content-encoding" in response.headers:
+            return False
+        raw = await read_bounded(response, MAX_REQUEST_BYTES, post.check)
+        if size is not None and len(raw) != size:
+            return False
+        if not raw and read_only:
+            return True
+        body = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError, httpx2.StreamError):
+        return False
+    expected = "invalid_token" if status == 401 else "insufficient_scope"
+    return (
+        isinstance(body, dict)
+        and body.get("error") == expected
+        and set(body) <= {"error", "error_description", "error_uri"}
+        and all(isinstance(v, str) for v in body.values())
+    )
 
 
 def _require_pinned(context: OAuthContext, issuer: str | None) -> None:
@@ -558,12 +878,26 @@ def _require_pinned(context: OAuthContext, issuer: str | None) -> None:
     context.oauth_metadata = None
     context.clear_tokens()
     if found is None:
-        raise OAuthFlowError(
-            f"no authorization server metadata was found for {issuer}; nothing was sent"
-        )
-    raise OAuthFlowError(
-        f"the authorization server says it is {found.issuer}, not {issuer}; nothing was sent"
-    )
+        raise OAuthFlowError("no authorization server metadata was found")
+    raise OAuthFlowError("authorization server issuer mismatch")
+
+
+@dataclass(repr=False)
+class _PendingLogin:
+    storage: FileTokenStorage
+    current: Callable[[], None]
+    revision: bytes | None
+    epoch: int
+    candidate: dict[str, Any] | None = None
+    verified: bool = False
+
+    def check(self) -> None:
+        try:
+            self.current()
+        except Exception:
+            raise McpOperationError("stale") from None
+        if self.epoch != self.storage.epoch.number or self.revision != self.storage.revision():
+            raise McpOperationError("stale")
 
 
 class _Durable(OAuthClientProvider):
@@ -579,43 +913,312 @@ class _Durable(OAuthClientProvider):
     """
 
     _issuer: str | None = None
+    _requested: tuple[str, ...] = ()
+    _granted: frozenset[str] | None = None
+    _record: bytes | None = None
+    _epoch: int | None = None
+    pending_login: _PendingLogin | None = None
+    _login_finished = False
+    _authority: Callable[[], None] | None = None
+
+    def bind_authority(self, current: Callable[[], None]) -> None:
+        """Bind even unsolicited background traffic to the account that opened the connection."""
+        if (
+            self._authority is not None
+            or self.pending_login
+            or self._initialized
+            or self._login_finished
+        ):
+            raise McpOperationError("disabled")
+        self._authority = current
+        self.check_credentials()
+
+    async def async_auth_flow(
+        self, request: httpx2.Request
+    ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+        """Guard every SDK discovery, registration, redirect and token exchange, including refresh."""
+        flow = super().async_auth_flow(request)
+        try:
+            outgoing = await anext(flow)
+            while True:
+                self.check_credentials()
+                auxiliary = outgoing is not request
+                if auxiliary:
+                    if len(str(outgoing.url).encode()) > MAX_REQUEST_BYTES:
+                        raise McpOperationError("too_large")
+                    outgoing.headers["accept-encoding"] = "gzip, deflate, identity"
+                response = yield outgoing
+                self.check_credentials()
+                if auxiliary:
+                    form = outgoing.headers.get("content-type", "").startswith(
+                        "application/x-www-form-urlencoded"
+                    )
+                    limit = MAX_TOKEN_BYTES if form else MAX_METADATA_BYTES
+                    raw = await read_bounded(response, limit, self.check_credentials)
+                    if response.is_success:
+                        _check_metadata(raw)
+                elif response.status_code in (401, 403):
+                    raw = await read_bounded(response, MAX_REQUEST_BYTES, self.check_credentials)
+                    if self._granted is None:
+                        _initial_challenge(response, raw)
+                outgoing = await flow.asend(response)
+        except StopAsyncIteration:
+            return
+        finally:
+            await flow.aclose()
+
+    def begin_login(self, current: Callable[[], None]) -> None:
+        """Hold a new account or machine grant in memory for this explicit login only."""
+        storage = self.context.storage
+        if (
+            not isinstance(storage, FileTokenStorage)
+            or self.pending_login is not None
+            or self._initialized
+            or self._login_finished
+        ):
+            raise McpOperationError("disabled")
+        self.check_credentials()
+        self._authority = None
+        self.pending_login = _PendingLogin(
+            storage, current, storage.revision(), storage.epoch.number
+        )
+        self.check_credentials()
+
+    def commit_login(self, *, epoch: str | None = None) -> bool:
+        """Called once by the Hub after the authenticated handshake and its final owner check."""
+        login = self.pending_login
+        if login is None or not login.verified:
+            raise McpOperationError("disabled")
+        try:
+            self.check_credentials()
+            if login.candidate is None:
+                if epoch is not None:
+                    raise McpOperationError("stale")
+                return False
+            if epoch is not None:
+                if not re.fullmatch(r"published\.[a-f0-9]{32}", epoch):
+                    raise McpOperationError("invalid")
+                login.candidate["login_epoch"] = epoch
+            token = _storing.set(self)
+            try:
+                login.storage._write(login.candidate)
+            finally:
+                _storing.reset(token)
+            return True
+        finally:
+            self.pending_login = None
+            self._login_finished = True
+            self.context.clear_tokens()
+
+    def _select_authorization_server(self, advertised: list[str]) -> str:
+        if self._issuer is None:
+            return super()._select_authorization_server(advertised)
+        for server in advertised:
+            if issuers_match(server, self._issuer):
+                return server
+        raise OAuthFlowError("configured authorization server not advertised")
+
+    def configure_scopes(self, scopes: list[str]) -> None:
+        _scope_limits(scopes)
+        self._requested = tuple(sorted(set(scopes)))
+        self._select_scopes_callback = self._select_scopes
+
+    async def _select_scopes(self, offered: list[str]) -> list[str]:
+        # Empty configuration follows discovery on the initial grant. A challenge cannot
+        # extend an existing grant, even when the client runs without a browser.
+        _scope_limits(offered)
+        if self._granted is not None:
+            return sorted(self._granted)
+        return list(self._requested or offered)
+
+    def _binding(self, tokens: OAuthToken, *, requested: str | None = None) -> str:
+        """Associate the SDK's issuer/client pair with this exact service and consent."""
+        ctx = self.context
+        evidence = [
+            ctx.server_url,
+            ctx.client_metadata_url,
+            ctx.client_metadata.grant_types,
+            self._issuer,
+            self._requested,
+            (ctx.client_metadata.scope or "") if requested is None else requested,
+            tokens.bound_client_id,
+            tokens.bound_issuer,
+            sorted((tokens.scope or "").split()),
+            ctx.auth_server_url,
+            ctx.oauth_metadata.model_dump(mode="json", exclude_none=True)
+            if ctx.oauth_metadata
+            else None,
+            ctx.protected_resource_metadata.model_dump(mode="json", exclude_none=True)
+            if ctx.protected_resource_metadata
+            else None,
+        ]
+        return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
     async def _initialize(self) -> None:
-        await super()._initialize()
+        self.check_credentials()
         storage = self.context.storage
+        previous = storage.revision() if isinstance(storage, FileTokenStorage) else None
+        epoch = storage.epoch.number if isinstance(storage, FileTokenStorage) else None
+        await super()._initialize()
         if not isinstance(storage, FileTokenStorage):
             return
+        self._record, self._epoch, self._granted = previous, epoch, None
         if self.context.current_tokens is not None:
             expires_at = storage.expires_at()
+            if expires_at is None and self.context.current_tokens.expires_in is not None:
+                self.context.clear_tokens()
+                return
             if expires_at is not None:
                 self.context.token_expiry_time = expires_at - EXPIRY_MARGIN_S
             self._restore(storage)
+            if self.context.current_tokens is not None:
+                self._require_record()
+
+    def _require_record(self) -> None:
+        storage = self.context.storage
+        if not isinstance(storage, FileTokenStorage) or self._epoch is None:
+            return
+        if (
+            self._epoch == storage.epoch.number
+            and (
+                self._record is not None or self._granted is None or self.pending_login is not None
+            )
+            and self._record == storage.revision()
+        ):
+            return
+        self.context.clear_tokens()
+        if isinstance(self, _Provider):
+            self.login_needed = True
+            if self.interactive:
+                raise McpOperationError("stale")
+            raise NeedsLogin("MCP sign-in changed. Sign in again.")
+        raise OAuthFlowError("MCP credentials changed")
+
+    def check_credentials(self) -> None:
+        if self._login_finished:
+            raise McpOperationError("stale")
+        if self._authority is not None:
+            try:
+                self._authority()
+            except Exception:
+                self.context.clear_tokens()
+                self._login_finished = True
+                raise McpOperationError("stale") from None
+        if self.pending_login is not None:
+            self.pending_login.check()
+        self._require_record()
+
+    def authorizes(self, request: httpx2.Request) -> bool:
+        """A configured header or cached session is not evidence of this OAuth exchange."""
+        self.check_credentials()
+        tokens = self.context.current_tokens
+        verified = (
+            tokens is not None
+            and self.context.is_token_valid()
+            and request.headers.get_list("authorization") == [f"Bearer {tokens.access_token}"]
+        )
+        if self.pending_login is not None:
+            self.pending_login.verified = verified
+        return verified
+
+    def _add_auth_header(self, request: httpx2.Request) -> None:
+        self.check_credentials()
+        super()._add_auth_header(request)
+
+    async def _refresh_token(self) -> httpx2.Request:
+        self.check_credentials()
+        return await super()._refresh_token()
 
     def _restore(self, storage: FileTokenStorage) -> None:
         kept = storage.discovery()
-        metadata = kept[1] if kept else None
-        if self._issuer is not None and (
-            metadata is None or not issuers_match(str(metadata.issuer), self._issuer)
-        ):
-            # Tokens that no record says came from the pinned server are not refreshed against
-            # whatever server is found: they are dropped, and the next sign-in starts from the pin.
-            # 没有任何记录说明来自指定服务器的令牌，不会对着随便找到的服务器去刷新：丢掉它们，下一次登录
-            # 从指定的服务器开始。
-            self.context.clear_tokens()
+        ctx = self.context
+        tokens, client = ctx.current_tokens, ctx.client_info
+        if kept is None or tokens is None or client is None:
+            ctx.clear_tokens()
             return
-        if kept is not None:
-            self.context.auth_server_url, self.context.oauth_metadata, resource = kept
-            self.context.protected_resource_metadata = resource
+        ctx.auth_server_url, ctx.oauth_metadata, ctx.protected_resource_metadata = kept
+        granted = frozenset((tokens.scope or "").split())
+        requested = storage.requested_scope()
+        if (
+            not client.client_id
+            or requested is None
+            or not granted.issubset(requested.split())
+            or (self._requested and not set(requested.split()).issubset(self._requested))
+            or tokens.bound_client_id != client.client_id
+            or not tokens.bound_issuer
+            or not issuers_match(tokens.bound_issuer, self._token_issuer())
+            or (
+                self._issuer is not None
+                and (
+                    ctx.oauth_metadata is None
+                    or not issuers_match(str(ctx.oauth_metadata.issuer), self._issuer)
+                )
+            )
+            or not storage.matches_grant(self._binding(tokens, requested=requested), tokens)
+        ):
+            ctx.clear_tokens()
+            ctx.auth_server_url = ctx.oauth_metadata = ctx.protected_resource_metadata = None
+            return
+        _scope_limits(requested.split())
+        self._granted = granted
+        # Only a separately reviewed step-up may reuse previously requested scopes.
+        # Refresh and bearer use remain limited to the actually granted set.
+        ctx.client_metadata.scope = requested or None
 
     async def _handle_token_response(self, response: httpx2.Response) -> None:
-        await super()._handle_token_response(response)
+        if response.status_code not in (200, 201):
+            raise OAuthFlowError(f"Token exchange failed (HTTP {response.status_code})")
+        try:
+            await super()._handle_token_response(response)
+        except ValueError:
+            raise OAuthFlowError("invalid token response") from None
+
+    async def _store_tokens(self, tokens: OAuthToken) -> None:
+        _scope_limits((tokens.scope or "").split())
+        self._require_record()
+        _require_pinned(self.context, self._issuer)
+        challenge = _challenge.get()
+        ceiling = self._granted
+        if challenge is not None:
+            challenge.verify()
+            approved = challenge.approved
+            if (
+                challenge.storage is not self.context.storage
+                or approved is None
+                or approved.issuer != self._token_issuer()
+            ):
+                raise McpOperationError("disabled")
+            ceiling = frozenset(approved.scopes)
+        granted = frozenset((tokens.scope or "").split())
+        if (
+            not granted.issubset((self.context.client_metadata.scope or "").split())
+            or (self._requested and not granted.issubset(self._requested))
+            or (ceiling is not None and not granted.issubset(ceiling))
+            or (challenge and ceiling and not (ceiling - {"offline_access"}).issubset(granted))
+        ):
+            if challenge is not None:
+                raise McpOperationError("disabled")
+            raise OAuthFlowError("OAuth scope requires separate authorization")
+        self.check_credentials()
+        commit = _storing.set(self)
+        try:
+            await super()._store_tokens(tokens)
+        except BaseException:
+            self.context.clear_tokens()
+            raise
+        finally:
+            _storing.reset(commit)
+        self._granted = granted
         storage = self.context.storage
-        if isinstance(storage, FileTokenStorage):
-            storage.set_discovery(
-                self.context.auth_server_url,
-                self.context.oauth_metadata,
-                self.context.protected_resource_metadata,
-            )
+        if self.pending_login is not None:
+            self.pending_login.check()
+        elif isinstance(storage, FileTokenStorage):
+            self._record = storage.revision()
+            if self._record is None or not storage.matches_grant(self._binding(tokens), tokens):
+                self.context.clear_tokens()
+                raise McpOperationError("stale")
+        if challenge is not None:
+            challenge.issued = True
 
 
 class _Provider(_Durable):
@@ -628,21 +1231,204 @@ class _Provider(_Durable):
     """
 
     login_needed: bool = False
+    interactive: Interactive | None = None
+    server: str = ""
 
-    def _select_authorization_server(self, advertised: list[str]) -> str:
-        if self._issuer is None:
-            return super()._select_authorization_server(advertised)
-        for server in advertised:
-            if issuers_match(server, self._issuer):
-                return server
-        raise OAuthFlowError(
-            f"the server does not list {self._issuer} as its authorization server "
-            f"(it lists {', '.join(advertised)}); nothing was sent"
+    async def _auth_flow(
+        self, request: httpx2.Request
+    ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+        """Keep SDK discovery and PKCE. A new grant alone never permits a second POST."""
+        flow = super()._auth_flow(request)
+        challenge: _Challenge | None = None
+        initial: SentPost | None = None
+        try:
+            outgoing = await anext(flow)
+            while True:
+                self.check_credentials()
+                if challenge is not None:
+                    challenge.verify()
+                    if outgoing is request:
+                        if not challenge.issued:
+                            raise McpOperationError("unavailable")
+                        self._require_record()
+                        challenge.post.resume = challenge.verify
+                elif initial is not None and outgoing is request:
+                    # Explicit login already approves the first, anonymous handshake.
+                    # An existing grant, a scope challenge or a tool always needs review.
+                    if not self.context.is_token_valid():
+                        raise McpOperationError("unavailable")
+                    self._require_record()
+                    initial.resume = self._check_initiator
+                response = yield outgoing
+                self.check_credentials()
+                if outgoing is request:
+                    post = sent_post(request)
+                    if response.status_code in (401, 403):
+                        if self.interactive is None:
+                            self.login_needed = True
+                            raise NeedsLogin("MCP sign-in required")
+                        if post is None and not (
+                            first_sse_open(request)
+                            and response.status_code == 401
+                            and self._granted is None
+                            and "authorization" not in request.headers
+                        ):
+                            # Reconnects, session teardown, background requests and
+                            # notifications cannot borrow the owner's sign-in consent.
+                            raise McpOperationError("disabled")
+                    if post and self.interactive:
+                        if post.used:
+                            post.dispatch.verify()
+                            self._check_initiator()
+                            self._require_record()
+                            if response.status_code in (401, 403):
+                                raise McpOperationError("unavailable")
+                        elif response.status_code in (401, 403):
+                            if (
+                                post.method in HANDSHAKE
+                                and response.status_code == 401
+                                and self._granted is None
+                                and "authorization" not in request.headers
+                            ):
+                                self._check_initiator()
+                                initial = post
+                            else:
+                                challenge = await self._reviewable(post, response)
+                token = _challenge.set(challenge)
+                login = _signing.set(self if self.interactive is not None else None)
+                try:
+                    outgoing = await flow.asend(response)
+                finally:
+                    _signing.reset(login)
+                    _challenge.reset(token)
+        except StopAsyncIteration:
+            return
+        finally:
+            await flow.aclose()
+
+    def _check_initiator(self) -> None:
+        if self.interactive and self.interactive.require_current:
+            try:
+                self.interactive.require_current()
+            except Exception:
+                raise McpOperationError("stale") from None
+
+    def check_credentials(self) -> None:
+        super().check_credentials()
+        self._check_initiator()
+
+    async def _reviewable(self, post: SentPost, response: httpx2.Response) -> _Challenge:
+        user = self.interactive
+        storage = self.context.storage
+        if (
+            user is None
+            or user.review is None
+            or user.require_current is None
+            or not isinstance(storage, FileTokenStorage)
+            or not await _explicit_refusal(response, post)
+        ):
+            raise McpOperationError("unavailable")
+        prior = self.context.current_tokens
+        challenge = _Challenge(
+            post,
+            storage,
+            user.require_current,
+            user.review,
+            prior.bound_issuer if prior else None,
+            prior.bound_client_id if prior else None,
+            response.status_code == 403,
         )
+        challenge.verify()
+        return challenge
+
+    def _may_refresh(self) -> bool:
+        # A rejected operation must reach review before a second request can be considered.
+        return _challenge.get() is None and super()._may_refresh()
+
+    async def _select_scopes(self, offered: list[str]) -> list[str]:
+        challenge = _challenge.get()
+        if challenge is None:
+            return await super()._select_scopes(offered)
+        self._require_record()
+        challenge.verify()
+        if (
+            challenge.storage is not self.context.storage
+            or challenge.approved
+            or self.context.oauth_metadata is None
+        ):
+            raise McpOperationError("disabled")
+        issuer = self._token_issuer()
+        old = challenge.previous_issuer
+        changed = old is not None and not issuers_match(old, issuer)
+        _scope_limits(offered)
+        scopes = tuple(dict.fromkeys(offered))
+        previous = tuple(sorted(self._granted or ()))
+        if (
+            (self._requested and not set(scopes).issubset(self._requested))
+            or (challenge.step_up and (changed or not set(previous) < set(scopes)))
+            or (changed and (self._issuer or challenge.storage._client_id))
+        ):
+            raise McpOperationError("disabled")
+        # For a 403, the SDK offers the union of prior and newly challenged scopes.
+        review = AuthReview(
+            self.server,
+            challenge.post.method,
+            challenge.post.tool,
+            "issuer" if changed else "scope" if challenge.step_up else "login",
+            old,
+            issuer,
+            previous,
+            scopes,
+        )
+        try:
+            consent = await challenge.review(review)
+        except Exception:
+            raise McpOperationError("disabled") from None
+        challenge.verify()
+        self._require_record()
+        if consent is not True:
+            raise McpOperationError("disabled")
+        if changed:
+            self.context.clear_tokens()
+            self.context.client_info = None
+        challenge.approved = review
+        return list(scopes)
 
     async def _perform_authorization(self) -> httpx2.Request:
         _require_pinned(self.context, self._issuer)
+        self._require_record()
+        self._check_initiator()
+        if challenge := _challenge.get():
+            challenge.verify()
+            client = self.context.client_info
+            if (
+                challenge.storage is not self.context.storage
+                or not challenge.approved
+                or (
+                    challenge.approved.reason == "issuer"
+                    and (
+                        not client
+                        or not client.issuer
+                        or not issuers_match(client.issuer, challenge.approved.issuer)
+                        or client.client_id == challenge.previous_client
+                    )
+                )
+            ):
+                raise McpOperationError("disabled")
         return await super()._perform_authorization()
+
+    async def _perform_authorization_code_grant(self) -> tuple[str, str]:
+        try:
+            result = await super()._perform_authorization_code_grant()
+            self.check_credentials()
+            return result
+        except OAuthFlowError as exc:
+            # The SDK validated state and RFC 9207 iss. It includes both values in its error.
+            if str(exc).startswith("State parameter mismatch"):
+                raise OAuthFlowError("State parameter mismatch") from None
+            if str(exc).startswith("Authorization response "):
+                raise OAuthFlowError("authorization response issuer mismatch") from None
+            raise
 
 
 class _WithSecret(_Durable, ClientCredentialsOAuthProvider):
@@ -703,10 +1489,15 @@ def build_provider(
             client_metadata_url=client_metadata_url,
         )
         provider._issuer = cfg.oauth_issuer
+        provider.configure_scopes(cfg.oauth_scopes)
         return provider
 
     async def show(address: str) -> None:
+        provider.check_credentials()
+        if len(address.encode()) > MAX_REQUEST_BYTES:
+            raise McpOperationError("too_large")
         interactive.show(address)
+        provider.check_credentials()
         if interactive.open_browser:
             with contextlib.suppress(Exception):
                 webbrowser.open(address)
@@ -720,6 +1511,9 @@ def build_provider(
         client_metadata_url=client_metadata_url,
     )
     provider._issuer = cfg.oauth_issuer
+    provider.interactive = interactive
+    provider.server = cfg.name
+    provider.configure_scopes(cfg.oauth_scopes)
     return provider
 
 
@@ -808,4 +1602,5 @@ def build_machine_provider(
             scope=scope,
             issuer=issuer,
         )
+    provider.configure_scopes(cfg.oauth_scopes)
     return provider

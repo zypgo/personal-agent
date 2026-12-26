@@ -43,15 +43,16 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from personal_agent.channels.commands import ChatCommands
-from personal_agent.channels.ingress import MAX_IMAGES, Ingress, Upload
+from personal_agent.channels.ingress import MAX_IMAGES, Ingress, Upload, WebMessageProof
 from personal_agent.channels.web.artifacts import artifact_routes
 from personal_agent.channels.web.assistant import assistant_routes
 from personal_agent.channels.web.connect import connection_info
 from personal_agent.channels.web.probe import probe_signature
 from personal_agent.channels.web.security import Guard
-from personal_agent.collaboration.models import AccessDenied
+from personal_agent.collaboration.models import AccessDenied, IdentityError
 from personal_agent.core.activity import activity_snapshot
 from personal_agent.core.approvals import Approval, plain
+from personal_agent.core.sessions import SessionChanged
 from personal_agent.core.transcript import Turn
 
 if TYPE_CHECKING:
@@ -77,6 +78,10 @@ PAIR_SOURCES = 1000
 """How many addresses with recent failures are remembered."""
 HISTORY_MAX = 100
 _CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+_SERVER_FIELDS = frozenset(
+    {"web_session_id", "session_generation", "recall_version", "memory_receipt", "mcp_progress"}
+)
+_PRIVATE_META = _SERVER_FIELDS | {"skip_memory", "memory_version"}
 
 _TYPES = {
     ".js": "text/javascript; charset=utf-8",
@@ -104,6 +109,8 @@ class Sent:
     client_id: str
     images: list[Upload]
     voice: Upload | None
+    skip_memory: bool = False
+    memory_version: int | None = None
 
 
 PRODUCT_NAME = "栖序"
@@ -280,7 +287,14 @@ class WebApi:
         if session is None:
             raise HTTPException(401, "Not signed in.")
         try:
-            self.app.require_actor(session.principal_id, write=False)
+            self.app.require_actor(
+                session.principal_id, write=False, principal_version=session.authz_version
+            )
+            if "page_context" in request.query_params:
+                from personal_agent.channels.web.collaboration import check_page
+
+                snapshot = self.app.actor_snapshot(session.principal_id, write=False)
+                check_page(request, session, self.app.space_id, snapshot.get("membership_version"))
         except AccessDenied as exc:
             raise HTTPException(403, "Space is unavailable.") from exc
         return session
@@ -365,10 +379,16 @@ class WebApi:
         return response
 
     async def session(self, request: Request) -> Response:
+        from personal_agent.channels.web.collaboration import page_markers
+
         session = self._need(request)
+        membership = self.app.actor_snapshot(session.principal_id, write=False).get(
+            "membership_version"
+        )
         cfg = self.app.config
         return self._json(
             {
+                **page_markers(self.app, session, membership, self.ingress.session_key),
                 "principal_id": session.principal_id,
                 "space_id": self.app.space_id,
                 "agent": cfg.agent.name,
@@ -390,8 +410,18 @@ class WebApi:
 
     # ---- the conversation --------------------------------------------------------------
     # ---- 对话 ----
-    def turn_json(self, turn: Turn) -> dict[str, Any]:
+    def turn_json(self, turn: Turn, receipt: dict[str, int] | None = None) -> dict[str, Any]:
         data = turn.to_json()
+        # Neither a stored turn nor a browser can attest to a model request or a live call.
+        # 对话元数据和浏览器表单都不能作为带入凭证或实时调用的证据。
+        if not _PRIVATE_META.isdisjoint(turn.meta):
+            clean = {k: v for k, v in turn.meta.items() if k not in _PRIVATE_META}
+            if clean:
+                data["meta"] = clean
+            else:
+                data.pop("meta", None)
+        if receipt is not None:
+            data["memory_receipt"] = receipt
         ids = turn.meta.get("approval_ids")
         if isinstance(ids, list) and ids:
             found = [self.app.approvals.get(int(i)) for i in ids[:10] if str(i).isdigit()]
@@ -399,7 +429,9 @@ class WebApi:
         return data
 
     async def history(self, request: Request) -> Response:
-        self._need(request)
+        from personal_agent.channels.web.memory_views import personal_chat, receipt_counts
+
+        session = self._need(request)
         try:
             limit = min(max(int(request.query_params.get("limit", "40")), 1), HISTORY_MAX)
             before = request.query_params.get("before")
@@ -408,7 +440,16 @@ class WebApi:
             raise HTTPException(400, "limit and before are numbers.") from None
         turns = self.app.transcript.latest(limit + 1, before=before_id)
         more = len(turns) > limit
-        return self._json({"turns": [self.turn_json(t) for t in turns[-limit:]], "more": more})
+        page = turns[-limit:]
+        access = personal_chat(self.app, request, session, self.ingress.session_key)
+        rows = [self.turn_json(turn) for turn in page]
+        counts = receipt_counts(access, page)
+        if self._need(request).id != session.id:
+            raise HTTPException(401, "Not signed in.")
+        for row in rows:
+            if row["id"] in counts:
+                row["memory_receipt"] = counts[row["id"]]
+        return self._json({"turns": rows, "more": more})
 
     async def _read_message(self, request: Request) -> Sent:
         """What the page's form holds, read in full and closed again.
@@ -445,9 +486,24 @@ class WebApi:
             client_id = text_field("client_id")
             if not _CLIENT_ID.fullmatch(client_id):
                 client_id = uuid.uuid4().hex
-            return Sent(text_field("text"), client_id, images, voice)
+            skip = form.getlist("skip_memory")
+            if skip not in ([], ["1"]) or not _SERVER_FIELDS.isdisjoint(form):
+                raise HTTPException(400, "Invalid memory option.")
+            version = None
+            if "memory_version" in form:
+                raw = text_field("memory_version")
+                if (
+                    len(form.getlist("memory_version")) != 1
+                    or not re.fullmatch(r"[1-9][0-9]{0,15}", raw)
+                    or int(raw) >= 2**53
+                ):
+                    raise HTTPException(400, "Invalid memory option.")
+                version = int(raw)
+            return Sent(text_field("text"), client_id, images, voice, bool(skip), version)
 
     async def messages(self, request: Request) -> Response:
+        from personal_agent.channels.web.memory_views import personal_chat
+
         session = self._need(request)  # before parsing uploads / 在解析上传文件之前
         try:
             authority = self.app.actor_snapshot(session.principal_id)
@@ -455,10 +511,37 @@ class WebApi:
             raise HTTPException(403, "Space is unavailable.") from exc
         if not request.headers.get("content-type", "").startswith("multipart/form-data"):
             raise HTTPException(415, "Send the message as a form.")
-        sent = await self._read_message(request)
-        # 读取上传文件的时候，可能正好撞上设备或成员被撤销
-        self._need(request)  # Upload reading can overlap device or membership revocation.
         try:
+            key = self.ingress.session_key
+            access = personal_chat(self.app, request, session, key)
+            generation = access.generation if access else self.app.sessions.generation(key)
+
+            def verify() -> None:
+                if self._need(request).id != session.id:
+                    raise HTTPException(401, "Not signed in.")
+                if access is not None:
+                    access.verify()
+                else:
+                    self.app.sessions.require_generation(key, generation)
+
+            # A page which never displayed the current preference cannot opt this message in.
+            # 旧页面仍可发送。只采纳本条显式携带、读体前和入队时均有效的偏好版本。
+            version = (
+                access.recall_version()
+                if access is not None and "page_context" in request.query_params
+                else None
+            )
+            sent = await self._read_message(request)
+            verify()
+            if sent.skip_memory or sent.memory_version != version:
+                version = None
+            proof = WebMessageProof(
+                session.id,
+                generation,
+                verify,
+                current_version=access.recall_version if access else None,
+                recall_version=version,
+            )
             accepted = await self.ingress.owner_message(
                 channel="web",
                 text=sent.text,
@@ -469,8 +552,11 @@ class WebApi:
                 client_request_id=sent.client_id,
                 membership_version=authority.get("membership_version"),
                 principal_version=authority.get("principal_version"),
+                web_proof=proof,
             )
-        except AccessDenied as exc:
+        except SessionChanged as exc:
+            raise HTTPException(409, "The conversation changed.") from exc
+        except IdentityError as exc:
             raise HTTPException(403, "Authorization changed; send a new message.") from exc
         if accepted.status == "rejected":
             return self._json({"status": "rejected", "error": accepted.reply}, 422)
@@ -639,6 +725,10 @@ class WebApi:
         *,
         membership_version: int | None = None,
     ) -> AsyncIterator[bytes]:
+        from personal_agent.channels.web.collaboration import check_page, page_markers
+        from personal_agent.channels.web.mcp_views import progress
+        from personal_agent.channels.web.memory_views import personal_chat, receipt_counts
+
         app = self.app
         token = self._token(request)
         sub = app.live.subscribe()
@@ -667,13 +757,19 @@ class WebApi:
                 membership_version = app.identities.require_access(
                     session.principal_id, app.space_id
                 ).version
+            check_page(request, session, app.space_id, membership_version)
             authorize()
+            key = self.ingress.session_key
+            access = personal_chat(app, request, session, key)
             yield b"retry: 3000\n\n"
             approvals = self._recent_approvals()
             drafts = app.live.response_drafts()
             yield event_frame(
                 "hello",
                 {
+                    "chat_generation": page_markers(app, session, membership_version, key)[
+                        "chat_generation"
+                    ],
                     "working": app.live.busy,
                     "last_id": app.transcript.last_id(),
                     "approvals": approvals,
@@ -689,26 +785,52 @@ class WebApi:
                 # 安静的流在撤销之后，也会很快关闭。
                 authorize()  # Quiet streams also close promptly after revocation.
                 spoke = False
-                for turn in app.transcript.after(last_sent):
+                # A reset on a second device invalidates open links even if no turn arrives.
+                # 另一设备重开对话时，即使没有新消息也应使已打开的定位入口失效。
+                if access is not None and app.sessions.generation(key) != access.generation:
+                    access = personal_chat(app, request, session, key)
+                    yield event_frame("memory_invalidated", {})
+                    spoke = True
+                turns = app.transcript.after(last_sent)
+                counts = receipt_counts(access, turns)
+                for turn in turns:
                     last_sent = turn.id
-                    yield event_frame("turn", self.turn_json(turn), turn.id)
+                    if access is not None and turn.id in counts:
+                        try:
+                            access.verify()
+                        except (SessionChanged, IdentityError, HTTPException):
+                            counts.clear()
+                    yield event_frame("turn", self.turn_json(turn, counts.get(turn.id)), turn.id)
                     spoke = True
                 latest = None
                 assistant_changed = False
+                progress_changed = False
                 for item in ([event] if event else []) + sub.drain():
                     if item.get("type") == "activity":
                         latest = item
+                    elif item.get("type") == "mcp_progress":
+                        progress_changed = True
                     elif (
                         item.get("type") == "assistant_changed"
                         and item.get("principal_id", session.principal_id) == session.principal_id
                     ):
                         assistant_changed = True
                 if latest is not None:
+                    tool = latest.get("tool")
+                    if isinstance(tool, str) and (
+                        tool == "mcp_hub" or tool.startswith(("mcp__", "mcp:"))
+                    ):
+                        tool = "mcp"
                     yield event_frame(
                         "activity",
-                        {"working": bool(latest.get("working")), "tool": latest.get("tool")},
+                        {"working": bool(latest.get("working")), "tool": tool},
                     )
                     spoke = True
+                if progress_changed:
+                    snapshot = progress(app, request, session, key)
+                    if snapshot is not None:
+                        yield event_frame("mcp_progress", snapshot)
+                        spoke = True
                 if assistant_changed:
                     # A nudge carries no proposal, credential or task content. The browser
                     # reloads its own authorized cards; durable state survives missed nudges.
@@ -741,7 +863,7 @@ class WebApi:
                     quiet_s = 0.0
                     authorize()
                     yield b": ping\n\n"
-        except AccessDenied:
+        except (AccessDenied, HTTPException):
             yield sse("signout", {})
         finally:
             sub.close()
@@ -790,6 +912,10 @@ def body_limit_for(app: App) -> Callable[[str, str], int]:
                 return 1024 * 1024
         if method == "POST" and path.startswith("/api/v3/nodes/attempts/"):
             return 16 * 1024 * 1024
+        if method == "POST" and path == "/api/v3/memory/write":
+            # A correction carries two 64 KiB fields, each possibly JSON-escaped.
+            # 更正同时携带原文和替换段，两段各限 64 KiB，另留 JSON 转义空间。
+            return 800 * 1024
         if method == "POST" and path == "/api/v3/obsidian/write":
             # Allow JSON escapes and framing. Decoded UTF-8 text is capped at 64 KiB.
             # 为 JSON 转义和结构预留空间，解码后的 UTF-8 正文仍限 64 KiB。

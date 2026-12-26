@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from agents import RunContextWrapper, function_tool
+from agents.tool_context import ToolContext
 from pydantic import BaseModel
 
 from personal_agent.clock import format_local, load_zone
@@ -19,7 +20,7 @@ from personal_agent.config import Config
 from personal_agent.core.events import Trust
 from personal_agent.core.timers import Timer, TimerError
 from personal_agent.harness.runctx import RunContext
-from personal_agent.memory.store import Actor
+from personal_agent.memory.store import Actor, clean_text
 from personal_agent.security.sanitize import clipped
 from personal_agent.tools.base import (
     ALL_PROFILES,
@@ -30,6 +31,8 @@ from personal_agent.tools.base import (
     Category,
     ToolDef,
     ToolRegistry,
+    ToolResult,
+    WriteIntent,
 )
 
 REVIEW_PROMPT_CHARS = 600
@@ -99,22 +102,21 @@ async def memory_tool(
 ) -> str:
     rc = ctx.context
     actor = Actor.DREAM if rc.profile == DREAM else Actor.AGENT
-    return rc.app.memory.execute(
-        {
-            "command": command,
-            "path": path,
-            "view_range": view_range,
-            "file_text": file_text,
-            "old_str": old_str,
-            "new_str": new_str,
-            "insert_line": insert_line,
-            "insert_text": insert_text,
-            "old_path": old_path,
-            "new_path": new_path,
-        },
-        actor=actor,
-        run_id=rc.run_id,
-    )
+    request = {
+        "command": command,
+        "path": path,
+        "view_range": view_range,
+        "file_text": file_text,
+        "old_str": old_str,
+        "new_str": new_str,
+        "insert_line": insert_line,
+        "insert_text": insert_text,
+        "old_path": old_path,
+        "new_path": new_path,
+    }
+    if command != "view" and (problem := rc.app.memory.check_command(request, actor=actor)):
+        return ToolResult(problem, error=True, effect_state="not_started")
+    return rc.app.memory.execute(request, actor=actor, run_id=rc.run_id)
 
 
 class MemoryEdit(BaseModel):
@@ -131,9 +133,65 @@ class MemoryEdit(BaseModel):
     new_path: str | None = None
 
 
+def _memory_intent(rc: RunContext, args: dict[str, Any]) -> WriteIntent:
+    # Match the command's actual fields, Pydantic conversions and MemoryStore's
+    # line endings. A second trailing LF or a different line is a different edit.
+    edit = MemoryEdit.model_validate(args)
+    paths = (edit.old_path, edit.new_path) if edit.command == "rename" else (edit.path,)
+    targets = tuple(str(rc.app.memory._parse(path).physical) for path in paths)
+    change: Any = None
+    if edit.command == "insert":
+        if edit.insert_text is None or edit.insert_line is None:
+            raise ValueError("missing insert parameters")
+        chunk = clean_text(edit.insert_text)
+        change = (edit.insert_line, chunk if chunk.endswith("\n") else chunk + "\n")
+    elif edit.command == "str_replace":
+        if edit.old_str is None:
+            raise ValueError("missing replacement text")
+        change = (clean_text(edit.old_str), clean_text(edit.new_str or ""))
+    elif edit.command == "create":
+        if edit.file_text is None:
+            raise ValueError("missing file text")
+        change = clean_text(edit.file_text)
+    return WriteIntent((edit.command, targets, change), targets)
+
+
+def _message_intent(_rc: RunContext, args: dict[str, Any]) -> WriteIntent:
+    edits = [
+        MemoryEdit.model_validate(edit).model_dump(exclude_none=True)
+        for edit in args.get("after_sent") or []
+    ]
+    return WriteIntent((args["text"].strip(), args.get("urgency", "normal"), edits))
+
+
+def _schedule_intent(rc: RunContext, args: dict[str, Any]) -> WriteIntent:
+    # Compare requested delay, never a moving clock-derived due time.
+    name = args["name"]
+    if args.get("action") == "cancel":
+        timer = rc.app.timers.get(name)
+        if timer is None:
+            raise ValueError("unknown timer")
+        return WriteIntent(("cancel", timer.id), ("schedule:" + timer.name, f"timer:{timer.id}"))
+    name = name.strip()
+    delay = args.get("delay_minutes")
+    return WriteIntent(
+        (
+            "create",
+            name,
+            args["prompt"].strip(),
+            float(delay) if delay is not None else None,
+            args.get("at"),
+            args.get("cron"),
+            args.get("timezone"),
+            args.get("session", "own"),
+        ),
+        ("schedule:" + name,),
+    )
+
+
 @function_tool(name_override="send_message", description_override=SEND_MESSAGE_DESCRIPTION)
 async def send_message_tool(
-    ctx: RunContextWrapper[RunContext],
+    ctx: ToolContext[RunContext],
     text: str,
     urgency: Literal["urgent", "normal", "low"] = "normal",
     after_sent: list[MemoryEdit] | None = None,
@@ -141,41 +199,62 @@ async def send_message_tool(
     rc = ctx.context
     body = text.strip()
     if not body:
-        return "Error: the message is empty."
+        return ToolResult("Error: the message is empty.", error=True, effect_state="not_started")
     if len(body) > MAX_MESSAGE_CHARS:
-        return f"Error: the message is {len(body)} characters; the limit is {MAX_MESSAGE_CHARS}. Shorten it."
+        return ToolResult(
+            f"Error: the message is {len(body)} characters; the limit is {MAX_MESSAGE_CHARS}. Shorten it.",
+            error=True,
+            effect_state="not_started",
+        )
     edits = [e.model_dump(exclude_none=True) for e in after_sent or []]
     if edits and rc.profile == UNTRUSTED:
         # A run woken by outside content has no memory tool, so that nothing it was told can be
         # planted in notes the owner's own runs read back. This is the same door, not another.
         # 被外部内容唤醒的运行没有记忆工具，这样它被告知的任何东西，都没法种进主人自己的运行会读回来
         # 的笔记里。这是同一道门，不是另一道。
-        return (
+        return ToolResult(
             "Error: this run was started by content the owner did not write, so it cannot change "
-            "memory, and after_sent is memory edits. Send the message without after_sent."
+            "memory, and after_sent is memory edits. Send the message without after_sent.",
+            error=True,
+            effect_state="not_started",
         )
     for edit in edits:
         problem = rc.app.memory.check_command(edit, actor=Actor.AGENT)
         if problem:
-            return f"{problem} Nothing was queued; fix the edit and send again."
+            return ToolResult(
+                f"{problem} Nothing was queued; fix the edit and send again.",
+                error=True,
+                effect_state="not_started",
+            )
     digest = hashlib.sha256(body.encode()).hexdigest()[:16]
-    message_id = rc.app.outbox.enqueue(
-        session_key=rc.session_key,
-        channel=rc.origin.channel,
-        recipient=rc.origin.recipient,
-        text=body,
-        urgency=urgency,
-        run_id=rc.run_id,
-        dedupe_key=f"{rc.work_id}:{digest}",
-        on_sent=edits or None,
-        extra={"interactive": rc.origin.interactive, **rc.authority()},
-    )
+    # Only a local queue insert happens here. Its receipt is in the same SQLite
+    # transaction. No delivery, transport or model call runs under this lock.
+    with rc.app.db.tx():
+        rc.require_authorized()
+        message_id = rc.app.outbox.enqueue(
+            session_key=rc.session_key,
+            channel=rc.origin.channel,
+            recipient=rc.origin.recipient,
+            text=body,
+            urgency=urgency,
+            run_id=rc.run_id,
+            dedupe_key=f"{rc.work_id}:{digest}",
+            on_sent=edits or None,
+            extra={"interactive": rc.origin.interactive, **rc.authority()},
+        )
+        rc.app.audit.record_enqueue(rc, ctx.tool_call_id, message_id)
     if message_id is None:
-        return "That exact message was already queued for this task; not sending it twice."
+        return ToolResult(
+            "That exact message was already queued for this task; not sending it twice.",
+            effect_state="not_started",
+            source_state="complete",
+        )
     rc.queued_messages.append(message_id)
-    return (
+    return ToolResult(
         f"Queued as message {message_id}. It is delivered after this run ends; the system confirms "
-        "delivery, so do not claim it was delivered."
+        "delivery, so do not claim it was delivered.",
+        effect_state="acknowledged",
+        source_state="complete",
     )
 
 
@@ -386,6 +465,8 @@ def register_builtin(registry: ToolRegistry, config: Config | None = None) -> No
             name="memory",
             category=Category.MEMORY,
             tool=memory_tool,
+            effect=lambda _rc, args: "read_only" if args.get("command") == "view" else "may_write",
+            write_intent=_memory_intent,
             # Untrusted runs get no memory access: they must not be able to read private notes or
             # plant instructions that later, trusted runs would read back.
             # 不可信的运行没有记忆访问权：它们不能读私有笔记，也不能种下以后可信的运行会读回来的指令。
@@ -397,6 +478,7 @@ def register_builtin(registry: ToolRegistry, config: Config | None = None) -> No
             name="send_message",
             category=Category.NOTIFY,
             tool=send_message_tool,
+            write_intent=_message_intent,
             # Every profile except dream may alert the owner, including untrusted ones.
             # 除 dream 以外的每个 profile 都可以提醒主人，包括不可信的。
             profiles=frozenset(ALL_PROFILES - {DREAM}),
@@ -410,6 +492,9 @@ def register_builtin(registry: ToolRegistry, config: Config | None = None) -> No
             tool=schedule_tool,
             profiles=frozenset({FULL, SCHEDULED}),
             category_for=_schedule_category,
+            # Cancelling needs no prompt but does change durable state.
+            effect=lambda _rc, args: "read_only" if args.get("action") == "list" else "may_write",
+            write_intent=_schedule_intent,
             validate=_validate_schedule,
             detail=_detail_schedule,
             review=_review_schedule,

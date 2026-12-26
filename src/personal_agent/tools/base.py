@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from agents import FunctionTool
 
@@ -49,6 +49,22 @@ DREAM = "dream"  # nightly memory maintenance / 夜间的记忆整理
 
 ALL_PROFILES = frozenset({FULL, SCHEDULED, UNTRUSTED, DREAM})
 
+ToolEffect = Literal["read_only", "may_write"]
+EffectState = Literal["not_started", "acknowledged", "unknown"]
+SourceState = Literal["complete", "partial", "unknown"]
+
+
+@dataclass(frozen=True)
+class WriteIntent:
+    """An operation after built-in argument parsing, used only to prevent replay.
+
+    Only digests are saved. Empty targets mean a separate destination cannot be proved.
+    A matching destination alone is never evidence that two operations are equivalent.
+    """
+
+    operation: Any
+    targets: tuple[str, ...] = ()
+
 
 class ToolResult(str):
     """Text plus explicit outcome and provenance at the tool/guard boundary.
@@ -67,11 +83,31 @@ class ToolResult(str):
 
     error: bool
     untrusted: bool
+    effect_state: EffectState | None
+    receipt_ref: str | None
+    source_state: SourceState
+    exit_code: int | None
 
-    def __new__(cls, text: str, *, error: bool = False, untrusted: bool = False) -> ToolResult:
+    def __new__(
+        cls,
+        text: str,
+        *,
+        error: bool = False,
+        untrusted: bool = False,
+        effect_state: EffectState | None = None,
+        receipt_ref: str | None = None,
+        source_state: SourceState = "unknown",
+        exit_code: int | None = None,
+    ) -> ToolResult:
         result = super().__new__(cls, text)
         result.error = error
         result.untrusted = untrusted
+        # Receipt of a request, its eventual outcome and the coverage of this text
+        # are independent. None identifies a legacy tool that made no effect claim.
+        result.effect_state = effect_state
+        result.receipt_ref = receipt_ref
+        result.source_state = source_state
+        result.exit_code = exit_code
         return result
 
 
@@ -115,6 +151,25 @@ class ToolDef:
     callback must be side-effect free. `detail` remains the context-free display fallback."""
     views_for: Callable[[Any, dict[str, Any]], Sequence[str]] | None = None
     """Context-dependent extra deny/always-ask views, added to `views`. Must not perform I/O."""
+    effect: ToolEffect | Callable[[Any, dict[str, Any]], ToolEffect] | None = None
+    """Local replay classification. Remote annotations and policy allow rules confer no guarantee."""
+    definition_id: str | None = None
+    """Opaque identity of the reviewed definition, including its source and permission scope."""
+    write_intent: Callable[[Any, dict[str, Any]], WriteIntent] | None = None
+    """Built-in recovery comparison. Never substitutes for policy or full approval arguments."""
+
+    def may_write(self, ctx: Any, args: dict[str, Any]) -> bool:
+        if self.effect is not None:
+            try:
+                value = self.effect(ctx, args) if callable(self.effect) else self.effect
+                return value != "read_only"
+            except Exception:
+                return True
+        # Only the trusted local definition can exempt a connector from write
+        # recovery. Remote names and read-only hints are not evidence.
+        if self.source != "builtin":
+            return True
+        return self.category_of(ctx, args) != Category.READ
 
     def category_of(self, ctx: Any, args: dict[str, Any]) -> Category:
         """The category of this call. A category function that crashes gives the tool's own

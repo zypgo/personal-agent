@@ -20,6 +20,7 @@
     <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
     <link rel="stylesheet" href="/static/tokens.css">
     <link rel="stylesheet" href="/static/workbench.css">
+    <link rel="stylesheet" href="/static/memory.css">
     <link rel="stylesheet" href="/static/obsidian.css">
     <link rel="stylesheet" href="/static/orchestration.css">
     <link rel="stylesheet" href="/static/assistant.css">
@@ -44,7 +45,7 @@
         <button id="notice-close" class="ghost" type="button" aria-label="关闭通知" data-work-icon="close"></button>
       </div>
       <section id="workspace-error" class="workspace-error" hidden>
-        <h1>暂时连不上栖序</h1>
+        <h1 id="workspace-error-title" tabindex="-1">暂时连不上栖序</h1>
         <button id="retry-workspace" class="primary" type="button">重新连接</button>
       </section>
 
@@ -141,6 +142,17 @@
             <button id="refresh-agents" class="ghost refresh-button" type="button" aria-label="刷新助手" title="刷新助手" data-work-icon="refresh"></button>
           </div>
           <details class="card compose" id="agent-create"><summary id="agent-create-summary">连接 Agent</summary><div id="agent-create-content"></div></details>
+          <section id="mcp-panel" aria-labelledby="mcp-label" hidden>
+            <div class="mcp-heading">
+              <button id="mcp-toggle" type="button" class="ghost" aria-expanded="false" aria-controls="mcp-overview" data-work-icon="agents">
+                <span id="mcp-label">MCP 连接</span>
+                <span id="mcp-state" role="status" aria-live="polite"></span>
+                <span class="mcp-chevron" data-work-icon="chevron" aria-hidden="true"></span>
+              </button>
+              <button id="mcp-refresh" type="button" class="ghost" aria-label="重新读取 MCP 状态" data-work-icon="refresh" hidden></button>
+            </div>
+            <div id="mcp-overview" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+          </section>
           <div id="agents-list" class="or-agent-grid"></div>
         </section>
 
@@ -181,14 +193,20 @@
           </section>
         </section>
 
-        <section id="panel-knowledge" class="panel" hidden>
+        <section id="panel-knowledge" class="panel" data-knowledge-view="notes" hidden>
           <div class="section-title">
-            <h1 tabindex="-1">知识库</h1>
+            <h1 id="knowledge-title" tabindex="-1">知识库</h1>
             <button id="refresh-knowledge" class="ghost refresh-button" type="button" aria-label="刷新知识库" title="刷新知识库" data-work-icon="refresh"></button>
             <button id="open-obsidian" class="ghost" type="button" aria-haspopup="dialog" hidden>Obsidian</button>
             <button id="knowledge-new" class="primary" type="button" data-work-icon="plus" disabled>新建笔记</button>
           </div>
-          <div class="knowledge-layout">
+          <div id="knowledge-switch" class="knowledge-switch" role="tablist" aria-label="知识库视图" hidden>
+            <button type="button" id="knowledge-view-notes" role="tab" aria-selected="true" aria-controls="knowledge-notes">笔记</button>
+            <button type="button" id="knowledge-view-memory" role="tab" aria-selected="false" aria-controls="knowledge-memory" tabindex="-1">记忆</button>
+          </div>
+          <p id="memory-load" role="status" class="muted" hidden></p>
+          <div id="knowledge-memory" role="tabpanel" aria-labelledby="knowledge-view-memory" hidden></div>
+          <div id="knowledge-notes" class="knowledge-layout" role="tabpanel" aria-labelledby="knowledge-view-notes">
             <section class="knowledge-directory" aria-label="笔记列表">
               <form id="knowledge-search-form" class="knowledge-search work-search" role="search" autocomplete="off">
                 <label class="sr-only" for="knowledge-search">搜索标题、正文或标签</label>
@@ -276,6 +294,10 @@
         <button id="confirm-cancel" type="button" autofocus>取消</button>
         <button id="confirm-accept" type="button" class="danger"></button>
       </div>
+    </dialog>
+    <dialog id="workspace-check" aria-labelledby="workspace-check-label">
+      <p id="workspace-check-label" role="status"></p>
+      <button id="verify-workspace" class="primary" type="button" hidden>重试</button>
     </dialog>
   </body>
 </html>

@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from personal_agent.core.runs import CacheNote
+from personal_agent.core.tokens import estimate_tokens, media_projection
 
 LIFETIME_S = 30 * 60.0
 """How long an entry that is kept for 30 minutes survives without being read. Past this a
@@ -104,14 +105,20 @@ def item_digest(item: Any) -> str:
     """
     if isinstance(item, str):
         return digest(item, 8)
-    dump = getattr(item, "model_dump", None)
-    if callable(dump):
-        item = dump(mode="json", exclude_none=True)
+    item, _ = media_projection(item, fingerprint=_image_digest)
     try:
         text = json.dumps(item, ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError, RecursionError):
         text = repr(item)
     return digest(text, 8)
+
+
+def _image_digest(url: str) -> str:
+    # Avoid copying a multi-megabyte image into the JSON encoder.
+    hashed = hashlib.sha256()
+    for offset in range(0, len(url), 65536):
+        hashed.update(url[offset : offset + 65536].encode("utf-8", "replace"))
+    return hashed.hexdigest()
 
 
 def tools_digest(tools: Iterable[Any]) -> str:
@@ -121,6 +128,14 @@ def tools_digest(tools: Iterable[Any]) -> str:
     工具列表的指纹，*按顺序*：API 最先渲染工具，所以顺序变了，就是不同的提示词开头，哪怕里面是同一批
     工具。
     """
+    return digest(_tools_text(tools), 10)
+
+
+def tools_tokens(tools: Iterable[Any]) -> int:
+    return estimate_tokens(_tools_text(tools))
+
+
+def _tools_text(tools: Iterable[Any]) -> str:
     parts: list[str] = []
     for tool in tools:
         name = getattr(tool, "name", None) or type(tool).__name__
@@ -130,7 +145,7 @@ def tools_digest(tools: Iterable[Any]) -> str:
             continue
         text = json.dumps(schema, ensure_ascii=False, sort_keys=True, default=str)
         parts.append(f"{name}:{getattr(tool, 'description', '')}:{text}")
-    return digest("\n".join(parts), 10)
+    return "\n".join(parts)
 
 
 @dataclass(frozen=True)

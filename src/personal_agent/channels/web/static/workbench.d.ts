@@ -6,7 +6,10 @@
 export type Role = "owner" | "member" | "viewer";
 export interface Principal { id: string; display_name: string; is_admin: boolean; authz_version?: number; }
 export interface Space { id: string; name: string; kind: "personal" | "project"; owner_id?: string; }
-export interface IdentityResponse { principal: Principal; spaces: Space[]; space_id: string; role: Role; }
+export interface IdentityResponse {
+  principal: Principal; spaces: Space[]; space_id: string; role: Role;
+  page_context: string; chat_generation: string;
+}
 export interface Member { principal_id: string; display_name: string; role: Role; version: number; }
 export interface OneTimeCode { code: string; expires_at: number; }
 export interface Document { path: string; text: string; revision: number; }
@@ -54,8 +57,46 @@ export interface VaultVersion { id: number; action: string; actor: string; creat
 export interface VaultIssue { kind: string; path: string; detail: string; }
 export interface ApiOptions { method?: "GET" | "POST"; body?: object; signal?: AbortSignal; }
 
+export type McpState = "disabled" | "unchecked" | "review" | "login" | "stale" | "unavailable" | "available";
+export interface McpDiagnostics {
+  status: McpState | "unconfigured";
+  counts: Record<McpState | "configured", number>;
+  capabilities: Record<"tools" | "resources" | "templates" | "prompts" | "completions" | "tasks", boolean>;
+}
+
+export interface MemoryPreference { enabled: boolean; version: number; }
+export interface MemoryRef { id: string; generation: number; revision: number; }
+export interface MemoryLines { line_start: number; line_end: number; }
+export type MemoryReason = "phrase" | "title" | "terms";
+export interface MemoryItem extends MemoryRef {
+  title: string;
+  paused: boolean;
+  expired: boolean;
+  updated_at: number;
+  source: { kind: "manual" | "chat" | "agent" | "dream" | "external" | "unknown"; turn_id?: number | null };
+  hit?: (MemoryLines & { reason: MemoryReason; excerpt: string }) | null;
+}
+export interface MemoryPage { items: MemoryItem[]; next_cursor: string | null; partial: boolean; }
+export interface MemoryDetail extends MemoryItem { text: string; can_edit: boolean; }
+export interface MemoryRemoved extends MemoryRef { status: "removed"; }
+// Conversation receipts stay in chat. This host can list and open only the owner's current records.
+// 对话回执留在聊天页，工作台仅列举和打开本人的当前记录。
+export type MemoryQuery =
+  | { action: "list"; query?: string; cursor?: string | null; limit?: number; include_paused?: boolean }
+  | (MemoryRef & { action: "open" });
+export type MemoryWrite =
+  | (MemoryPreference & { action: "preference" })
+  | { action: "create"; title: string; text: string; request_id: string }
+  | (MemoryRef & MemoryLines & { action: "correct"; expected: string; replacement: string })
+  | (MemoryRef & { action: "pause"; paused: boolean })
+  | (MemoryRef & { action: "delete"; confirm: true });
+
 export interface ApiResponses {
   "/api/v3/me": IdentityResponse;
+  "/api/v3/mcp": McpDiagnostics;
+  "/api/v3/memory": MemoryPreference;
+  "/api/v3/memory/query": MemoryPage | MemoryDetail;
+  "/api/v3/memory/write": MemoryPreference | MemoryDetail | MemoryRemoved;
   "/api/v3/members": { members: Member[] };
   "/api/v3/tasks": { tasks: Task[] };
   "/api/v3/review-jobs": { pending: Review[] };

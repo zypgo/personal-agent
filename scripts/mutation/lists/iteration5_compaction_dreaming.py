@@ -34,6 +34,49 @@ TS = ["tests/test_search_history.py", "tests/test_transcript.py", "tests/test_db
 TH = ["tests/test_dreaming.py", "tests/test_harness.py"]
 TM = ["tests/test_dreaming.py", "tests/test_memory_store.py"]
 
+# A single replacement must remove both checks. Leaving either one in place
+# would still protect a conversation already paused for approval.
+# 入口和快照复核都检查待审批调用。只改其中一处，已经暂停的对话仍然不会被压缩。
+SUSPENSION_CHECKS = """\
+            if self._waiting(key) or app.approvals.suspended_call_ids(key):
+                return None
+            last = store.last_id(key)
+            epoch, previous, rows = store.projection(key)
+        costs = [item_tokens(row.item) for row in rows]
+        before = _summary_cost(previous) + sum(costs)
+        if not self._wanted(before, len(rows)):
+            return None
+        cut = plan_cut(
+            [(row.id, row.item) for row in rows],
+            cfg.keep_recent_tokens,
+            max_items=app.config.agent.history_items // 2,
+            costs=costs,
+            run_ids=[row.run_id for row in rows],
+        )
+        if cut is None:
+            return None
+        cut = store.turn_start(key, rows, cut)
+        if cut == 0 or sum(costs[:cut]) < max(1_000, before * MIN_GAIN):
+            return None
+        through = rows[cut - 1].id
+        conversation = redact(
+            render_conversation(
+                [r.item for r in rows[:cut]],
+                result_chars=cfg.result_chars,
+                max_chars=cfg.input_max_chars,
+            )
+        )
+
+        def current() -> bool:
+            if authorize is not None:
+                authorize()
+            store.require_generation(key, bound)
+            return (
+                store.last_id(key) == last
+                and store.epoch(key) == epoch
+                and store.has_item(key, through)
+                and not app.approvals.suspended_call_ids(key)"""
+
 M = [
     # ---- dreaming: when ------------------------------------------------------------------
     # ---- 做梦：什么时候 ----
@@ -357,8 +400,10 @@ M = [
     (
         "ru compaction: never",
         RU,
-        "            done = await Compactor(app).compact(key, run_id, authorize=ctx.require_authorized)",
-        "            done = None",
+        "done = await Compactor(app).compact(\n"
+        "                key, run_id, authorize=ctx.require_authorized, generation=ctx.session_generation\n"
+        "            )",
+        "done = None",
         ["tests/test_compaction.py"],
     ),
     (
@@ -434,9 +479,9 @@ M = [
     ),
     (
         "cp tokens: pictures free",
-        CP,
-        "text.count('\"input_image\"') * IMAGE_TOKENS",
-        "text.count('\"input_image\"') * 0",
+        TK,
+        "images * IMAGE_TOKENS",
+        "images * 0",
         TC,
     ),
     (
@@ -578,93 +623,96 @@ M = [
     (
         "cp waiting: never",
         CP,
-        'return float(self.app.db.kv_get(self._retry_key(key), "0") or 0) > self.app.clock.now()',
-        "return False",
+        "float(until) > self.app.clock.now()",
+        "False",
         TC,
     ),
     (
         "cp later: no wait",
         CP,
-        "retry = repr(now + self.app.config.context.retry_after_s)",
-        "retry = repr(now)",
+        "retry = now + self.app.config.context.retry_after_s",
+        "retry = now",
         TC,
     ),
     (
         "cp wanted: crowding ignored",
         CP,
-        "crowded = len(rows) >= app.config.agent.history_items * CROWDED",
-        "crowded = False",
+        "count >= cfg.agent.history_items * CROWDED",
+        "False",
         TC,
     ),
     (
         "cp wanted: crowding strict",
         CP,
-        "crowded = len(rows) >= app.config.agent.history_items * CROWDED",
-        "crowded = len(rows) > app.config.agent.history_items * CROWDED",
+        "count >= cfg.agent.history_items * CROWDED",
+        "count > cfg.agent.history_items * CROWDED",
         TC,
     ),
     (
         "cp wanted: tokens ignored",
         CP,
-        "return tokens >= app.config.context.compact_at_tokens or crowded",
-        "return crowded",
+        "tokens >= cfg.context.compact_at_tokens",
+        "False",
         TC,
     ),
     (
         "cp wanted: summary not counted",
         CP,
-        'tokens = estimate_tokens(app.sessions.summary(key) or "") + sum(',
-        "tokens = 0 + sum(",
+        "if not self._wanted(before, len(rows)):",
+        "if not self._wanted(sum(costs), len(rows)):",
         TC,
     ),
     (
         "cp compact: cooldown ignored",
         CP,
-        "if not cfg.compact or self._waiting(key) or not self.wanted(key):",
-        "if not cfg.compact or not self.wanted(key):",
+        "if self._waiting(key) or app.approvals.suspended_call_ids(key):",
+        "if app.approvals.suspended_call_ids(key):",
         TC,
     ),
     (
         "cp compact: switch ignored",
         CP,
-        "if not cfg.compact or self._waiting(key) or not self.wanted(key):",
-        "if self._waiting(key) or not self.wanted(key):",
+        "if not cfg.compact:",
+        "if False:",
         TC,
     ),
     (
         "cp compact: suspended calls ignored",
         CP,
-        "        if app.approvals.suspended_call_ids(key):",
-        "        if False:",
-        TC,
+        SUSPENSION_CHECKS,
+        SUSPENSION_CHECKS.replace("app.approvals.suspended_call_ids(key)", "False"),
+        TC + ["tests/test_v4_webkit_sessions.py"],
     ),
     (
         "cp compact: item cap dropped",
         CP,
-        "cut = plan_cut(rows, cfg.keep_recent_tokens, max_items=app.config.agent.history_items // 2)",
-        "cut = plan_cut(rows, cfg.keep_recent_tokens)",
+        "max_items=app.config.agent.history_items // 2,",
+        "max_items=None,",
         TC,
     ),
     (
         "cp compact: tiny gains taken",
         CP,
-        "if sum(item_tokens(item) for item in head) < max(1_000, before * MIN_GAIN):",
-        "if False:",
+        "if cut == 0 or sum(costs[:cut]) < max(1_000, before * MIN_GAIN):",
+        "if cut == 0:",
         TC,
     ),
     (
         "cp compact: spent budget not respected",
         CP,
-        "            return None  # the run's own model call is where a spent budget is dealt with",
-        "            pass",
-        TC,
+        "                    app.budget.check_run(run_id)",
+        "                    try:\n"
+        "                        app.budget.check_run(run_id)\n"
+        "                    except BudgetExceeded:\n"
+        "                        pass",
+        TCF,
     ),
     (
         "cp compact: budget unchecked",
         CP,
-        "            app.budget.check_run(run_id)\n        except BudgetExceeded:",
-        "            pass\n        except BudgetExceeded:",
-        TC,
+        "                    app.budget.check_run(run_id)",
+        "                    pass",
+        TCF,
     ),
     (
         "cp compact: conversation not redacted",
@@ -676,8 +724,8 @@ M = [
     (
         "cp compact: rejected cost lost",
         CP,
-        "            if isinstance(exc, SummaryRejected) and not accounted:\n                self._record(run_id, exc.spent)",
-        "            if isinstance(exc, SummaryRejected) and not accounted:\n                pass",
+        "charge(exc.spent)",
+        "pass",
         TC,
     ),
     (
@@ -697,22 +745,22 @@ M = [
     (
         "cp compact: failure not remembered",
         CP,
-        'log.warning("compaction of %s failed: %s", key, type(exc).__name__)\n            self._try_later(key)',
-        'log.warning("compaction of %s failed: %s", key, type(exc).__name__)',
+        'log.warning("compaction failed: %s", type(exc).__name__)\n                    self._try_later(key, bound)',
+        'log.warning("compaction failed: %s", type(exc).__name__)',
         TC,
     ),
     (
         "cp compact: unusable not remembered",
         CP,
-        'log.warning("compaction of %s gave no usable summary", key)\n            self._try_later(key)',
-        'log.warning("compaction of %s gave no usable summary", key)',
+        'log.warning("compaction gave no usable summary")\n                self._try_later(key, bound)',
+        'log.warning("compaction gave no usable summary")',
         TC,
     ),
     (
         "cp compact: cost not charged",
         CP,
-        "        if not accounted:\n            self._record(run_id, summary)\n        if authorize is not None:",
-        "        if authorize is not None:",
+        "if not accounted:\n            charge(summary)",
+        "if not accounted:\n            pass",
         TC,
     ),
     (
@@ -725,29 +773,29 @@ M = [
     (
         "cp compact: exception text logged",
         CP,
-        'log.warning("compaction of %s failed: %s", key, type(exc).__name__)',
-        'log.warning("compaction of %s failed: %s", key, exc)',
+        'log.warning("compaction failed: %s", type(exc).__name__)',
+        'log.warning("compaction failed: %s", exc)',
         TC,
     ),
     (
         "cp compact: covers one too many",
         CP,
-        "covers_up_to_id=rows[cut - 1][0]",
-        "covers_up_to_id=rows[cut][0]",
+        "through = rows[cut - 1].id",
+        "through = rows[cut].id",
         TC,
     ),
     (
         "cp compact: previous not counted",
         CP,
-        '        before = estimate_tokens(previous or "") + sum(item_tokens(item) for _, item in rows)',
-        "        before = sum(item_tokens(item) for _, item in rows)",
+        "before = _summary_cost(previous) + sum(costs)\n        if not self._wanted(before, len(rows)):",
+        "before = sum(costs)\n        if not self._wanted(_summary_cost(previous) + before, len(rows)):",
         TC,
     ),
     (
         "cp compact: no cut accepted",
         CP,
-        "        if cut is None:\n            return None\n        head = [",
-        "        head = [",
+        "if cut is None:\n            return None\n        cut = store.turn_start(key, rows, cut)",
+        "cut = len(rows) if cut is None else store.turn_start(key, rows, cut)",
         TC,
     ),
     (

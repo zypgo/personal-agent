@@ -119,7 +119,7 @@ def test_notifying_through_telegram_is_fine_once_telegram_is_on(tmp_path):
 def test_notifying_through_the_web_page_needs_it_switched_on(tmp_path):
     toml = '[notify]\nchannel = "web"\n'
     assert checks(tmp_path / "off", toml)["notify channel"].status == "warn"
-    assert "notify channel" not in checks(tmp_path / "on", WEB + toml)
+    assert "notify channel" not in checks(tmp_path / "on", web() + toml)
 
 
 def test_a_notify_channel_that_may_come_from_a_plugin_is_flagged_differently(tmp_path):
@@ -133,9 +133,6 @@ def test_a_notify_channel_that_may_come_from_a_plugin_is_flagged_differently(tmp
 
 # ---- the chat page ----------------------------------------------------------------------------
 # ---- 聊天页面 ----
-WEB = "[web]\nenabled = true\n"
-
-
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))

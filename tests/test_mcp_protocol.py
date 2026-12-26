@@ -362,9 +362,15 @@ async def test_a_change_stream_that_was_lost_leaves_every_list_it_covered_to_be_
 
 
 def test_the_tasks_extension_is_used_only_on_the_newer_protocol():
-    both = ServerFacts(protocol=MODERN, extensions=(mcp_tasks.TASKS_EXTENSION,))
+    tasks = (mcp_tasks.TASKS_EXTENSION,)
+    both = ServerFacts(protocol=MODERN, extensions=tasks, client_extensions=tasks)
     assert both.tasks
-    assert not ServerFacts(protocol=LEGACY, extensions=(mcp_tasks.TASKS_EXTENSION,)).tasks
+    assert not ServerFacts(protocol=LEGACY, extensions=tasks, client_extensions=tasks).tasks
+    assert not ServerFacts(protocol=MODERN, extensions=tasks).tasks
+    assert not ServerFacts(protocol=MODERN, client_extensions=tasks).tasks
+    assert not ServerFacts(
+        protocol=MODERN, extensions=tasks, client_extensions=tasks, capabilities_known=False
+    ).tasks
     assert not ServerFacts(protocol=MODERN).tasks
 
 
@@ -428,7 +434,8 @@ async def test_a_task_cut_under_the_owner_is_explained_like_any_other_request(mo
 
     monkeypatch.setattr(mcp_conn, "follow", follow_cut)
     monkeypatch.setattr(mcp_conn, "cancel_task", cancel_cut)
-    async with connected(Demo()) as conn:
+    server, _ = task_server([working()])
+    async with connected(server, handlers=with_tasks()) as conn:
         with pytest.raises(MCPError, match="Connection closed"):
             await conn.follow_task("t-1", tool="x", wait_s=1)
         with pytest.raises(MCPError, match="Connection closed"):
@@ -507,14 +514,14 @@ def test_what_an_error_group_wraps_is_found_and_described():
     wrapped = BaseExceptionGroup("tasks", [ExceptionGroup("more", [inner])])
     assert unwrap(wrapped) is inner
     assert unwrap(None) is None
-    assert describe_error(wrapped, 30) == "the program was not found (no such program)"
+    assert describe_error(wrapped, 30) == "the MCP program was not found"
     assert describe_error(None, 30) == "it could not be started"
     assert (
         describe_error(asyncio.CancelledError(), 30)
         == "it did not finish starting within 30 seconds"
     )
     assert describe_error(McpStartError("sign in first"), 30) == "sign in first"
-    assert describe_error(RuntimeError("bad\nsecond line"), 30) == "RuntimeError: bad"
+    assert describe_error(RuntimeError("private\nsecond line"), 30) == "MCP operation unavailable"
 
 
 def test_facts_of_an_unopened_connection_are_empty():
@@ -557,7 +564,7 @@ async def test_what_a_task_asks_while_it_runs_goes_through_the_same_handlers(qui
     assert update["k1"]["action"] == "accept" and update["k1"]["content"] == {"x": "alpha"}
 
 
-async def test_a_task_that_asks_for_what_is_refused_is_cancelled_on_the_server(quick):
+async def test_refusing_input_requests_cancellation_without_claiming_the_task_stopped(quick):
     server, tasks = task_server([asking()])
 
     async def elicit(ctx, params):
@@ -565,7 +572,8 @@ async def test_a_task_that_asks_for_what_is_refused_is_cancelled_on_the_server(q
 
     async with connected(server, handlers=with_tasks(elicitation=elicit)) as conn:
         result = await called(conn, "slow")
-    assert result.is_error and "was not given, so it was cancelled" in text_of(result)
+    assert result.is_error and "Cancellation was requested" in text_of(result)
+    assert "Stopping is not confirmed" in text_of(result)
     assert tasks.cancelled == ["t-1"]
 
 

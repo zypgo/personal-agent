@@ -110,6 +110,20 @@ T_DO = [
 ]
 T_PR = ["tests/test_instructions.py", "tests/test_obsidian_tool.py"]
 
+_OPEN_QUESTION = (
+    "        if len(plain(question.summary)) > STORED_SUMMARY_CHARS:\n"
+    '            return Answer("nobody")\n'
+    '        label = f"{call.server}/{call.tool}"\n'
+    "        approval = app.approvals.open_inline(\n"
+    "            run.run_id,\n"
+    "            run.session_key,\n"
+    "            tool=label,\n"
+    "            summary=question.summary,\n"
+    "            key=question.key,\n"
+    "            wait_s=question.wait_s,\n"
+    "        )"
+)
+
 M = [
     # ==== Obsidian: what is out of reach ======================================================
     # ==== Obsidian：什么够不到 ====
@@ -299,11 +313,12 @@ M = [
         "    return None",
         T_SF,
     ),
+    # Downgrade eval to an unknown command in both exact and prefix lookups.
     (
         "ob surface: eval is refused as a rule",
         SF,
-        '    "eval": "it runs JavaScript inside Obsidian, with the reach of all your plugins",\n',
-        "",
+        "    if command in DENIED:",
+        '    if command.split(":", 1)[0] == "eval":\n        return None\n    if command in DENIED:',
         T_SF,
     ),
     (
@@ -413,11 +428,16 @@ M = [
     ),
     # ==== Obsidian: the connector =============================================================
     # ==== Obsidian：连接器 ====
+    # Keep the checked path in the label, but forward the caller's original selectors.
     (
         "ob connector: the exact path is handed on",
         CN,
-        '                params.pop("file", None)\n                params["path"] = noted\n',
-        "",
+        (
+            '                params.pop("file", None)\n'
+            '                params["path"] = noted\n'
+            '                label = f"{name} {noted}"'
+        ),
+        '                label = f"{name} {noted}"',
         T_CN,
     ),
     (
@@ -891,8 +911,8 @@ M = [
     (
         "mi link: only web addresses",
         MI,
-        'if not url.lower().startswith(("https://", "http://")):',
-        "if False:",
+        'if len(url) > 500 or not url.lower().startswith(("https://", "http://")):',
+        "if len(url) > 500:",
         T_IN,
     ),
     (
@@ -993,18 +1013,40 @@ M = [
         "            pass",
         T_IN,
     ),
+    # Credit is now bounded by the reservation. Lose only the owner's elapsed time.
     (
         "mi asker: waiting for the owner is not the call being slow",
         MI,
-        "            call.extend(time.monotonic() - started)",
-        "            pass",
+        "            call.extend(spent)",
+        "            call.extend(0.0)",
         T_IN,
     ),
+    # Move the preflight authorization past opening the question. Keep the post-answer check.
     (
         "mi asker: an unauthorised run is not asked",
         MI,
-        '            run.require_authorized()\n        except Exception:\n            return Answer("nobody")',
-        '            pass\n        except Exception:\n            return Answer("nobody")',
+        (
+            "        try:\n"
+            "            call.check()\n"
+            "            run.require_authorized()\n"
+            "        except Exception:\n"
+            '            return Answer("nobody")\n'
+        )
+        + _OPEN_QUESTION,
+        (
+            "        try:\n"
+            "            call.check()\n"
+            "        except Exception:\n"
+            '            return Answer("nobody")\n'
+        )
+        + _OPEN_QUESTION
+        + (
+            "\n"
+            "        try:\n"
+            "            run.require_authorized()\n"
+            "        except Exception:\n"
+            '            return Answer("nobody")'
+        ),
         T_IN,
     ),
     (
@@ -1047,15 +1089,15 @@ M = [
     (
         "mf choice: by number",
         MF,
-        "if text.isdigit() and 1 <= int(text) <= len(self.options):",
+        "if text.isdecimal() and 1 <= int(text) <= len(self.options):",
         "if False:",
         T_FM,
     ),
     (
         "mf choice: zero is not a choice",
         MF,
-        "if text.isdigit() and 1 <= int(text) <= len(self.options):",
-        "if text.isdigit() and 0 <= int(text) <= len(self.options):",
+        "if text.isdecimal() and 1 <= int(text) <= len(self.options):",
+        "if text.isdecimal() and 0 <= int(text) <= len(self.options):",
         T_FM,
     ),
     (
@@ -1124,7 +1166,7 @@ M = [
     (
         "mf form: a field name that cannot be shown",
         MF,
-        "    if not _NAME.match(name):",
+        "    if not _NAME.fullmatch(name):",
         "    if False:",
         T_FM,
     ),
@@ -1172,25 +1214,30 @@ M = [
         "return max(MIN_POLL_S, seconds)",
         T_TK,
     ),
+    # Break follow's validation, not the independent get/cancel guards.
     (
         "mt follow: a task id that is not plain",
         MK,
-        "    if not valid_task_id(task_id):",
-        "    if False:",
+        (
+            "    flow = _Follow(session, server, tool, task_id, ACTIVE.get())\n"
+            "    if not valid_task_id(task_id):"
+        ),
+        "    flow = _Follow(session, server, tool, task_id, ACTIVE.get())\n    if False:",
         T_TK,
     ),
     (
         "mt follow: waiting for the owner is not slowness",
         MK,
-        "            deadline += spent",
-        "            pass",
+        "            deadline += (self.call.owner_wait_s if self.call else loop.time()) - started",
+        "            deadline += 0.0",
         T_TK,
     ),
+    # Only the direct client requests cancellation on refusal. Managed tasks need separate consent.
     (
         "mt follow: a task whose question was refused is cancelled",
         MK,
-        "                await _try_cancel(session, current.task_id)",
-        "                pass",
+        "                    await cancel_task(self.session, self.task_id)",
+        "                    pass",
         T_TK,
     ),
     (
@@ -1203,29 +1250,37 @@ M = [
     (
         "mt follow: a task running on is named for the model",
         MK,
-        "return _product(pending_text(pending))",
-        "return _error(pending_text(pending))",
+        "return _product(pending_text(item))",
+        "return _error(pending_text(item))",
         T_TK,
     ),
     (
         "mt follow: a task left running is reported",
         MK,
-        "            if on_pending is not None:\n                on_pending(pending)",
-        "            if False:\n                on_pending(pending)",
+        "        if notify is not None:\n            notify(item)",
+        "        if False:\n            notify(item)",
         T_TK,
     ),
+    # Deduplication now selects unanswered digests before dispatch.
     (
         "mt inputs: not asked twice",
         MK,
-        "        if key in answered:\n            continue",
-        "        if False:\n            continue",
+        "needed = [k for k, (digest, _) in keys.items() if digest not in answered]",
+        "needed = list(keys)",
         T_TK,
     ),
+    # A direct refusal now skips this question and continues polling without sending an invalid SDK
+    # value.
     (
         "mt inputs: a refusal stops it",
         MK,
-        "        if isinstance(reply, ErrorData):\n            return None",
-        "        if False:\n            return None",
+        "            if isinstance(reply, ErrorData):\n                if self.record:",
+        (
+            "            if isinstance(reply, ErrorData):\n"
+            "                if not self.record:\n"
+            "                    continue\n"
+            "                if self.record:"
+        ),
         T_TK,
     ),
     (
@@ -1282,8 +1337,8 @@ M = [
     (
         "ma tokens: logging out says whether there was a sign-in",
         MA,
-        "        return existed",
-        "        return True",
+        "            self.path.unlink()\n        except FileNotFoundError:\n            return False",
+        "            self.path.unlink()\n        except FileNotFoundError:\n            return True",
         T_AU,
     ),
     (
@@ -1296,15 +1351,15 @@ M = [
     (
         "ma callback: only its own address",
         MA,
-        "        if target is None or target.path != CALLBACK_PATH:",
-        "        if target is None:",
+        'if method != "GET" or target.scheme or target.netloc or target.path != CALLBACK_PATH:',
+        'if method != "GET" or target.scheme or target.netloc:',
         T_AU,
     ),
     (
         "ma callback: only GET",
         MA,
-        'target = urlsplit(parts[1]) if len(parts) >= 2 and parts[0] == "GET" else None',
-        "target = urlsplit(parts[1]) if len(parts) >= 2 else None",
+        'if method != "GET" or target.scheme or target.netloc or target.path != CALLBACK_PATH:',
+        "if target.scheme or target.netloc or target.path != CALLBACK_PATH:",
         T_AU,
     ),
     (
@@ -1365,11 +1420,15 @@ M = [
         'mode: CacheMode = "use"',
         T_CO,
     ),
+    # The shared extension gate must still enforce both announcements and the skills version.
     (
         "mc facts: tasks need the newer protocol",
         MC,
-        "return self.modern and TASKS_EXTENSION in self.extensions",
-        "return TASKS_EXTENSION in self.extensions",
+        "            and self.modern\n            and extension in self.extensions",
+        (
+            "            and (self.modern or extension == TASKS_EXTENSION)\n"
+            "            and extension in self.extensions"
+        ),
         T_CO,
     ),
     (
@@ -1395,12 +1454,14 @@ M = [
     ),
     # ==== MCP: the hub =======================================================================
     # ==== MCP：中枢 ====
+    # Probe failures are now distinct from proven emptiness. Misreport a failed kind as checked and
+    # empty.
     (
         "mh look: a server that cannot be asked is taken to have it",
         MH,
-        "    except Exception:\n        return True\n\n\ndef _extender",
-        "    except Exception:\n        return False\n\n\ndef _extender",
-        T_HB,
+        "                    failed.append(kind)",
+        "                    checked.append(kind)",
+        T_HB + ["tests/test_v4_remote_hub.py"],
     ),
     (
         "mh extend: no more than the cap",
@@ -1409,12 +1470,13 @@ M = [
         "        room = max(0.0, seconds)",
         T_HB,
     ),
+    # Inspection reaches the switch even without a runtime grant.
     (
         "mh look: resources only when switched on",
         MH,
-        "        if conn is None or not st.config.resources:\n            return",
-        "        if conn is None:\n            return",
-        T_HB,
+        "if conn is None or not st.config.resources or st.inspecting_skills:",
+        "if conn is None or st.inspecting_skills:",
+        T_HB + ["tests/test_v4_routing_mcp.py"],
     ),
     (
         "mh fail: waits longer each time",
@@ -1447,15 +1509,16 @@ M = [
     (
         "mh classify: only reviewed tools are offered",
         MH,
-        "            elif info.review is not Review.TRUSTED:",
-        "            elif False:",
+        "            if info.review is not Review.TRUSTED:\n                info.withheld = {",
+        "            if False:\n                info.withheld = {",
         T_HB,
     ),
+    # Treat the first explicit review of an ask server as consent to pin.
     (
         "mh classify: asking means asking",
         MH,
-        'if cfg.pin == "auto" and not pins and wanted:',
-        "if not pins and wanted:",
+        'if automatic and cfg.pin == "auto" and not authority.revision and wanted:',
+        'if (automatic or cfg.pin == "ask") and not authority.revision and wanted:',
         T_HB,
     ),
     (
@@ -1465,32 +1528,48 @@ M = [
         "                if False:",
         T_HB,
     ),
+    # Let mere declarations qualify a server, while retaining the live-connection check.
     (
         "mh beyond: what is there, not what is claimed",
         MH,
-        "return st.facts.tasks or (cfg.resources and (st.has_resources or st.has_prompts))",
-        "return st.facts.tasks or (cfg.resources and (st.facts.resources or st.facts.prompts))",
+        '            self._capabilities(st, profile) - {"tools"} for profile in st.config.profiles',
+        (
+            '            (self._capabilities(st, profile) - {"tools"})\n'
+            "            or (st.config.resources and (st.facts.resources or st.facts.prompts))\n"
+            "            for profile in st.config.profiles"
+        ),
         T_HB,
     ),
+    # Both usable and its projection check the run profile. Substitute an allowed profile at entry.
     (
         "mh usable: a kind of run",
         MH,
-        "        if profile is not None and profile not in cfg.profiles:",
-        "        if False:",
+        "        if st is None or not profile or profile not in st.config.profiles:",
+        (
+            "        if st is not None and profile and profile not in st.config.profiles:\n"
+            "            profile = next(iter(st.config.profiles), None)\n"
+            "        if st is None or not profile:"
+        ),
         T_HB,
     ),
+    # Admit a declared resource or prompt despite the owner's switch.
     (
         "mh usable: resources switched off",
         MH,
-        '        if need in ("resources", "prompts") and not cfg.resources:',
-        "        if False:",
+        "        if not caps or (need is not None and need not in caps):",
+        (
+            '        if need in ("resources", "prompts") and not st.config.resources and self._declares(st, need):\n'
+            "            caps.add(need)\n"
+            "        if not caps or (need is not None and need not in caps):"
+        ),
         T_HB,
     ),
+    # Ignore missing server capabilities, leaving declared but ungranted kinds blocked.
     (
         "mh usable: what the server offers",
         MH,
-        "        if need and not getattr(st.facts, need):",
-        "        if False:",
+        "        if not caps or (need is not None and need not in caps):",
+        "        if not caps or (need is not None and need not in caps and self._declares(st, need)):",
         T_HB,
     ),
     (
@@ -1503,7 +1582,7 @@ M = [
     (
         "mh time: waiting for a task",
         MH,
-        "            cfg.task_wait_s if st.facts.tasks else 0.0",
+        "            cfg.task_wait_s if cfg.tasks and st.facts.tasks else 0.0",
         "            0.0",
         T_HB,
     ),
@@ -1517,29 +1596,37 @@ M = [
     (
         "mh time: the call allows for the waiting",
         MH,
-        "tool_name, args, limit_s=cfg.call_timeout_s + self.extra_s(st)",
-        "tool_name, args, limit_s=cfg.call_timeout_s",
+        "tool_name, args, limit_s=st.config.call_timeout_s + self.extra_s(st)",
+        "tool_name, args, limit_s=st.config.call_timeout_s",
         T_HB,
     ),
     (
         "mh answer: the client's own words are not the server's",
         MH,
-        "        if isinstance(result, ProductResult):",
-        "        if False:",
+        "        local = isinstance(result, ProductResult)",
+        "        local = False",
         T_HB,
     ),
     (
         "mh answer: the server's words are fenced",
         MH,
-        '        if cfg.taints:\n            text = wrap_untrusted(text, f"mcp:{cfg.name}")\n        if rendered.is_error:',
-        '        if False:\n            text = wrap_untrusted(text, f"mcp:{cfg.name}")\n        if rendered.is_error:',
+        (
+            "        if not local:\n"
+            "            if cfg.taints:\n"
+            '                text = wrap_untrusted(text, f"mcp:{cfg.name}")'
+        ),
+        (
+            "        if not local:\n"
+            "            if False:\n"
+            '                text = wrap_untrusted(text, f"mcp:{cfg.name}")'
+        ),
         T_HB,
     ),
     (
         "mh answer: the run is marked",
         MH,
-        "        return ToolResult(self.with_notes(call, body), untrusted=cfg.taints)",
-        "        return ToolResult(self.with_notes(call, body))",
+        "            untrusted=cfg.taints and not local,",
+        "            untrusted=False,",
         T_HB,
     ),
     (
@@ -1570,11 +1657,22 @@ M = [
         "        if isinstance(unwrap(exc), NeedsLogin):",
         T_HB,
     ),
+    # Skip only the disconnect translation. Preserve active-call binding and receipt handling.
     (
         "mc login: a task followed when the connection is cut is explained",
         MC,
-        "        return await self._through(\n            follow(self._need().session, task_id, server=self._name, tool=tool, wait_s=wait_s)\n        )\n",
-        "        return await follow(\n            self._need().session, task_id, server=self._name, tool=tool, wait_s=wait_s\n        )\n",
+        (
+            "                return await self._through(\n"
+            "                    follow(\n"
+            "                        self._need().session, task_id, server=self._name, tool=tool, wait_s=wait_s\n"
+            "                    )\n"
+            "                )"
+        ),
+        (
+            "                return await follow(\n"
+            "                    self._need().session, task_id, server=self._name, tool=tool, wait_s=wait_s\n"
+            "                )"
+        ),
         T_CO + ["tests/test_mcp_oauth.py"],
     ),
     (
@@ -1615,29 +1713,35 @@ M = [
     (
         "mh call: found by its server",
         MH,
-        "        if call is not None and call.server == server:",
-        "        if call is not None:",
+        "return call if any(call is item for item in st.calls) else None",
+        "return call",
         T_HB,
     ),
+    # The connection rechecks grants. Start an unsolicited inspection before first review.
     (
         "mh ensure: nothing is started before a review",
         MH,
-        '        if st.config.pin == "ask" and self.pins.count(st.config.name) == 0:',
-        "        if False:",
+        "        if not approved and not first:\n            if st.conn is not None:",
+        (
+            "        if not approved and not first:\n"
+            '            if cfg.pin == "ask" and not authority.revision and st.conn is None:\n'
+            "                await self._connect(st, now, inspect=True)\n"
+            "            if st.conn is not None:"
+        ),
         T_HB,
     ),
     (
         "mh ensure: a changed list is read again",
         MH,
-        'if st.suspect or "tools" in changed or now - st.listed_at >= self.config.refresh_s:',
-        "if st.suspect or now - st.listed_at >= self.config.refresh_s:",
+        'if self._stale(st) or "tools" in changed:',
+        "if self._stale(st):",
         T_HB,
     ),
     (
         "mh ensure: a change is looked at fresh",
         MH,
-        'await self._relist(st, now, fresh=st.suspect or "tools" in changed)',
-        "await self._relist(st, now, fresh=False)",
+        "st.conn.list_tools(fresh=True), st.config.connect_timeout_s",
+        "st.conn.list_tools(fresh=False), st.config.connect_timeout_s",
         T_HB,
     ),
     (
@@ -1664,8 +1768,11 @@ M = [
     (
         "mh call: the arguments are an object",
         MH,
-        '        if not isinstance(args, dict):\n            return ToolResult("Error: the arguments must be a JSON object.", error=True)',
-        '        if False:\n            return ToolResult("Error: the arguments must be a JSON object.", error=True)',
+        (
+            "        if not isinstance(args, dict):\n"
+            '            return self._refused("the arguments must be a JSON object.")'
+        ),
+        '        if False:\n            return self._refused("the arguments must be a JSON object.")',
         T_HB,
     ),
     (
@@ -1680,15 +1787,16 @@ M = [
     (
         "mx hub: a task id that is not plain",
         MX,
-        '    if action in ("task", "cancel_task") and not valid_task_id(_text(args, "task_id")):',
+        '    if action in _TASKS and not valid_task_id(args["task_id"]):',
         "    if False:",
         T_MX,
     ),
+    # Drop the original taint escalation without changing the newer completion action.
     (
         "mx hub: asking after reading outside words is a message sent out",
         MX,
-        'if action in ("read", "prompt", "task") and remote and getattr(rc, "tainted", False):',
-        "if False:",
+        '        action in ("read", "prompt", "complete", "task")\n        and remote',
+        '        action == "complete"\n        and remote',
         T_MX,
     ),
     (
@@ -1701,29 +1809,51 @@ M = [
     (
         "mx hub: the first page has the patterns",
         MX,
-        "        if cursor is None:\n            try:\n                templates",
-        "        if True:\n            try:\n                templates",
+        '("resources", "templates") if action == "resources" and cursor is None else (action,)',
+        '("resources", "templates") if action == "resources" else (action,)',
         T_MX,
     ),
+    # Include tools-only servers without disclosing servers outside this profile.
     (
         "mx hub: only servers with something besides tools",
         MX,
-        "        if not hub.beyond_tools(st):\n            continue",
-        "        if False:\n            continue",
+        (
+            "            if offers:\n"
+            "                lines.append(f\"- {st.config.name}: {', '.join(offers)}\")"
+        ),
+        (
+            '            if offers or hub.offers(st, "tools", profile):\n'
+            "                lines.append(f\"- {st.config.name}: {', '.join(offers)}\")"
+        ),
         T_MX,
     ),
+    # The local cancellation acknowledgement now bypasses answer(). Fence it as server text.
     (
         "mx hub: the client's own line is not fenced",
         MX,
-        "    if outcome.product:\n        return ToolResult(hub.with_notes(call, outcome.text))",
-        "    if False:\n        return ToolResult(hub.with_notes(call, outcome.text))",
+        (
+            "    return ToolResult(\n"
+            "        f'Cancellation requested for task_id \"{record.ref}\". Stopping is not confirmed. '\n"
+            '        f\'Check with action "task", server "{st.config.name}".\',\n'
+            '        effect_state="acknowledged",\n'
+            "        receipt_ref=record.ref,\n"
+            '        source_state="complete",\n'
+            "    )"
+        ),
+        (
+            "    return hub.fenced(\n"
+            "        st, call,\n"
+            "        f'Cancellation requested for task_id \"{record.ref}\". Stopping is not confirmed. '\n"
+            '        f\'Check with action "task", server "{st.config.name}".\',\n'
+            "    )"
+        ),
         T_MX,
     ),
     (
         "mx hub: waiting for a task is not slowness",
         MX,
-        "            call.extend(st.config.task_wait_s)  # waiting for a task is not the call running slow",
-        "            pass",
+        "        call.extend(st.config.task_wait_s)",
+        "        call.extend(0.0)",
         T_MX,
     ),
     # ==== MCP: what comes back ===============================================================
@@ -1738,15 +1868,15 @@ M = [
     (
         "mv result: structured content when there is no text",
         MV,
-        "    if structured and not has_real_text:",
+        "    if present and not has_real_text:",
         "    if False:",
         T_MV,
     ),
     (
         "mv result: a long answer is cut",
         MV,
-        '    if len(text) > room:\n        text = f"{text[:room]}\\n[... {len(text) - room} more characters omitted]"\n    return Rendered(text, bool(getattr(result, "is_error", False)), tuple(omitted))',
-        '    return Rendered(text, bool(getattr(result, "is_error", False)), tuple(omitted))',
+        "    truncated = len(text) > room",
+        "    truncated = False",
         T_MV,
     ),
     (
@@ -1756,11 +1886,12 @@ M = [
         "return cursor or None",
         T_MV,
     ),
+    # Object types are checked during recursive collection, before projection.
     (
         "mv schema: an object",
         MV,
-        '    if schema.get("type") != "object":',
-        "    if False:",
+        'if not isinstance(part, dict) or part.get("type", "object") not in ("object", ["object"]):',
+        "if not isinstance(part, dict):",
         T_MV,
     ),
     (
@@ -1963,18 +2094,29 @@ M = [
         "            pass\n",
         T_MW,
     ),
+    # Add a spurious result to an error instead of crashing on its missing result field.
     (
         "mw mend: an error is not given a result",
         MW,
-        "                and isinstance(message, types.JSONRPCResponse)\n",
-        "",
+        (
+            "            if (\n"
+            "                asked\n"
+            "                and isinstance(message, types.JSONRPCResponse)"
+        ),
+        (
+            "            if asked and isinstance(message, types.JSONRPCError):\n"
+            '                item.message = message.model_copy(update={"result": {"resultType": "complete"}})\n'
+            "            if (\n"
+            "                asked\n"
+            "                and isinstance(message, types.JSONRPCResponse)"
+        ),
         T_MW,
     ),
     (
         "mw mend: a word the server gave stays",
         MW,
-        '                and "resultType" not in message.result\n',
-        "",
+        '                and "resultType" not in message.result',
+        '                and message.result.get("resultType") != "complete"',
         T_MW,
     ),
     (
@@ -2036,8 +2178,8 @@ M = [
     (
         "mw transport: the two ends share what they know",
         MW,
-        "        return _Reads(read, waiting), _Writes(write, waiting)\n",
-        "        return _Reads(read, waiting), _Writes(write, Waiting())\n",
+        "_Reads(read, waiting), _Writes(write, waiting, self._permits)",
+        "_Reads(read, waiting), _Writes(write, Waiting(), self._permits)",
         T_MW,
     ),
     (
@@ -2075,11 +2217,17 @@ M = [
         "    return _stdio_streams(params, log_path)\n",
         T_MW,
     ),
+    # Remove the HTTP wrapper but keep the send permits on the underlying transport.
     (
         "mc transport: a web server's messages come through the door",
         MC,
-        "    return AssumeComplete(_http_streams(url, headers=headers, timeout_s=timeout_s, auth=auth))\n",
-        "    return _http_streams(url, headers=headers, timeout_s=timeout_s, auth=auth)\n",
+        (
+            "    return AssumeComplete(\n"
+            "        _http_streams(url, headers=headers, timeout_s=timeout_s, auth=auth, permits=permits),\n"
+            "        permits,\n"
+            "    )"
+        ),
+        "    return _http_streams(url, headers=headers, timeout_s=timeout_s, auth=auth, permits=permits)",
         T_MW,
     ),
     (
@@ -2089,25 +2237,26 @@ M = [
         "    return (\n        sse_client(\n",
         T_MW,
     ),
+    # Mutate filtering only. All retained records still pass through redaction.
     (
         "ma log: a refused sign-in is not logged as an error",
         MA,
-        "        return not isinstance(unwrap(exc), NeedsLogin)\n",
-        "        return True\n",
+        "        if isinstance(unwrap(exc), NeedsLogin):\n            return False",
+        "        if False:\n            return False",
         T_AU,
     ),
     (
         "ma log: any other error is still logged",
         MA,
-        "        return not isinstance(unwrap(exc), NeedsLogin)\n",
-        "        return False\n",
+        "        if isinstance(unwrap(exc), NeedsLogin):\n            return False",
+        "        if exc is not None:\n            return False",
         T_AU,
     ),
     (
         "ma log: a refused sign-in inside a group is not logged either",
         MA,
-        "        return not isinstance(unwrap(exc), NeedsLogin)\n",
-        "        return not isinstance(exc, NeedsLogin)\n",
+        "        if isinstance(unwrap(exc), NeedsLogin):\n            return False",
+        "        if isinstance(exc, NeedsLogin):\n            return False",
         T_AU,
     ),
 ]

@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.19.0" src="https://img.shields.io/badge/version-0.19.0-4549da">
+  <img alt="Version 0.20.0" src="https://img.shields.io/badge/version-0.20.0-4549da">
   <img alt="Python 3.11 or newer" src="https://img.shields.io/badge/python-3.11%2B-4549da">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-4549da">
   <img alt="Self-hosted" src="https://img.shields.io/badge/self--hosted-yes-4549da">
@@ -49,7 +49,7 @@
 
 ## What it is
 
-Qixu (栖序) is a personal assistant that runs on your own computer or server. Its command line is `pa`. You say what you want done; it looks through your memory and notes, picks the right tools and gets on with it. It can also hand work to other AI agents you connect (Grok, Muse, Codex, Cursor, or your own) and bring the results back into the same conversation.
+Qixu (栖序) is a personal assistant that runs on your own computer or server. Its command line is `pa`. You say what you want done. It selects tools and can consult the notes you make available. It can also hand work to other AI agents you connect (Grok, Muse, Codex, Cursor, or your own) and bring the results back into the same conversation.
 
 Anything that needs a decision from you becomes a card in the chat, and waits for your yes. Where a task has got to, what it is stuck on and what came out of it all come back to that one conversation.
 
@@ -92,7 +92,7 @@ Knowledge, tasks and connections can all be started by saying so in the chat.
 
 You say what you want to get done, Qixu writes it down, fills in the rest with you over time, does it when the time comes and tells you in one sentence when it is done.
 
-- **Say it once.** Your goal is written into memory. When it comes up again the same entry is updated; you do not explain it from scratch.
+- **Choose what to bring into chat.** Save or correct [personal memory notes](docs/memory-and-context-recovery.md) in Knowledge. Automatic lookup is off by default. Turn it on to send matching excerpts to your chat model, skip a message or check which notes a request included.
 - **Shows up when it should.** Only decisions become cards. A reminder that is due is the thing itself: a sentence or two with the detail you need right then.
 - **One sentence when done.** When a task on your computer ends it tells you the result and where to look. There is no screen of logs.
 - **Talks like a person.** One point per message, the answer first. If it can just do it, it does it and then says so; if it must ask, it asks one thing. On Telegram and DingTalk a reply of a few sentences is split into a few messages sent a moment apart (`[chat] bubbles`).
@@ -173,7 +173,7 @@ The pages below are written in Chinese.
 - [Command-line guide](docs/CLI.md): background running, skills and MCP, Telegram, the web page, webhooks, memory and dreaming, the knowledge base, launchd, evals, database size.
 - [Knowledge base, with Obsidian](docs/KNOWLEDGE_BASE.md): one folder of notes shared by several assistants.
 - [Use Obsidian on Railway or your desktop](docs/OBSIDIAN.md). Railway can open Markdown notes on its persistent volume or access an approved remote subfolder on demand. Remote access is disabled by default. Once configured, it starts in read-only mode. The two sources never sync automatically. The desktop CLI remains available.
-- [Connecting MCP servers](docs/MCP.md): the 2026-07-28 protocol, what is supported, sign-in with OAuth (in a browser, pasted back on a machine with none, or as the agent itself), and the questions a server may ask you mid-call.
+- [Connect MCP servers](docs/MCP.md) using the 2026-07-28 protocol. Review tools and catalog access separately, sign in with OAuth, request argument suggestions or preview an optional skill in the CLI.
 - [Phone and browser connection](docs/MOBILE.md): LAN, Tailscale, pairing and troubleshooting.
 - [DingTalk](docs/DINGTALK.md) · [Models, speech and search](docs/PROVIDERS.md) · [Files sent to you](docs/ARTIFACTS.md)
 

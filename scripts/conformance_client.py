@@ -1,36 +1,15 @@
 #!/usr/bin/env python3
-"""The official MCP conformance scenarios, run against this product's own connection layer.
+"""Exercise the product connection and OAuth provider against one official client scenario.
 
-`@modelcontextprotocol/conformance` plays a server (and, for sign-in, an authorization server); this
-script is the client it tests. It does not reimplement anything: every scenario goes through
-`ClientConnection`, the same class the hub connects with, and the sign-in scenarios through the same
-OAuth provider and token file as `pa mcp login` (`mcp_auth`). Only two things are stand-ins: the
-questions a server asks are answered by a script instead of the owner, and the browser is a plain
-HTTP request (the harness's authorization server answers an authorization request with a redirect
-at once, which is read rather than followed).
-
-    cd /tmp/pa-conformance && npm install @modelcontextprotocol/conformance@0.2.0-alpha.12
-    node_modules/.bin/conformance client --spec-version 2026-07-28 \\
-        --command "uv run --project REPO python REPO/scripts/conformance_client.py" --scenario tools_call
-
-Nothing here runs in the test suite (it needs Node and the npm package). Which scenarios pass, and
-which are left out on purpose, is in docs/MCP.md.
-
-官方的 MCP 一致性测试场景，对着本产品自己的连接层跑。
-
-`@modelcontextprotocol/conformance` 扮演服务器（登录场景里还扮演授权服务器）；这个脚本是被它测试的客
-户端。它什么也没有重新实现：每个场景都经过 `ClientConnection`（中枢连接时用的同一个类），登录场景则经
-过和 `pa mcp login` 相同的 OAuth 提供者和令牌文件（`mcp_auth`）。只有两处是替身：服务器问的问题，由脚本
-而不是主人回答；浏览器是一个普通的 HTTP 请求（测试工具的授权服务器收到授权请求，立刻回一个重定向，我们
-读它，而不是跟随它）。
-
-这些在测试套件里不会运行（需要 Node 和那个 npm 包）。哪些场景通过、哪些有意不做，写在 docs/MCP.md 里。
+The supervisor supplies a fresh synthetic server, an isolated token directory and a checked
+protocol revision. The scripted owner answers forms. The browser reads a single callback
+Location in memory and never opens the callback address. Run via scripts/conformance.sh.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import hashlib
 import json
 import os
 import sys
@@ -43,6 +22,15 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import mcp_types as types
+from conformance_cases import (
+    CALLBACK_PORT,
+    JWT_CASE,
+    LEGACY,
+    MODERN,
+    SCORED,
+    SERVER_NAME,
+    valid_case,
+)
 from mcp.shared.auth import AuthorizationCodeResult
 
 from personal_agent.config import McpServerConfig
@@ -53,8 +41,9 @@ from personal_agent.plugins.mcp_tasks import TasksExtension
 
 Scenario = Callable[[str], Awaitable[None]]
 SCENARIOS: dict[str, Scenario] = {}
-NAME = "conformance"
-PORT = 33418
+NAME = SERVER_NAME
+PORT = CALLBACK_PORT
+NEGOTIATED: str | None = None
 CIMD_URL = "https://conformance-test.local/client-metadata.json"
 """The address the client ID document scenario expects as the client's id. The owner of a real
 agent writes the address its web page serves into `[mcp] client_metadata_url`; here it is fixed."""
@@ -69,10 +58,6 @@ def scenario(*names: str) -> Callable[[Scenario], Scenario]:
         return run
 
     return register
-
-
-def say(text: str) -> None:
-    print(text, file=sys.stderr, flush=True)
 
 
 # ---- what stands in for the owner ------------------------------------------------------------------
@@ -94,7 +79,6 @@ class Scripted:
 
     async def ask(self, call: ActiveCall, question: Question) -> Answer:
         self.questions.append(question)
-        say(f"asked: {question.summary}")
         if self.during is not None:
             await self.during()
         if question.needs_text:
@@ -110,6 +94,10 @@ def config(url: str, **fields: Any) -> McpServerConfig:
 async def connected(
     url: str, *, auth: Any = None, asker: Scripted | None = None, wait_s: float = 30.0
 ) -> AsyncIterator[ClientConnection]:
+    global NEGOTIATED
+    protocol = os.environ.get("MCP_CONFORMANCE_PROTOCOL_VERSION", MODERN)
+    if protocol not in SCORED:
+        raise ValueError("invalid revision")
     handlers = Handlers()
     if asker is not None:
         call = ActiveCall(server=NAME, tool="conformance")
@@ -121,15 +109,17 @@ async def connected(
     conn = ClientConnection(
         http_transport(url, headers=None, timeout_s=20.0, auth=auth),
         name=NAME,
-        mode="auto",
+        mode="legacy" if protocol == LEGACY else "auto",
         handlers=handlers,
         connect_timeout_s=wait_s,
         call_timeout_s=20.0,
         listen=False,
     )
     await conn.start()
-    say(f"connected: protocol {conn.facts.protocol or '?'}, server {conn.facts.name or '?'}")
     try:
+        NEGOTIATED = conn.facts.protocol
+        if protocol != NEGOTIATED:
+            raise RuntimeError("revision mismatch")
         yield conn
     finally:
         await conn.aclose()
@@ -139,7 +129,8 @@ async def call(
     conn: ClientConnection, name: str, arguments: dict[str, Any]
 ) -> types.CallToolResult:
     result = await conn.call_tool(name, arguments, limit_s=20.0)
-    say(f"called {name}: {'error' if result.is_error else 'ok'}")
+    if result.is_error:
+        raise RuntimeError("tool returned an error")
     return result
 
 
@@ -149,7 +140,6 @@ async def call(
 async def basic(url: str) -> None:
     async with connected(url) as conn:
         tools = await conn.list_tools()
-        say(f"listed {len(tools)} tool(s)")
         if tools:
             await call(conn, tools[0].name, {"a": 2, "b": 3})
 
@@ -194,7 +184,6 @@ async def defaults(url: str) -> None:
         tools = await conn.list_tools()
         for tool in tools:
             await call(conn, tool.name, {})
-    say(f"{len(asker.questions)} question(s) were put to the owner")
 
 
 @scenario("sep-2322-client-request-state")
@@ -219,7 +208,6 @@ async def request_state(url: str) -> None:
 async def headers(url: str) -> None:
     async with connected(url) as conn:
         tools = await conn.list_tools()
-        say(f"listed {len(tools)} tool(s)")
         asked = context().get("toolCalls")
         if isinstance(asked, list):
             # The scenario says which calls it wants to see, with the arguments to use.
@@ -260,56 +248,92 @@ def arguments_for(tool: types.Tool) -> dict[str, Any]:
 
 # ---- signing in ------------------------------------------------------------------------------------
 # ---- 登录 ----
-class Headless:
-    """The browser and the loopback page, in one: read the redirect the authorization server answers
-    with, and hand the code in it to the provider.
+def single_query(query: str) -> dict[str, str]:
+    pairs = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=32)
+    if any(len(values) != 1 for values in pairs.values()):
+        raise ValueError("duplicate parameter")
+    return {name: values[0] for name, values in pairs.items()}
 
-    浏览器和回环页面合二为一：读授权服务器回答的重定向，把里面的授权码交给提供者。
-    """
+
+def callback(address: str, location: str) -> AuthorizationCodeResult:
+    requested = single_query(urlsplit(address).query)
+    target = urlsplit(location)
+    expected = mcp_auth.redirect_uri(PORT)
+    if (
+        requested.get("redirect_uri") != expected
+        or location.split("?", 1)[0] != expected
+        or "#" in location
+    ):
+        raise ValueError("unexpected redirect")
+    params = single_query(target.query)
+    if not requested.get("state") or params.get("state") != requested["state"]:
+        raise ValueError("state mismatch")
+    if "error" in params:
+        raise RuntimeError("authorization refused")
+    if not params.get("code") or ("iss" in params and not params["iss"]):
+        raise ValueError("incomplete callback")
+    # Let the actual OAuth provider check issuer equality and whether iss is mandatory.
+    return AuthorizationCodeResult(
+        code=params["code"], state=params["state"], iss=params.get("iss")
+    )
+
+
+class Headless:
+    """Collect one authorization response, without a browser or callback listener."""
 
     def __init__(self) -> None:
         self._result: asyncio.Future[AuthorizationCodeResult] | None = None
         self.tasks: list[asyncio.Task[None]] = []
 
     def show(self, address: str) -> None:
+        if self._result is not None and not self._result.done():
+            raise RuntimeError("concurrent authorization")
         loop = asyncio.get_running_loop()
         self._result = loop.create_future()
-        self.tasks.append(loop.create_task(self._follow(address)))
+        self.tasks.append(loop.create_task(self._follow(address, self._result)))
 
-    async def _follow(self, address: str) -> None:
-        assert self._result is not None
+    async def _follow(self, address: str, future: asyncio.Future[AuthorizationCodeResult]) -> None:
         try:
-            async with httpx2.AsyncClient(follow_redirects=False, timeout=20.0) as http:
+            async with httpx2.AsyncClient(
+                follow_redirects=False, timeout=20.0, trust_env=False
+            ) as http:
                 reply = await http.get(address)
-            where = reply.headers.get("location")
-            if not where:
-                raise RuntimeError(f"the authorization address answered {reply.status_code}")
-            query = {k: v[0] for k, v in parse_qs(urlsplit(where).query).items()}
-            if "error" in query:
-                raise RuntimeError(f"the authorization server refused: {query['error']}")
-            self._result.set_result(
-                AuthorizationCodeResult(
-                    code=query["code"], state=query.get("state"), iss=query.get("iss")
-                )
-            )
-        except BaseException as exc:
-            if not self._result.done():
-                self._result.set_exception(exc)
+            locations = reply.headers.get_list("location")
+            if reply.status_code not in (302, 303) or len(locations) != 1:
+                raise RuntimeError(f"authorization endpoint answered {reply.status_code}")
+            result = callback(address, locations[0])
+            if not future.done():
+                future.set_result(result)
+        except Exception as exc:
+            if not future.done():
+                future.set_exception(exc)
 
     async def wait(self) -> AuthorizationCodeResult:
         assert self._result is not None
         return await self._result
 
+    async def close(self) -> None:
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+
 
 def context() -> dict[str, Any]:
-    try:
-        value = json.loads(os.environ.get("MCP_CONFORMANCE_CONTEXT") or "{}")
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
+    raw = os.environ.get("MCP_CONFORMANCE_CONTEXT")
+    value = json.loads(raw) if raw is not None else {}
+    if not isinstance(value, dict):
+        raise ValueError("invalid scenario context")
+    return value
 
 
-async def signed_in(url: str, folder: Path, tool: str = "test-tool") -> None:
+async def signed_in(
+    url: str,
+    folder: Path,
+    tool: str = "test-tool",
+    *,
+    review: Callable[[mcp_auth.AuthReview], Awaitable[bool]] | None = None,
+    require_current: Callable[[], None] | None = None,
+) -> None:
     """A person signs in: with what the scenario hands over (a pre-registered client and the
     authorization server it belongs to) or, with nothing handed over, the way a first-time user does
     (a client ID document if the server reads them, else by registering).
@@ -339,14 +363,25 @@ async def signed_in(url: str, folder: Path, tool: str = "test-tool") -> None:
         url=url,
         storage=storage,
         port=PORT,
-        interactive=mcp_auth.Interactive(browser.show, browser, open_browser=False),  # type: ignore[arg-type]
-        client_metadata_url=CIMD_URL,
+        interactive=mcp_auth.Interactive(
+            browser.show,
+            browser,
+            open_browser=False,  # type: ignore[arg-type]
+            review=review,
+            require_current=require_current,
+        ),
+        client_metadata_url=(
+            None
+            if os.environ.get("MCP_CONFORMANCE_SCENARIO") == "auth/offline-access-scope"
+            else CIMD_URL
+        ),
     )
-    async with connected(url, auth=provider) as conn:
-        await conn.list_tools()
-        await call(conn, tool, {})
-    for task in browser.tasks:
-        task.cancel()
+    try:
+        async with connected(url, auth=provider) as conn:
+            await conn.list_tools()
+            await call(conn, tool, {})
+    finally:
+        await browser.close()
 
 
 async def authorization_server_of(url: str) -> str:
@@ -359,7 +394,7 @@ async def authorization_server_of(url: str) -> str:
     """
     parts = urlsplit(url)
     path = parts.path.rstrip("/")
-    async with httpx2.AsyncClient(timeout=20.0) as http:
+    async with httpx2.AsyncClient(timeout=20.0, trust_env=False, follow_redirects=False) as http:
         reply = await http.get(
             f"{parts.scheme}://{parts.netloc}/.well-known/oauth-protected-resource{path}"
         )
@@ -370,7 +405,33 @@ async def authorization_server_of(url: str) -> str:
     return str(named[0])
 
 
-async def signed_in_as_itself(url: str, folder: Path, given: dict[str, Any]) -> None:
+class MemoryGrant(mcp_auth.FileTokenStorage):
+    """Keep product serialization and rotation checks, with no filesystem access."""
+
+    _value: bytes | None = None
+
+    def _read(self) -> dict[str, Any]:
+        return json.loads(self._value) if self._value is not None else {}
+
+    def _write(self, data: dict[str, Any]) -> None:
+        value = json.dumps(data, sort_keys=True).encode()
+        if any(marker in value for marker in (b"PRIVATE KEY", b"client_assertion", b"signing_key")):
+            raise RuntimeError("unexpected signing data")
+        self._value = value
+
+    def revision(self) -> bytes | None:
+        return hashlib.sha256(self._value).digest() if self._value is not None else None
+
+    def clear(self) -> bool:
+        present = self._value is not None
+        self._value = None
+        self.epoch.number += 1
+        return present
+
+
+async def signed_in_as_itself(
+    url: str, folder: Path, given: dict[str, Any], *, tool: str = "test-tool"
+) -> None:
     """No person: the agent proves who it is with a secret or a signed key and takes a token.
 
     没有人：agent 用密钥或签名的私钥证明自己是谁，然后取得令牌。
@@ -385,64 +446,60 @@ async def signed_in_as_itself(url: str, folder: Path, given: dict[str, Any]) -> 
         oauth_client_secret_env=SECRET_ENV if secret else None,
         oauth_private_key_env=KEY_ENV if key else None,
     )
-    provider = mcp_auth.build_machine_provider(
-        cfg,
-        url=url,
-        storage=mcp_auth.FileTokenStorage(folder / "tokens.json"),
-        secret=secret,
-        key=key,
-    )
-    async with connected(url, auth=provider) as conn:
-        await conn.list_tools()
-        await call(conn, "test-tool", {})
+    storage = (MemoryGrant if key else mcp_auth.FileTokenStorage)(folder / "tokens.json")
+    try:
+        provider = mcp_auth.build_machine_provider(
+            cfg,
+            url=url,
+            storage=storage,
+            secret=secret,
+            key=key,
+        )
+        async with connected(url, auth=provider) as conn:
+            await conn.list_tools()
+            await call(conn, tool, {})
+    finally:
+        if isinstance(storage, MemoryGrant):
+            storage.clear()
 
 
-def sign_in_scenario(url: str) -> Awaitable[None]:
+def sign_in_scenario(
+    url: str,
+    *,
+    ephemeral: dict[str, Any] | None = None,
+    review: Callable[[mcp_auth.AuthReview], Awaitable[bool]] | None = None,
+    require_current: Callable[[], None] | None = None,
+) -> Awaitable[None]:
     async def run() -> None:
+        if os.environ.get("MCP_CONFORMANCE_SCENARIO") == JWT_CASE:
+            if not ephemeral or "MCP_CONFORMANCE_CONTEXT" in os.environ:
+                raise RuntimeError("expected an isolated one-time input")
+            await signed_in_as_itself(url, Path(os.environ["PA_HOME"]), ephemeral)
+            return
         given = context()
         with tempfile.TemporaryDirectory(prefix="pa-conformance-") as folder:
-            if str(given.get("name", "")).startswith("auth/client-credentials"):
+            if os.environ.get("MCP_CONFORMANCE_SCENARIO") == "auth/client-credentials-basic":
                 await signed_in_as_itself(url, Path(folder), given)
             else:
-                await signed_in(url, Path(folder))
+                await signed_in(url, Path(folder), review=review, require_current=require_current)
 
     return run()
 
 
 def handler(name: str) -> Scenario | None:
-    """What answers the scenario of this name: a handler of its own, or, for any of the sign-in
-    scenarios (`auth/...`), the sign-in path, which reads from the scenario what it needs.
-
-    回答这个名字的场景的东西：它自己的处理函数，或者对任何登录场景（`auth/...`），是登录路径，它从场景里
-    读取所需要的东西。
-    """
-    found = SCENARIOS.get(name)
-    if found is None and name.startswith("auth/"):
+    if name.startswith("auth/") and any(valid_case(name, version) for version in SCORED):
         return sign_in_scenario
-    return found
+    return SCENARIOS.get(name)
 
 
-# ---- main ------------------------------------------------------------------------------------------
-# ---- 入口 ----
 def main() -> int:
-    name = os.environ.get("MCP_CONFORMANCE_SCENARIO", "")
-    if len(sys.argv) < 2:
-        say("usage: conformance_client.py SERVER_URL (the scenario is in MCP_CONFORMANCE_SCENARIO)")
-        return 2
-    url = sys.argv[-1]
-    run = handler(name)
-    if run is None:
-        say(f"no handler for the scenario {name!r}")
-        return 2
-    try:
-        asyncio.run(run(url))
-    except BaseException as exc:
-        say(f"failed: {type(exc).__name__}: {exc}")
-        with contextlib.suppress(Exception):
-            for inner in getattr(exc, "exceptions", ()):
-                say(f"  inside: {type(inner).__name__}: {inner}")
-        return 1
-    return 0
+    if len(sys.argv) != 2:
+        print("usage: scripts/conformance.sh --scenario NAME", file=sys.stderr)
+    elif handler(os.environ.get("MCP_CONFORMANCE_SCENARIO", "")) is None:
+        print("no handler for the requested scenario", file=sys.stderr)
+    else:
+        print("use the isolated scripts/conformance.sh supervisor", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

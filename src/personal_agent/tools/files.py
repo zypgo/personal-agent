@@ -35,11 +35,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
+from pydantic import TypeAdapter
 
 from personal_agent.harness.runctx import RunContext
 from personal_agent.security.sanitize import clipped
 from personal_agent.tools import safefs
-from personal_agent.tools.base import FULL, SCHEDULED, Category, ToolDef, ToolRegistry
+from personal_agent.tools.base import FULL, SCHEDULED, Category, ToolDef, ToolRegistry, WriteIntent
 
 if TYPE_CHECKING:
     from personal_agent.app import App
@@ -483,6 +484,19 @@ def _review_edit(args: dict[str, Any]) -> str:
     )
 
 
+def _write_intent(rc: RunContext, args: dict[str, Any]) -> WriteIntent:
+    path = str(resolve_path(rc.app, args["path"], write=True))
+    return WriteIntent((path, args["content"]), (path,))
+
+
+def _edit_intent(rc: RunContext, args: dict[str, Any]) -> WriteIntent:
+    path = str(resolve_path(rc.app, args["path"], write=True))
+    replace_all = args.get("replace_all", False)
+    if type(replace_all) is not bool:
+        replace_all = TypeAdapter(bool).validate_python(replace_all)
+    return WriteIntent((path, args["old_text"], args["new_text"], replace_all), (path,))
+
+
 def register_files(registry: ToolRegistry) -> None:
     # Not offered to untrusted runs (woken by content nobody vetted) or to memory maintenance.
     # 不提供给不可信的运行（被没人审查过的内容唤醒的），也不提供给记忆整理。
@@ -502,5 +516,6 @@ def register_files(registry: ToolRegistry) -> None:
                 detail=_path_detail,
                 review=review,
                 validate=_path_check(write),
+                write_intent={"edit_file": _edit_intent, "write_file": _write_intent}.get(name),
             )
         )

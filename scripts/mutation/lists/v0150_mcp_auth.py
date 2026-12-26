@@ -38,25 +38,43 @@ M = [
         "            pass\n",
         T_HOSTED,
     ),
+    # The SDK has already loaded the tokens. On missing or mismatched discovery, keep them instead
+    # of clearing them.
     (
         "ma restore: tokens of an unknown origin are kept for a pinned server",
         MA,
-        "            metadata is None or not issuers_match(str(metadata.issuer), self._issuer)",
-        "            False",
-        T_HOSTED,
+        (
+            "        tokens, client = ctx.current_tokens, ctx.client_info\n"
+            "        if kept is None or tokens is None or client is None:"
+        ),
+        (
+            "        tokens, client = ctx.current_tokens, ctx.client_info\n"
+            "        if self._issuer is not None and tokens is not None and client is not None and (\n"
+            "            kept is None or kept[1] is None\n"
+            "            or not issuers_match(str(kept[1].issuer), self._issuer)\n"
+            "        ):\n"
+            "            return\n"
+            "        if kept is None or tokens is None or client is None:"
+        ),
+        T_HOSTED + ["tests/test_v4_remote_auth.py"],
     ),
     (
         "ma restore: the discovery is read",
         MA,
-        "            self.context.auth_server_url, self.context.oauth_metadata, resource = kept\n",
-        "            resource = kept[2]\n",
+        "        ctx.auth_server_url, ctx.oauth_metadata, ctx.protected_resource_metadata = kept",
+        "        ctx.protected_resource_metadata = kept[2]",
         T_HOSTED,
     ),
+    # Discovery moved into the same atomic write as the token and grant.
     (
         "ma token response: the place of the authorization server is remembered",
         MA,
-        "        if isinstance(storage, FileTokenStorage):\n            storage.set_discovery(",
-        "        if False:\n            storage.set_discovery(",
+        (
+            '            data["discovery"] = self._discovery_record(\n'
+            "                ctx.auth_server_url, ctx.oauth_metadata, ctx.protected_resource_metadata\n"
+            "            )"
+        ),
+        '            data.pop("discovery", None)',
         T_HOSTED,
     ),
     (
@@ -98,8 +116,12 @@ M = [
     (
         "ma pin: the check is made before the sign-in begins",
         MA,
-        "        _require_pinned(self.context, self._issuer)\n        return await super()._perform_authorization()",
-        "        return await super()._perform_authorization()",
+        (
+            "        _require_pinned(self.context, self._issuer)\n"
+            "        self._require_record()\n"
+            "        self._check_initiator()"
+        ),
+        "        self._require_record()\n        self._check_initiator()",
         T_HOSTED,
     ),
     (
@@ -149,8 +171,11 @@ M = [
     (
         "ma paste: a refusal in the pasted address is reported",
         MA,
-        '    if "error" in found:\n        reason = found.get("error_description") or found["error"]\n        raise OAuthFlowError(f"the provider refused: {reason[:200]}")\n    if not found.get("code"):',
-        '    if False:\n        reason = found.get("error_description") or found["error"]\n        raise OAuthFlowError(f"the provider refused: {reason[:200]}")\n    if not found.get("code"):',
+        (
+            '    if "error" in found:\n'
+            '        raise OAuthFlowError("the provider refused authorization")'
+        ),
+        '    if False:\n        raise OAuthFlowError("the provider refused authorization")',
         T_HOSTED,
     ),
     (
@@ -163,15 +188,15 @@ M = [
     (
         "ma paste: only the query part of an address is read",
         MA,
-        '    query = urlsplit(text).query if "://" in text or text.startswith("/") else text.lstrip("?")',
-        "    query = text",
+        '        query = urlsplit(text).query if address else text.lstrip("?")',
+        "        query = text",
         T_HOSTED,
     ),
     (
         "ma paste: nothing pasted is turned down",
         MA,
-        '    if not text:\n        raise OAuthFlowError("nothing was pasted")\n    query =',
-        '    if False:\n        raise OAuthFlowError("nothing was pasted")\n    query =',
+        '    if not text:\n        raise OAuthFlowError("nothing was pasted")',
+        '    if False:\n        raise OAuthFlowError("nothing was pasted")',
         T_HOSTED,
     ),
     (
@@ -284,22 +309,26 @@ M = [
     (
         "mh login: an agent that signs in as itself is only proved, never waited for",
         MH,
-        '        if cfg.auth == "client_credentials":\n            return await self._prove(cfg, self._resolve(cfg), cfg.connect_timeout_s)',
-        "        if False:\n            return await self._prove(cfg, self._resolve(cfg), cfg.connect_timeout_s)",
+        (
+            '            if cfg.auth == "client_credentials":\n'
+            "                return await prove(None, 0)"
+        ),
+        "            if False:\n                return await prove(None, 0)",
         T_HOSTED + T_CLI,
     ),
     (
         "mh login: a pasted sign-in opens no browser here",
         MH,
-        "                show, mcp_auth.PastedCallback(ask), open_browser=False\n",
-        "                show, mcp_auth.PastedCallback(ask), open_browser=True\n",
+        "owner(mcp_auth.PastedCallback(ask), False), mcp_auth.LOGIN_WAIT_S",
+        "owner(mcp_auth.PastedCallback(ask), True), mcp_auth.LOGIN_WAIT_S",
         T_HOSTED,
     ),
+    # prove() adds the connection timeout. Remove only the extra time for pasting.
     (
         "mh login: a pasted sign-in waits as long as a sign-in may take",
         MH,
-        "                mcp_auth.LOGIN_WAIT_S + cfg.connect_timeout_s,\n            )\n        async with mcp_auth.LoopbackCallback",
-        "                cfg.connect_timeout_s,\n            )\n        async with mcp_auth.LoopbackCallback",
+        "owner(mcp_auth.PastedCallback(ask), False), mcp_auth.LOGIN_WAIT_S",
+        "owner(mcp_auth.PastedCallback(ask), False), 0",
         T_HOSTED,
     ),
     (
@@ -518,7 +547,10 @@ M = [
     (
         "do mcp: an agent that signs in as itself is said to",
         DO,
-        '                else "; signs in as itself"\n                if server.auth == "client_credentials"',
+        (
+            '                else "; client credentials configured"\n'
+            '                if server.auth == "client_credentials"'
+        ),
         '                else ""\n                if server.auth == "client_credentials"',
         T_DOC,
     ),
@@ -545,11 +577,12 @@ M = [
         T_WEB,
     ),
     # ---- the harness ------------------------------------------------------------------------------------
+    # Authorization routing now also checks the scored version. Keep that restriction.
     (
         "harness: a sign-in scenario is answered by the sign-in path",
         "scripts/conformance_client.py",
-        '    if found is None and name.startswith("auth/"):\n        return sign_in_scenario',
-        '    if found is None and name.startswith("auth0/"):\n        return sign_in_scenario',
+        '    if name.startswith("auth/") and any(valid_case(name, version) for version in SCORED):',
+        '    if name.startswith("auth0/") and any(valid_case(name, version) for version in SCORED):',
         T_HARNESS,
     ),
     (

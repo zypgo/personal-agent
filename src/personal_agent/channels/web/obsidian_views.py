@@ -13,7 +13,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from personal_agent.channels.web import contracts as dto
-from personal_agent.channels.web.collaboration import COOKIE, V3Api, answer
+from personal_agent.channels.web.collaboration import COOKIE, V3Api, answer, check_page
 from personal_agent.collaboration.models import OWNER_ID, OWNER_SPACE, IdentityError
 from personal_agent.obsidian import cloud
 
@@ -61,7 +61,7 @@ class _Owner:
                 raise cloud.CloudError("invalid_request")
         if request.query_params.getlist("space") not in ([], [OWNER_SPACE]):
             raise cloud.CloudError("forbidden")
-        if any(key != "space" for key in request.query_params):
+        if any(key not in ("space", "page_context") for key in request.query_params):
             raise cloud.CloudError("invalid_request")
         self.root = api.root
         self.directory = api.identities
@@ -69,6 +69,7 @@ class _Owner:
         self.spaces = api.spaces
         self.token = request.cookies[COOKIE]
         self.version = self._membership_version()
+        check_page(request, self.session, OWNER_SPACE, self.version)
 
     def _membership_version(self) -> int:
         if (

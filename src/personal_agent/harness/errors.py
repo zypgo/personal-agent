@@ -13,7 +13,7 @@ API 密钥不对或缺失：稍后重试，绝不杀掉事件）。
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import openai
 
@@ -25,7 +25,10 @@ __all__ = [
     "Failure",
     "ModelUnavailable",
     "PreferencesProblem",
+    "RunFailure",
     "RunTimedOut",
+    "ToolVerificationRequired",
+    "VerificationPending",
     "classify",
 ]
 
@@ -42,6 +45,10 @@ class PreferencesProblem(Exception):
 
     主人的偏好读不出来；这次运行是有意停掉的。
     """
+
+
+class ToolVerificationRequired(Exception):
+    """An effect cannot be established. Stop before sending another model request."""
 
 
 class RunTimedOut(Exception):
@@ -62,7 +69,33 @@ class Failure:
     """Tell the owner once per key, even when no conversation is waiting (a paused budget)."""
 
 
+class RunFailure(Exception):
+    """Carry the retry policy and the affected part of a mixed claim to the worker."""
+
+    def __init__(self, failure: Failure, event_ids: tuple[int, ...] = ()) -> None:
+        self.failure = failure
+        self.event_ids = event_ids
+        super().__init__(failure.summary)
+
+    @classmethod
+    def private(cls, cause: Exception) -> RunFailure:
+        # Never persist an endpoint's copy of the private prompt.
+        return cls(replace(classify(cause), summary="Model request with private context failed"))
+
+
+class VerificationPending(RunFailure):
+    """The audit decision committed, but the notice and event acknowledgement did not."""
+
+    def __init__(self, event_ids: tuple[int, ...]) -> None:
+        super().__init__(
+            Failure(False, 0.0, "tool verification pending", "操作结果未能确认，请先核实。"),
+            event_ids,
+        )
+
+
 def classify(exc: BaseException) -> Failure:
+    if isinstance(exc, RunFailure):
+        return exc.failure
     text = redact(f"{type(exc).__name__}: {exc}"[:600], known_secret_values(os.environ))
     if isinstance(exc, ModelUnavailable):
         return Failure(

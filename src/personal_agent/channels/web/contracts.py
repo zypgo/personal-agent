@@ -3,12 +3,12 @@
 The API deliberately authenticates *before* reading a request body and revalidates after that
 await. FastAPI's automatic body injection would move that boundary, so endpoints use these
 strict Pydantic models explicitly. Legacy requests ignore unknown fields for compatibility.
-Obsidian requests reject them. A client cannot supply actor, approver or authorization metadata.
+Private memory, Obsidian and MCP contracts reject them. A client cannot set authorization metadata.
 
 公开的 V3 JSON 契约，校验和 OpenAPI 生成共用它。
 
 这个 API 有意先认证、再读请求体，并在那次 await 之后重新校验。FastAPI 自动注入请求体，会把这条边界挪
-走，所以各个端点明确使用这些严格的 Pydantic 模型。旧请求为兼容而忽略未知字段，Obsidian 请求拒绝
+走，所以各个端点明确使用这些严格的 Pydantic 模型。旧请求为兼容而忽略未知字段，记忆、Obsidian 及 MCP 拒绝
 未知字段。客户端不能提供 actor、approver 或授权的元数据。
 """
 
@@ -311,6 +311,8 @@ class IdentityResponse(ResponseModel):
     spaces: list[Space]
     space_id: str
     role: Role
+    page_context: str = Field(pattern=r"^[a-f0-9]{32}$")
+    chat_generation: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
 class SpaceResponse(ResponseModel):
@@ -600,6 +602,237 @@ class NodeOperationResponse(RootModel[AttemptResponse | AttemptStatusResponse]):
     pass
 
 
+# Browser-only operations reject any unrecognized field or implicit conversion.
+# 私有操作拒绝额外字段和隐式类型转换。修订、代次和消息编号必须能在浏览器中无损比较。
+_SAFE_INTEGER = 2**53 - 1
+MemoryId = Annotated[str, Field(pattern="^[a-f0-9]{32}$")]
+PositiveId = Annotated[int, Field(ge=1, le=_SAFE_INTEGER)]
+PreferenceVersion = Annotated[int, Field(ge=0, le=_SAFE_INTEGER)]
+LineNumber = Annotated[int, Field(ge=1, le=65536)]
+MemoryCursor = Annotated[str, Field(max_length=512)]
+MemoryTitle = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[^\r\n]+$")]
+MemoryReason = Literal["phrase", "title", "terms"]
+MemoryText = Annotated[
+    str, Field(max_length=65536, repr=False, description="At most 65536 UTF-8 bytes.")
+]
+
+
+class _Private(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", strict=True, hide_input_in_errors=True, allow_inf_nan=False
+    )
+
+
+class MemoryRef(_Private):
+    id: MemoryId
+    generation: PositiveId
+    revision: PositiveId
+
+
+class MemoryList(_Private):
+    action: Literal["list"]
+    query: str = Field("", max_length=256, repr=False)
+    cursor: MemoryCursor | None = None
+    limit: int = Field(20, ge=1, le=64)
+    include_paused: bool = False
+
+
+class MemoryOpen(MemoryRef):
+    action: Literal["open"]
+
+
+class MemoryReceiptRequest(_Private):
+    action: Literal["receipt"]
+    turn_id: PositiveId
+
+
+class MemoryQuery(
+    RootModel[
+        Annotated[MemoryList | MemoryOpen | MemoryReceiptRequest, Field(discriminator="action")]
+    ]
+):
+    pass
+
+
+class MemoryPreference(_Private):
+    enabled: bool
+    version: PreferenceVersion
+
+
+class SetMemoryPreference(MemoryPreference):
+    action: Literal["preference"]
+
+
+class ChatSource(_Private):
+    turn_id: PositiveId
+
+
+class CreateMemory(_Private):
+    action: Literal["create"]
+    title: MemoryTitle
+    text: MemoryText
+    request_id: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,128}$")
+    source: ChatSource | None = None
+
+    @model_validator(mode="after")
+    def nonempty(self) -> CreateMemory:
+        if not self.title.strip() or not self.text.strip():
+            raise ValueError("A memory needs a title and text.")
+        return self
+
+
+class CorrectMemory(MemoryRef):
+    action: Literal["correct"]
+    line_start: LineNumber
+    line_end: LineNumber
+    expected: MemoryText
+    replacement: MemoryText
+
+    @model_validator(mode="after")
+    def exact_lines(self) -> CorrectMemory:
+        if self.line_end - self.line_start != self.expected.count("\n"):
+            raise ValueError("A correction needs the exact original lines and a replacement.")
+        return self
+
+
+class PauseMemory(MemoryRef):
+    action: Literal["pause"]
+    paused: bool
+
+
+class DeleteMemory(MemoryRef):
+    action: Literal["delete"]
+    confirm: bool = Field(json_schema_extra={"const": True})
+
+    @model_validator(mode="after")
+    def confirmed(self) -> DeleteMemory:
+        if self.confirm is not True:
+            raise ValueError("Deletion requires confirmation.")
+        return self
+
+
+class MemoryWrite(
+    RootModel[
+        Annotated[
+            SetMemoryPreference | CreateMemory | CorrectMemory | PauseMemory | DeleteMemory,
+            Field(discriminator="action"),
+        ]
+    ]
+):
+    pass
+
+
+class MemorySource(_Private):
+    kind: Literal["manual", "chat", "agent", "dream", "external", "unknown"]
+    turn_id: PositiveId | None = None
+
+
+class MemoryHit(_Private):
+    reason: MemoryReason
+    line_start: LineNumber
+    line_end: LineNumber
+    excerpt: str = Field(max_length=240, repr=False)
+
+
+class MemoryItem(MemoryRef):
+    title: MemoryTitle
+    paused: bool
+    expired: bool
+    updated_at: float
+    source: MemorySource
+    hit: MemoryHit | None = None
+
+
+class MemoryDetail(MemoryItem):
+    text: str = Field(repr=False)
+    can_edit: bool
+
+
+class MemoryPage(_Private):
+    items: list[MemoryItem] = Field(max_length=64)
+    next_cursor: MemoryCursor | None
+    partial: bool
+
+
+class MemoryRemoved(MemoryRef):
+    status: Literal["removed"]
+
+
+class CurrentMemory(MemoryRef):
+    status: Literal["current"]
+    reason: MemoryReason
+    line_start: LineNumber
+    line_end: LineNumber
+
+
+class PastMemory(_Private):
+    status: Literal["updated", "paused", "expired", "removed", "unavailable"]
+    reason: MemoryReason
+
+
+class MemoryCount(_Private):
+    count: int = Field(ge=1, le=3)
+
+
+class MemoryReceipt(MemoryCount):
+    items: list[CurrentMemory | PastMemory] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def complete(self) -> MemoryReceipt:
+        if len(self.items) != self.count or any(
+            isinstance(item, CurrentMemory) and item.line_end < item.line_start
+            for item in self.items
+        ):
+            raise ValueError("Invalid receipt.")
+        return self
+
+
+class MemoryQueryResult(RootModel[MemoryPage | MemoryDetail | MemoryReceipt]):
+    pass
+
+
+class MemoryWriteResult(RootModel[MemoryPreference | MemoryDetail | MemoryRemoved]):
+    pass
+
+
+McpCount = Annotated[int, Field(ge=0, le=999)]
+
+
+class McpCounts(_Private):
+    configured: McpCount
+    disabled: McpCount
+    unchecked: McpCount
+    review: McpCount
+    login: McpCount
+    stale: McpCount
+    unavailable: McpCount
+    available: McpCount
+
+
+class McpCapabilities(_Private):
+    tools: bool
+    resources: bool
+    templates: bool
+    prompts: bool
+    completions: bool
+    tasks: bool
+
+
+class McpDiagnostics(_Private):
+    status: Literal[
+        "unconfigured",
+        "disabled",
+        "unchecked",
+        "review",
+        "login",
+        "stale",
+        "unavailable",
+        "available",
+    ]
+    counts: McpCounts
+    capabilities: McpCapabilities
+
+
 class DiagnosticsResponse(ResponseModel):
     budget: dict[str, float]
     tasks: dict[str, int]
@@ -616,7 +849,7 @@ class RouteContract:
     request: type[BaseModel] | None = None
     response: type[BaseModel] | None = None
     status: int = 200
-    authority: Literal["session", "space", "owner", "node", "public"] = "space"
+    authority: Literal["session", "space", "personal", "owner", "node", "public"] = "space"
 
 
 ROUTES = (
@@ -681,6 +914,24 @@ ROUTES = (
     RouteContract("/vault/history", "vault_history", response=VaultHistoryResponse),
     RouteContract("/vault/restore", "vault_restore", "POST", RestoreNote, VaultRestoreResponse),
     RouteContract("/vault/lint", "vault_lint", response=VaultIssues),
+    RouteContract("/memory", "memory_status", response=MemoryPreference, authority="personal"),
+    RouteContract(
+        "/memory/query",
+        "memory_query",
+        "POST",
+        MemoryQuery,
+        MemoryQueryResult,
+        authority="personal",
+    ),
+    RouteContract(
+        "/memory/write",
+        "memory_write",
+        "POST",
+        MemoryWrite,
+        MemoryWriteResult,
+        authority="personal",
+    ),
+    RouteContract("/mcp", "mcp_status", response=McpDiagnostics, authority="owner"),
     RouteContract("/obsidian", "obsidian_status", response=ObsidianStatus, authority="owner"),
     RouteContract(
         "/obsidian/query",

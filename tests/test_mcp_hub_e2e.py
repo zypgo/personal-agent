@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import pytest
-from agents.testing import ScriptedModel, assistant_message, function_call
+from agents.testing import ModelStep, ScriptedModel, assistant_message, function_call
 from mcp.server.mcpserver import MCPServer
 
 from helpers import owner_message, text_of, timer
@@ -365,6 +366,14 @@ def beyond(model: ScriptedModel, call_index: int = 0) -> bool:
     return "mcp_hub" in {t.name for t in model.calls[call_index].tools}
 
 
+async def review_demo_catalog(app):
+    await app.mcp.prepare()
+    report = await app.mcp.inspect("demo")
+    assert set(report.catalog_kinds) == {"resources", "templates", "prompts"}
+    assert app.mcp.pin_catalog("demo", report) == 3
+    await app.mcp.prepare()
+
+
 async def test_the_hub_tool_is_there_only_while_a_server_offers_something_beyond_tools(build, era):
     plain = MCPServer("plain")
 
@@ -377,7 +386,9 @@ async def test_the_hub_tool_is_there_only_while_a_server_offers_something_beyond
     assert not beyond(first)
 
     second = ScriptedModel([[assistant_message("ok")]])
-    await run(build(second, config(server(protocol=era)), Demo()))
+    app = build(second, config(server(protocol=era)), Demo())
+    await review_demo_catalog(app)
+    await run(app)
     assert beyond(second)
 
 
@@ -391,6 +402,7 @@ async def test_the_model_can_see_and_read_what_a_server_exposes(build, era):
         ]
     )
     app = build(model, config(server(protocol=era)), Demo())
+    await review_demo_catalog(app)
     [result] = await run(app, "what notes are there")
 
     assert result.outcome.status == "completed"
@@ -420,6 +432,7 @@ async def test_the_model_can_fill_in_a_prompt_a_server_offers(build, era):
         ]
     )
     app = build(model, config(server(protocol=era)), Demo())
+    await review_demo_catalog(app)
     await run(app, "greet Ann")
 
     seen = outputs(app)
@@ -434,6 +447,7 @@ async def test_a_resource_that_is_not_there_is_an_error_the_model_can_read(build
         ]
     )
     app = build(model, config(server(protocol=era)), Demo())
+    await review_demo_catalog(app)
     [result] = await run(app, "read it")
     assert result.outcome.status == "completed"
     assert outputs(app)["c1"].startswith("Error")
@@ -480,12 +494,27 @@ async def test_a_task_that_needs_an_answer_asks_the_owner_and_carries_on(build):
 
 async def test_a_task_still_going_is_handed_back_and_the_model_can_ask_after_it_and_stop_it(build):
     served, tasks, cfg = jobs([working()], task_wait_s=0.05)
+
+    def continue_from(previous, action, call_id):
+        def respond(received):
+            [receipt] = [
+                item["output"]
+                for item in received.input
+                if isinstance(item, dict)
+                and item.get("type") == "function_call_output"
+                and item.get("call_id") == previous
+            ]
+            [ref] = re.findall(r'task_id "(t_[a-f0-9]{32})"', receipt)
+            return [hub_call({"action": action, "server": "jobs", "task_id": ref}, call_id)]
+
+        return ModelStep.respond(respond)
+
     model = ScriptedModel(
         [
             [call("slow", server_name="jobs")],
-            [hub_call({"action": "task", "server": "jobs", "task_id": "t-1"}, "c2")],
-            [hub_call({"action": "cancel_task", "server": "jobs", "task_id": "t-1"}, "c3")],
-            [assistant_message("Stopped it.")],
+            continue_from("c1", "task", "c2"),
+            continue_from("c2", "cancel_task", "c3"),
+            [assistant_message("Cancellation requested.")],
         ]
     )
     app = build(model, config(cfg), served)
@@ -493,8 +522,10 @@ async def test_a_task_still_going_is_handed_back_and_the_model_can_ask_after_it_
 
     # 它还在做：模型被告知任务 id，以及怎么回头问
     seen = outputs(app)
-    assert "t-1" in seen["c1"] and "mcp_hub" in seen["c1"]
-    assert "still running" in seen["c2"] and "t-1" in seen["c2"]
+    [ref] = re.findall(r'task_id "(t_[a-f0-9]{32})"', seen["c1"])
+    assert "t-1" not in seen["c1"] and "mcp_hub" in seen["c1"]
+    assert "still running" in seen["c2"] and ref in seen["c2"] and "t-1" not in seen["c2"]
+    assert tasks.looks == 1
     # 停掉它是对服务器采取行动，所以要先问主人
     assert first.outcome.status == "awaiting_approval" and tasks.cancelled == []
     [approval] = app.approvals.pending()
@@ -503,7 +534,26 @@ async def test_a_task_still_going_is_handed_back_and_the_model_can_ask_after_it_
     [second] = await drain(app)
 
     assert second.outcome.status == "completed" and tasks.cancelled == ["t-1"]
-    assert "Asked jobs to cancel task t-1." in outputs(app)["c3"]
+    reply = outputs(app)["c3"]
+    assert "Cancellation requested" in reply and ref in reply and "t-1" not in reply
+    assert "Stopping is not confirmed" in reply and tasks.looks == 1
+
+
+@pytest.mark.parametrize("action", ["task", "cancel_task"])
+async def test_a_remote_task_id_is_never_accepted_as_a_local_receipt(build, action):
+    served, tasks, cfg = jobs([working()], task_wait_s=0.05)
+    model = ScriptedModel(
+        [
+            [call("slow", server_name="jobs")],
+            [hub_call({"action": action, "server": "jobs", "task_id": "t-1"}, "c2")],
+            [assistant_message("Unknown reference.")],
+        ]
+    )
+    app = build(model, config(cfg), served)
+    [result] = await run(app, "check")
+    assert result.outcome.status == "completed" and app.approvals.pending() == []
+    assert "cannot be verified" in outputs(app)["c2"]
+    assert tasks.looks == 1 and tasks.cancelled == [] and tasks.updates == []
 
 
 async def test_a_task_id_that_is_not_one_is_refused_before_anyone_is_asked(build):
@@ -528,7 +578,9 @@ async def test_a_server_that_does_not_do_tasks_is_never_asked_about_them(build):
         ]
     )
     app = build(model, config(server()), Demo())
+    await review_demo_catalog(app)
     await run(app, "check")
+    assert beyond(model)
     assert outputs(app)["c1"].startswith("Error")
 
 

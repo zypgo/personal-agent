@@ -15,6 +15,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
@@ -66,23 +68,126 @@ def describe(tool_description: str | None, title: str | None) -> str:
     return text or "(this tool has no description)"
 
 
-def _shorten_schema_text(node: Any) -> Any:
-    """Parameter descriptions are model-visible server text too; keep them short.
+class UnsupportedSchema(ValueError):
+    """A tool definition that cannot be represented within the local schema budget."""
 
-    参数描述也是模型看得到的服务器文本；保持简短。
-    """
-    if isinstance(node, dict):
-        return {
-            key: (
-                clean_text(value, SCHEMA_DESCRIPTION_CHARS)
-                if key == "description" and isinstance(value, str)
-                else _shorten_schema_text(value)
-            )
-            for key, value in node.items()
-        }
-    if isinstance(node, list):
-        return [_shorten_schema_text(item) for item in node]
-    return node
+
+def _schema_target(root: dict[str, Any], ref: object) -> dict[str, Any] | bool:
+    """Resolve local JSON pointers only. Never hand unknown URIs to a resolver."""
+    if not isinstance(ref, str) or not ref.startswith("#/") or "%" in ref:
+        raise UnsupportedSchema("only local JSON pointers are supported")
+    target: Any = root
+    for raw in ref[2:].split("/"):
+        if re.search(r"~(?![01])", raw):
+            raise UnsupportedSchema("invalid JSON pointer")
+        key = raw.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and key in target:
+            target = target[key]
+        elif (
+            isinstance(target, list)
+            and re.fullmatch(r"0|[1-9][0-9]{0,5}", key)
+            and int(key) < len(target)
+        ):
+            target = target[int(key)]
+        else:
+            raise UnsupportedSchema("unresolved schema pointer")
+    if not isinstance(target, dict | bool):
+        raise UnsupportedSchema("invalid schema target")
+    return target
+
+
+def _children(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Walk schema locations only. Never interpret const, enum, default or examples as schemas."""
+    for key, value in node.items():
+        if key in (
+            "properties",
+            "patternProperties",
+            "dependentSchemas",
+            "dependencies",
+            "$defs",
+            "definitions",
+        ):
+            if isinstance(value, dict):
+                yield from (item for item in value.values() if isinstance(item, dict))
+        elif key in ("allOf", "oneOf", "anyOf", "prefixItems", "items") and isinstance(value, list):
+            yield from (item for item in value if isinstance(item, dict))
+        elif key in (
+            "not",
+            "if",
+            "then",
+            "else",
+            "additionalItems",
+            "additionalProperties",
+            "unevaluatedItems",
+            "unevaluatedProperties",
+            "items",
+            "contains",
+            "propertyNames",
+            "contentSchema",
+        ) and isinstance(value, dict):
+            yield value
+
+
+def check_schema(schema: dict[str, Any]) -> None:
+    """Limit document size and reference expansion before handing anything to an SDK."""
+    if not isinstance(schema, dict):
+        raise UnsupportedSchema("invalid schema")
+    budget = 4096
+
+    def bound(value: Any, depth: int) -> None:
+        nonlocal budget
+        budget -= 1
+        if depth > 32 or budget < 0:
+            raise UnsupportedSchema("schema exceeds the complexity limit")
+        if isinstance(value, dict | list):
+            for child in value.values() if isinstance(value, dict) else value:
+                bound(child, depth + 1)
+
+    bound(schema, 0)
+    if len(json.dumps(schema, ensure_ascii=False, allow_nan=False).encode()) > 131072:
+        raise UnsupportedSchema("schema is too large")
+    expansion = 4096
+
+    def visit(node: dict[str, Any], depth: int) -> None:
+        nonlocal expansion
+        expansion -= 1
+        if depth > 32 or expansion < 0:
+            raise UnsupportedSchema("schema reference expansion exceeds the limit")
+        if "$dynamicRef" in node or "$recursiveRef" in node:
+            raise UnsupportedSchema("dynamic references are unsupported")
+        if depth and ("$id" in node or "$schema" in node or "id" in node):
+            raise UnsupportedSchema("nested schema scopes are unsupported")
+        if "$ref" in node:
+            target = _schema_target(schema, node["$ref"])
+            if isinstance(target, dict):
+                visit(target, depth + 1)
+        for key in ("allOf", "anyOf", "oneOf"):
+            if isinstance(node.get(key), list) and len(node[key]) > 32:
+                raise UnsupportedSchema("too many schema alternatives")
+        for child in _children(node):
+            visit(child, depth + 1)
+
+    visit(schema, 0)
+    # The MCP SDK already depends on jsonschema. Resolve only a bundled
+    # metaschema. Do not look up an unknown dialect or retrieve a remote URI.
+    from jsonschema.validators import Draft202012Validator, validator_for  # type: ignore[import-untyped]
+
+    try:
+        validator = (
+            validator_for(schema, default=None) if "$schema" in schema else Draft202012Validator
+        )
+        if validator is None:
+            raise UnsupportedSchema("unknown schema dialect")
+        validator.check_schema(schema)
+    except Exception:
+        raise UnsupportedSchema("invalid or unsupported schema") from None
+
+
+def _shorten_schema_text(schema: dict[str, Any]) -> None:
+    if isinstance(schema.get("description"), str):
+        schema["description"] = clean_text(schema["description"], SCHEMA_DESCRIPTION_CHARS)
+    for part in _children(schema):
+        _shorten_schema_text(part)
 
 
 def parameters_schema(input_schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -96,12 +201,52 @@ def parameters_schema(input_schema: dict[str, Any] | None) -> dict[str, Any]:
     MCP 的 schema 按服务器写的样子使用（不强行改成“strict”模式，那会让每个可选参数都变成必填且可为空，
     并改变服务器收到的内容）。
     """
-    schema: dict[str, Any] = _shorten_schema_text(dict(input_schema or {}))
+    original = {} if input_schema is None else input_schema
+    check_schema(original)
+    schema = deepcopy(original)
+    _shorten_schema_text(schema)
     schema.pop("$schema", None)
-    if schema.get("type") != "object":
-        return {"type": "object", "properties": {}}
-    if not isinstance(schema.get("properties"), dict):
-        schema["properties"] = {}
+    # Keep every constraint, including siblings of $ref. Expose object fields
+    # from conjunctions at the top level for function APIs that inspect only it.
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+
+    def collect(part: Any) -> None:
+        if not isinstance(part, dict) or part.get("type", "object") not in ("object", ["object"]):
+            raise UnsupportedSchema("function input must describe an object")
+        if "oneOf" in part or "anyOf" in part:
+            raise UnsupportedSchema("top-level alternatives cannot be projected safely")
+        props, keys, clauses = (
+            part.get("properties", {}),
+            part.get("required", []),
+            part.get("allOf", []),
+        )
+        if (
+            not isinstance(props, dict)
+            or not isinstance(keys, list)
+            or not isinstance(clauses, list)
+        ):
+            raise UnsupportedSchema("invalid object constraints")
+        if any(not isinstance(key, str) for key in keys):
+            raise UnsupportedSchema("invalid required property")
+        properties.update(props)
+        required.extend(keys)
+        if "$ref" in part:
+            collect(_schema_target(schema, part["$ref"]))
+        for clause in clauses:
+            collect(clause)
+
+    collect(schema)
+    # Do not override an existing property's constraints when a conjunct
+    # narrows the same property. The original allOf/$ref still applies.
+    direct = schema.get("properties", {})
+    if properties.keys() - direct.keys() and schema.get("additionalProperties", True) is not True:
+        raise UnsupportedSchema("lifting fields would change additionalProperties")
+    properties.update(direct)
+    schema["type"] = "object"
+    schema["properties"] = properties
+    if required:
+        schema["required"] = list(dict.fromkeys(required))
     return schema
 
 
@@ -120,7 +265,11 @@ def model_view(definition: dict[str, Any]) -> list[str]:
         f"  {line}"
         for line in describe(definition.get("description"), definition.get("title")).splitlines()
     ]
-    schema = parameters_schema(definition.get("inputSchema"))
+    try:
+        schema = parameters_schema(definition.get("inputSchema"))
+    except UnsupportedSchema:
+        lines.append("parameters: unsupported schema (not offered)")
+        return lines
     properties = schema.get("properties") or {}
     required = set(schema.get("required") or [])
     if properties:
@@ -135,6 +284,13 @@ def model_view(definition: dict[str, Any]) -> list[str]:
         for extra in ("enum", "default"):
             if extra in spec:
                 lines.append(f"    {extra}: {json.dumps(spec[extra], ensure_ascii=False)}")
+    # Review the actual constraints and any header mirroring, not just field titles.
+    lines.append("input schema: " + json.dumps(schema, ensure_ascii=False, sort_keys=True))
+    if "outputSchema" in definition:
+        lines.append(
+            "output schema: "
+            + json.dumps(definition["outputSchema"], ensure_ascii=False, sort_keys=True)
+        )
     claims = definition.get("annotations") or {}
     if claims:
         shown = ", ".join(f"{k}={json.dumps(v)}" for k, v in sorted(claims.items()))
@@ -152,6 +308,7 @@ class Rendered:
     is_error: bool
     omitted: tuple[str, ...] = ()
     """What was left out (images, audio, binary resources), for the owner's diagnostics."""
+    truncated: bool = False
 
 
 def _kilobytes(base64_text: str) -> str:
@@ -191,13 +348,20 @@ def render_result(result: Any, *, room: int) -> Rendered:
     omitted: list[str] = []
     parts = [t for item in (result.content or []) if (t := _item_text(item, omitted)) is not None]
     structured = getattr(result, "structured_content", None)
-    has_real_text = any(getattr(item, "type", "") == "text" for item in (result.content or []))
-    if structured and not has_real_text:
+    has_real_text = any(
+        getattr(item, "type", "") == "text" and strip_invisible(str(item.text)).strip()
+        for item in (result.content or [])
+    )
+    present = structured is not None or "structured_content" in getattr(
+        result, "model_fields_set", ()
+    )
+    if present and not has_real_text:
         parts.append(json.dumps(structured, ensure_ascii=False, default=str))
     text = strip_invisible("\n".join(parts)).strip() or "(the tool returned nothing)"
-    if len(text) > room:
+    truncated = len(text) > room
+    if truncated:
         text = f"{text[:room]}\n[... {len(text) - room} more characters omitted]"
-    return Rendered(text, bool(getattr(result, "is_error", False)), tuple(omitted))
+    return Rendered(text, bool(getattr(result, "is_error", False)), tuple(omitted), truncated)
 
 
 # ---- resources and prompts --------------------------------------------------------------------------

@@ -49,17 +49,42 @@ def _extra(contract: RouteContract) -> dict[str, Any]:
                 "name": "space",
                 "in": "query",
                 "required": False,
-                "description": "Only the instance owner's personal space. No other query parameters.",
+                "description": "Only the instance owner's personal space. Required with page_context.",
                 "schema": {"type": "string", "const": OWNER_SPACE},
             }
         )
-    if contract.authority == "space":
+    if contract.authority in ("space", "personal", "session"):
+        description = {
+            "personal": "The caller's own personal space from the same page as page_context.",
+            "session": "Original page's space. Required with page_context.",
+            "space": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
+        }[contract.authority]
         parameters.append(
             {
                 "name": "space",
                 "in": "query",
+                "required": contract.authority == "personal",
+                "description": description,
+                "schema": {"type": "string"},
+            }
+        )
+    if contract.authority not in ("node", "public"):
+        parameters.append(
+            {
+                "name": "page_context",
+                "in": "query",
+                "required": contract.authority == "personal",
+                "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+                "schema": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+            }
+        )
+    if contract.handler == "me":
+        parameters.append(
+            {
+                "name": "switch_to",
+                "in": "query",
                 "required": False,
-                "description": "An accessible space ID. Defaults to the caller's personal space.",
+                "description": "Select a new space using the original space and page_context.",
                 "schema": {"type": "string"},
             }
         )
@@ -120,7 +145,9 @@ def router(resolve: Resolver) -> APIRouter:
     result = APIRouter(prefix="/api/v3")
     for contract in ROUTES:
         errors: tuple[int, ...] = (400, 401, 403, 404, 409, 413, 429, 500)
-        if contract.authority == "owner":
+        if contract.authority == "personal" or contract.handler == "mcp_status":
+            errors += (502,)
+        elif contract.authority == "owner":
             errors += (502, 504)
         result.add_api_route(
             contract.path,
@@ -169,6 +196,12 @@ def document() -> dict[str, Any]:
         ),
         routes=router(lambda _name: _schema_only_endpoint).routes,
     )
+    # FastAPI inherits a different HTTP 413 phrase on Python 3.12 and 3.13.
+    # 只统一导出契约的说明，保持响应行为与生成物字段顺序不变。
+    for path in schema["paths"].values():
+        for operation in path.values():
+            if isinstance(operation, dict) and "413" in operation.get("responses", {}):
+                operation["responses"]["413"]["description"] = "Content Too Large"
     components = schema.setdefault("components", {})
     schemas = components.setdefault("schemas", {})
     models: set[type[BaseModel]] = {c.request for c in ROUTES if c.request is not None}

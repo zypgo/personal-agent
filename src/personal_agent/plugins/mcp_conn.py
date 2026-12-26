@@ -38,15 +38,18 @@ import asyncio
 import contextlib
 import logging
 import os
-from collections.abc import AsyncIterator, Awaitable, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass, field
+import re
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
 import httpx2
 import mcp_types as types
 from mcp import Client, StdioServerParameters
+from mcp.client import MCPMessage, NotificationFilter, SendNext
+from mcp.client.auth import OAuthFlowError
 from mcp.client.caching import CacheConfig, CacheMode
 from mcp.client.extension import ClientExtension
 from mcp.client.session import ElicitationFnT, ListRootsFnT, LoggingFnT, SamplingFnT
@@ -59,19 +62,25 @@ from mcp.client.subscriptions import (
     ResourcesListChanged,
     ToolsListChanged,
 )
+from mcp.extensions.skills.client import SkillsClientExtension
+from mcp.extensions.skills.types import EXTENSION_ID as SKILLS_EXTENSION
 from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.shared.exceptions import MCPError
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from personal_agent import __version__
-from personal_agent.plugins.mcp_tasks import TASKS_EXTENSION, cancel_task, follow
-from personal_agent.plugins.mcp_wire import AssumeComplete
+from personal_agent.plugins import mcp_skills, mcp_wire
+from personal_agent.plugins.mcp_tasks import TASKS_EXTENSION, TaskReceipt, cancel_task, follow
+from personal_agent.plugins.mcp_wire import AssumeComplete, SendPermits
+from personal_agent.plugins.mcp_wire import McpOperationError as McpOperationError
+from personal_agent.plugins.mcp_wire import request_guard as request_guard
 
 log = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
 
 MAX_LIST_PAGES = 20
+MAX_COMPLETION_BYTES = 16 * 1024
 CLEANUP_TIMEOUT_S = 10.0
 CLOSE_WAIT_S = 2.0
 """How long a request that heard "Connection closed" waits to learn why the connection ended."""
@@ -114,11 +123,37 @@ def describe_error(exc: BaseException | None, timeout: float) -> str:
     if isinstance(exc, asyncio.CancelledError):
         return f"it did not finish starting within {timeout:g} seconds"
     if isinstance(exc, FileNotFoundError):
-        return f"the program was not found ({exc})"
+        return "the MCP program was not found"
     if isinstance(exc, McpStartError):
         return str(exc)
-    text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
-    return f"{type(exc).__name__}: {text}"[:300]
+    if isinstance(exc, McpOperationError):
+        return exc.code
+    if isinstance(exc, OAuthFlowError):
+        text = str(exc)
+        if text in {
+            "the provider refused authorization",
+            "State parameter mismatch",
+            "configured authorization server not advertised",
+            "authorization server issuer mismatch",
+            "no authorization server metadata was found",
+            "authorization response issuer mismatch",
+            "OAuth scope requires separate authorization",
+            "invalid authorization response",
+            "ambiguous authorization response",
+            "invalid token response",
+            "nothing was pasted",
+        } or re.fullmatch(r"Token exchange failed \(HTTP [1-5][0-9]{2}\)", text):
+            return text
+        if text.startswith("there is no `code=`"):
+            return "no `code=` in the authorization response"
+        if "issuer" in text.lower():
+            return "authorization server issuer mismatch"
+        return "OAuth authorization failed"
+    if isinstance(exc, MCPError):
+        return "MCP request failed"
+    if isinstance(exc, httpx2.HTTPError | OSError):
+        return "MCP transport unavailable"
+    return "MCP operation unavailable"
 
 
 # ---- what a server tells about itself ------------------------------------------------------------
@@ -144,6 +179,12 @@ class ServerFacts:
     subscribe: bool = False
     list_changed: frozenset[str] = frozenset()
     extensions: tuple[str, ...] = ()
+    client_extensions: tuple[str, ...] = ()
+    capabilities_known: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.protocol:
+            object.__setattr__(self, "capabilities_known", False)
 
     @property
     def modern(self) -> bool:
@@ -153,7 +194,19 @@ class ServerFacts:
     @property
     def tasks(self) -> bool:
         """Both sides agreed on the tasks extension.  双方都同意了任务扩展。"""
-        return self.modern and TASKS_EXTENSION in self.extensions
+        return self._agreed(TASKS_EXTENSION)
+
+    @property
+    def skills(self) -> bool:
+        return self.resources and self._agreed(SKILLS_EXTENSION)
+
+    def _agreed(self, extension: str) -> bool:
+        return (
+            self.capabilities_known
+            and self.modern
+            and extension in self.extensions
+            and extension in self.client_extensions
+        )
 
 
 def facts_of(client: Client) -> ServerFacts:
@@ -180,7 +233,21 @@ def facts_of(client: Client) -> ServerFacts:
         subscribe=bool(caps.resources is not None and caps.resources.subscribe),
         list_changed=frozenset(announce),
         extensions=tuple(sorted((caps.extensions or {}).keys())),
+        client_extensions=tuple(sorted(e.identifier for e in client.extensions or ())),
+        capabilities_known=client.mode not in MODERN_PROTOCOL_VERSIONS,
     )
+
+
+@dataclass(frozen=True)
+class CallHooks:
+    require_current: Callable[[], None]
+    progress: Callable[[float, float | None], None] | None = None
+
+
+@dataclass(frozen=True)
+class CompletionPage:
+    values: tuple[str, ...]
+    has_more: bool
 
 
 @dataclass
@@ -195,6 +262,8 @@ class Handlers:
     roots: ListRootsFnT | None = None
     logging: LoggingFnT | None = None
     extensions: list[ClientExtension] = field(default_factory=list)
+    bind_call: Callable[[], CallHooks] | None = None
+    skills: bool = False
 
 
 class Connection(Protocol):
@@ -235,6 +304,14 @@ class Connection(Protocol):
 
     async def cancel_task(self, task_id: str) -> None: ...
 
+    async def complete(
+        self, kind: str, target: str, argument: str, value: str
+    ) -> CompletionPage: ...
+
+    async def list_skills(self, cursor: str | None = None) -> mcp_skills.SkillPage: ...
+
+    async def preview_skill(self, uri: str) -> mcp_skills.SkillPreview: ...
+
     def changes(self) -> set[str]: ...
 
 
@@ -270,7 +347,11 @@ def http_transport(
     timeout_s: float,
     auth: httpx2.Auth | None = None,
 ) -> AbstractAsyncContextManager[Any]:
-    return AssumeComplete(_http_streams(url, headers=headers, timeout_s=timeout_s, auth=auth))
+    permits = SendPermits(auth=auth)
+    return AssumeComplete(
+        _http_streams(url, headers=headers, timeout_s=timeout_s, auth=auth, permits=permits),
+        permits,
+    )
 
 
 @asynccontextmanager
@@ -280,13 +361,14 @@ async def _http_streams(
     headers: dict[str, str] | None,
     timeout_s: float,
     auth: httpx2.Auth | None,
+    permits: SendPermits,
 ) -> AsyncIterator[Any]:
     timeout = httpx2.Timeout(timeout_s, read=max(300.0, timeout_s))
-    async with (
-        create_mcp_http_client(headers=headers, timeout=timeout, auth=auth) as http,
-        streamable_http_client(url, http_client=http) as streams,
-    ):
-        yield streams
+    async with create_mcp_http_client(headers=headers, timeout=timeout, auth=auth) as http:
+        http.event_hooks["request"].append(permits.on_request)
+        http.event_hooks["response"].append(permits.on_response)
+        async with streamable_http_client(url, http_client=http) as streams:
+            yield streams
 
 
 def sse_transport(
@@ -296,6 +378,18 @@ def sse_transport(
     timeout_s: float,
     auth: httpx2.Auth | None = None,
 ) -> AbstractAsyncContextManager[Any]:
+    permits = SendPermits(auth=auth, sse_url=url)
+
+    def factory(
+        headers: dict[str, str] | None = None,
+        timeout: httpx2.Timeout | None = None,
+        auth: httpx2.Auth | None = None,
+    ) -> httpx2.AsyncClient:
+        http = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
+        http.event_hooks["request"].append(permits.on_request)
+        http.event_hooks["response"].append(permits.on_response)
+        return http
+
     return AssumeComplete(
         sse_client(
             url,
@@ -303,7 +397,9 @@ def sse_transport(
             timeout=timeout_s,
             sse_read_timeout=max(300.0, timeout_s),
             auth=auth,
-        )
+            httpx_client_factory=factory,
+        ),
+        permits,
     )
 
 
@@ -338,7 +434,9 @@ class ClientConnection:
         self._target = target
         self._name = name
         self._mode = mode
-        self._handlers = handlers or Handlers()
+        self._handlers = (
+            replace(handlers, extensions=list(handlers.extensions)) if handlers else Handlers()
+        )
         self._connect_timeout_s = connect_timeout_s
         self._call_timeout_s = call_timeout_s
         self._log_level = log_level
@@ -352,6 +450,7 @@ class ClientConnection:
         self._error: BaseException | None = None
         self._ended: BaseException | None = None
         self._changed: set[str] = set()
+        self._skills: mcp_skills.SkillCatalog | None = None
 
     # ---- lifecycle -------------------------------------------------------------------------
     # ---- 生命周期 ----
@@ -391,13 +490,16 @@ class ClientConnection:
                 await asyncio.wait_for(asyncio.shield(task), CLEANUP_TIMEOUT_S)
                 return
             except TimeoutError:
-                log.warning("MCP %s: it did not close in time; cutting it", self._name)
+                log.warning("MCP connection close timed out")
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
     async def _run(self) -> None:
         h = self._handlers
         try:
+            extensions = [e for e in h.extensions if e.identifier != SKILLS_EXTENSION]
+            if h.skills is True:
+                extensions.append(SkillsClientExtension())
             async with Client(
                 self._target,
                 mode=self._mode,
@@ -411,11 +513,14 @@ class ClientConnection:
                 client_info=types.Implementation(
                     name="personal-agent", title="Qixu 栖序", version=__version__
                 ),
-                extensions=h.extensions or None,
+                extensions=extensions or None,
+                middleware=[self._send, NotificationFilter(mcp_wire.filter_progress)],
                 cache=CacheConfig(),
             ) as client:
                 self._client = client
                 self.facts = facts_of(client)
+                if h.skills and self.facts.skills:
+                    self._skills = mcp_skills.SkillCatalog(client)
                 if self._log_level and self.facts.logging and not self.facts.modern:
                     # Older servers take the level as a request; newer ones as a field of each.
                     # 更老的服务器把级别当作一个请求；更新的把它作为每个请求里的一个字段。
@@ -439,14 +544,32 @@ class ClientConnection:
                 self._error = exc
             else:
                 self._ended = exc
-                log.warning("MCP %s: connection ended: %s", self._name, describe_error(exc, 0))
+                log.warning("MCP connection ended")
         finally:
             listener, self._listener = self._listener, None
             if listener is not None:
                 listener.cancel()
                 await asyncio.gather(listener, return_exceptions=True)
             self._client = None
+            self._skills = None
             self._ready.set()
+
+    async def _send(self, message: MCPMessage, call_next: SendNext) -> dict[str, Any]:
+        if message.method.startswith("tasks/") and not self.facts.tasks:
+            raise McpOperationError("unsupported")
+        if message.method.startswith("skills/") and not self.facts.skills:
+            raise McpOperationError("unsupported")
+        result = await mcp_wire.checked_send(
+            message, call_next, managed=self._handlers.bind_call is not None
+        )
+        if (
+            message.method == "tools/call"
+            and result.get("resultType") == "task"
+            and not self.facts.tasks
+        ):
+            raise McpOperationError("unsupported")
+        mcp_skills.validate_reply(message.method, result)
+        return result
 
     # ---- hearing about changes -----------------------------------------------------------------
     # ---- 听到变化 ----
@@ -489,13 +612,13 @@ class ClientConnection:
                 raise
             except ListenNotSupportedError:
                 return
-            except MCPError as exc:
-                log.info("MCP %s: no change stream (%s)", self._name, describe_error(exc, 0))
+            except MCPError:
+                log.info("MCP change stream unavailable")
                 return
-            except Exception as exc:
+            except Exception:
                 if self._stop.is_set():
                     return
-                log.info("MCP %s: change stream lost (%s)", self._name, describe_error(exc, 0))
+                log.info("MCP change stream lost")
             if self._stop.is_set():
                 return
             self._changed |= set(wanted)
@@ -549,50 +672,180 @@ class ClientConnection:
 
     async def list_tools(self, *, fresh: bool = False) -> list[types.Tool]:
         client = self._need()
+        mcp_wire.check_current(required=self._handlers.bind_call is not None)
         mode: CacheMode = "refresh" if fresh else "use"
         found: list[types.Tool] = []
         cursor: str | None = None
+        seen: set[str] = set()
         for _ in range(MAX_LIST_PAGES):
             page = await self._through(client.list_tools(cursor=cursor, cache_mode=mode))
             found.extend(page.tools)
             cursor = page.next_cursor
-            if not cursor:
+            if cursor is None:
                 return found
+            if not cursor or cursor in seen or len(cursor) > 4096:
+                raise McpOperationError("invalid_cursor")
+            seen.add(cursor)
         raise McpStartError(f"it lists tools on more than {MAX_LIST_PAGES} pages")
+
+    @contextmanager
+    def _bound_call(self) -> Iterator[CallHooks]:
+        """Capture the active run once. An old callback cannot find a replacement run."""
+        client = self._need()
+        bind = self._handlers.bind_call
+        try:
+            hooks = bind() if bind is not None else CallHooks(lambda: None)
+        except McpOperationError:
+            raise
+        except Exception as exc:
+            raise McpOperationError(getattr(exc, "code", "stale")) from None
+        if not isinstance(hooks, CallHooks):
+            raise McpOperationError("disabled")
+        active = True
+
+        def check() -> None:
+            if not active or self._client is not client or self._stop.is_set():
+                raise McpOperationError("stale")
+            hooks.require_current()
+
+        try:
+            with request_guard(check):
+                yield CallHooks(check, hooks.progress)
+        finally:
+            active = False
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, limit_s: float
     ) -> types.CallToolResult:
-        return await self._through(
-            self._need().call_tool(name, arguments, read_timeout_seconds=limit_s)
-        )
+        last = -1.0
+
+        async def report(progress: float, total: float | None, message: str | None) -> None:
+            nonlocal last
+            if not mcp_wire.valid_progress(progress, total) or progress < last:
+                return
+            try:
+                hooks.require_current()
+                if hooks.progress is not None:
+                    last = progress
+                    hooks.progress(float(progress), None if total is None else float(total))
+            except Exception:
+                # Progress is optional. Never log or surface the server's message.
+                return
+
+        with self._bound_call() as hooks, mcp_wire.tool_rounds(name, arguments):
+            try:
+                return await self._through(
+                    self._need().call_tool(
+                        name,
+                        arguments,
+                        read_timeout_seconds=limit_s,
+                        progress_callback=report if hooks.progress is not None else None,
+                    )
+                )
+            except TaskReceipt as receipt:
+                return receipt.result
 
     async def list_resources(self, cursor: str | None = None) -> types.ListResourcesResult:
-        return await self._through(self._need().list_resources(cursor=cursor))
+        return await self._through(self._need().list_resources(cursor=cursor, cache_mode="refresh"))
 
     async def list_resource_templates(
         self, cursor: str | None = None
     ) -> types.ListResourceTemplatesResult:
-        return await self._through(self._need().list_resource_templates(cursor=cursor))
+        return await self._through(
+            self._need().list_resource_templates(cursor=cursor, cache_mode="refresh")
+        )
 
     async def read_resource(self, uri: str) -> types.ReadResourceResult:
-        return await self._through(self._need().read_resource(uri))
+        return await self._through(self._need().read_resource(uri, cache_mode="bypass"))
 
     async def list_prompts(self, cursor: str | None = None) -> types.ListPromptsResult:
-        return await self._through(self._need().list_prompts(cursor=cursor))
+        return await self._through(self._need().list_prompts(cursor=cursor, cache_mode="refresh"))
 
     async def get_prompt(
         self, name: str, arguments: dict[str, str] | None = None
     ) -> types.GetPromptResult:
         return await self._through(self._need().get_prompt(name, arguments))
 
-    async def follow_task(self, task_id: str, *, tool: str, wait_s: float) -> types.CallToolResult:
-        return await self._through(
-            follow(self._need().session, task_id, server=self._name, tool=tool, wait_s=wait_s)
+    async def complete(self, kind: str, target: str, argument: str, value: str) -> CompletionPage:
+        mcp_wire.check_current(required=True)
+        facts = self.facts
+        if not (facts.capabilities_known and facts.completions):
+            raise McpOperationError("unsupported")
+        if (
+            kind not in ("prompt", "template")
+            or not target
+            or not argument
+            or not all(isinstance(v, str) for v in (target, argument, value))
+            or len(target) > 4096
+            or len(argument) > 256
+            or len(value) > 1024
+        ):
+            raise McpOperationError("invalid")
+        if (kind == "prompt" and not facts.prompts) or (kind == "template" and not facts.resources):
+            raise McpOperationError("unsupported")
+        ref = (
+            types.PromptReference(name=target)
+            if kind == "prompt"
+            else types.ResourceTemplateReference(uri=target)
         )
+        try:
+            result = await self._through(
+                self._need().complete(ref, {"name": argument, "value": value})
+            )
+            mcp_wire.check_current(required=True)
+            completion = result.completion
+            if len(completion.values) > 100:
+                raise McpOperationError("too_large")
+            values: list[str] = []
+            remaining = MAX_COMPLETION_BYTES
+            for candidate in completion.values:
+                remaining -= len(candidate.encode("utf-8"))
+                if remaining < 0:
+                    break
+                values.append(candidate)
+            more = (
+                bool(completion.has_more)
+                or len(values) < len(completion.values)
+                or (completion.total is not None and completion.total > len(values))
+            )
+            return CompletionPage(tuple(values), more)
+        except McpOperationError:
+            raise
+        except Exception:
+            raise McpOperationError("unavailable") from None
+
+    def _skill_catalog(self) -> mcp_skills.SkillCatalog:
+        mcp_wire.check_current(required=True)
+        if not self._handlers.skills:
+            raise McpOperationError("disabled")
+        if not self.facts.skills or self._skills is None:
+            raise McpOperationError("unsupported")
+        return self._skills
+
+    async def list_skills(self, cursor: str | None = None) -> mcp_skills.SkillPage:
+        return await self._skill_catalog().page(cursor)
+
+    async def preview_skill(self, uri: str) -> mcp_skills.SkillPreview:
+        return await self._skill_catalog().preview(uri)
+
+    async def follow_task(self, task_id: str, *, tool: str, wait_s: float) -> types.CallToolResult:
+        if not self.facts.tasks:
+            raise McpOperationError("unsupported")
+        with self._bound_call():
+            try:
+                return await self._through(
+                    follow(
+                        self._need().session, task_id, server=self._name, tool=tool, wait_s=wait_s
+                    )
+                )
+            except TaskReceipt as receipt:
+                return receipt.result
 
     async def cancel_task(self, task_id: str) -> None:
-        await self._through(cancel_task(self._need().session, task_id))
+        if not self.facts.tasks:
+            raise McpOperationError("unsupported")
+        with self._bound_call():
+            await self._through(cancel_task(self._need().session, task_id))
 
 
 def stdio_params(

@@ -545,13 +545,13 @@ Anthropic 的 always-on 文章说“先安静，再去赢得注意力”，“De
 
 | 依赖 | 用途 | 备注 |
 |------|------|------|
-| `openai-agents` (~=0.24) | agent loop、MCP、Session、RunState | 传递依赖 `openai`、`mcp`、`pydantic`、`httpx` |
+| `openai-agents` (>=0.24,<0.25) | agent loop、MCP、Session、RunState | 锁定 0.24.0，保留现有 1.21 快照格式 |
 | `starlette` + `uvicorn` | Web 渠道 | Starlette 本来就是 SDK 的传递依赖，不再多引入 FastAPI；SSE 用 `StreamingResponse` |
 | `typer`（含 rich）、`click` | CLI | |
 | `croniter` | cron 表达式 | |
 | `python-dotenv` | `.env` | |
 | `pyyaml` | Skills frontmatter | |
-| `mcp` (>=2.3,<3) | MCP 客户端类型和传输 | 随 `openai-agents` 一起装；这里显式声明，因为我们直接用它的类型 |
+| `mcp[skills]` (>=2.4.1,<3) | MCP 客户端、传输与可选技能类型 | `mcp` 和 `mcp-types` 均锁定在 2.4.1，技能审阅默认关闭 |
 | `cryptography` | 读私钥，认出它用哪种算法签名（`private_key_jwt`） | 随 `mcp` 一起装；这里显式声明，因为 `mcp_auth.py` 直接用它 |
 | `tomlkit` | `pa mcp add/remove` 改 `config.toml` 的时候，保留注释和排版 | 只在写配置的时候用；读配置，仍然用标准库 `tomllib` |
 | `qrcode` | 手机登录的二维码 | |
@@ -590,7 +590,7 @@ Anthropic 的 always-on 文章说“先安静，再去赢得注意力”，“De
 
 这一批后续修复和手机连接方面的改动，分别写在 [RELIABILITY.md](RELIABILITY.md) 和 [MOBILE.md](MOBILE.md) 里：多轮审批的 generation（代数）、审批作废的事务、逐次调用的费用账本、能恢复的记忆文件投影、持久的最终失败通知、做梦的全路径审查、压缩的逐次计费和期限、工具原始结果的检索、语音的接收回执、局域网 / Tailscale 配置，以及任务活动视图。
 
-MCP 工具的结果，用单独的 `error` / `untrusted` 元数据传递状态；远端传回的错误文字，仍然可以标成污点（taint）。连接错误的完整原文，只留在给主人看的诊断里，不再自动进入模型被唤醒时的上下文。
+MCP 工具用独立的 `error` 和 `untrusted` 元数据传递状态。连接、调用和关闭失败使用受控错误分类。远端错误、进程输出和原始游标不进入常规终端错误或应用日志。收到长任务回执时，对话侧只使用有归属、可复核的本地引用。进度按具体调用隔离，仅转发数值。
 
 ### 本机监测 GitHub 新 PR，和经过检查的 GitHub 导出（`scripts/pr_watch.py`、`scripts/github_export.py`）
 
@@ -613,7 +613,7 @@ MCP 工具的结果，用单独的 `error` / `untrusted` 元数据传递状态�
 - **网页本身只说 HTTP**：要加密访问，用 `tailscale serve`；`pa doctor` 会提醒。
 - **Webhook 要让 GitHub 访问得到**，就得自己转发这一个端口（`tailscale funnel` / 反向代理）。
 - **只有四种签名方案**：`github`、`gitlab`（令牌）、`standard`（HMAC，`v1`）和 `generic`；不含非对称签名（`v1a`）、Slack、Stripe 的专有格式。
-- **MCP 没接的**：资源订阅（`resources/subscribe`）、Events 和 Skills-over-MCP 两个扩展、企业托管的授权、进度通知、补全、MCP Apps；图片/音频结果，只留一行说明。OAuth 有三种：人在浏览器里登录（没有浏览器的机器贴回地址）、agent 以自己的身份登录（客户端凭据）、不用注册的客户端 ID 文档（见 [MCP.md](MCP.md)）；服务器要的重定向地址 `http://127.0.0.1:端口/callback` 要在它那边登记过，`oauth_port` 要一直不变。企业托管的授权、DPoP、工作负载身份没做。
+- **MCP 范围。** 资源、模板和提示各有独立授权和分页证据。补全需要核对目标与参数。Skills 只允许本人通过命令行确认并预览静态 `SKILL.md`。未接单项资源订阅、Events、MCP Apps、企业托管授权、DPoP 或工作负载身份。图片和音频结果只留文字说明。OAuth、传输和扩展限制见 [MCP](MCP.md)。
 - **没有注册对应的渠道时**，发往它的消息，留在发件箱里（`pa outbox` 可见）；终端的消息，留到下次 `pa chat` 打开。
 - **Telegram 只有私聊**：不支持群、频道、视频、文件（PDF 等）和贴纸——会明说“只能读文字、图片与语音”，不会只回答说明文字。
 - **语音需要 ffmpeg**（Telegram 语音是 Ogg/Opus）；没有，就把原文件发给 API，失败的时候，提示安装。转写按分钟计费，单条受 `max_voice_seconds` 限制，并计入每日预算；音频不保存。

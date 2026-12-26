@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import tzinfo
 from pathlib import Path
@@ -58,6 +58,7 @@ from personal_agent.tools.builtin import register_builtin
 if TYPE_CHECKING:
     from personal_agent.collaboration.runtime import SpaceManager
     from personal_agent.collaboration.store import IdentityStore
+    from personal_agent.core.events import Batch, Event
     from personal_agent.execution.store import ExecutionStore
     from personal_agent.nodes.registry import NodeRegistry
     from personal_agent.obsidian.connector import Connector
@@ -133,6 +134,29 @@ class App:
 
     def __post_init__(self) -> None:
         self.memory_views = MemoryViews(self.db)
+        self.inbox.review_exhausted = self._review_exhausted
+        self.inbox.generation = self.sessions.generation
+        self.inbox.abandon_response = self._abandon_response
+
+    def _abandon_response(self, event: Event) -> None:
+        # Inbox calls this inside the transaction that discards the response.
+        saved = self.approvals.abandoned_run(event)
+        if saved is None:
+            return
+        run = self.runs.get(saved.run_id)
+        if run is None or not run.matches_checkpoint(saved.session_key, saved.meta):
+            return
+        self.approvals.drop_run(run.id)
+        self.runs.finish(run.id, "cancelled", error="approval continuation abandoned")
+        if run.profile == "dream":
+            from personal_agent.harness.dreaming import Dreamer
+
+            Dreamer(self).finish_run(run.id)
+
+    def _review_exhausted(self, batch: Batch) -> bool | Callable[[], None]:
+        from personal_agent.harness.runner import Harness
+
+        return Harness(self).review_exhausted(batch)
 
     def require_actor(
         self,

@@ -328,7 +328,7 @@ async def test_tool_output_is_scrubbed_of_secrets_and_cut_to_size(make_app):
     assert len(out) < 21_000 and "more characters omitted" in out
 
 
-async def test_a_slow_tool_is_abandoned_and_the_model_is_told(make_app):
+async def test_a_timed_out_write_stops_before_another_model_call(make_app):
     model = ScriptedModel([GIT_STATUS, [assistant_message("It timed out.")]])
     app = make_app(
         model,
@@ -336,11 +336,13 @@ async def test_a_slow_tool_is_abandoned_and_the_model_is_told(make_app):
             policy=PolicyConfig(allow=["shell"]), runtime=RuntimeConfig(tool_timeout_s=0.05)
         ),
     )
-    install(app, Spy(), delay=5)
+    spy = install(app, Spy(), delay=5)
     [result] = await ask(app)
 
-    assert result.outcome.status == "completed"
-    assert "did not finish within" in outputs(app)["c1"]
+    assert result.outcome.status == "failed"
+    assert len(model.calls) == 1 and spy.ran("shell") == ["git status --short"]
+    [notice] = app.outbox.recent()
+    assert "核实" in notice.text
     assert app.audit.recent()[0].outcome == "timeout"
 
 

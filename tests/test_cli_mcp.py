@@ -105,7 +105,10 @@ def test_tools_shows_what_will_happen_to_each_tool(wire):
 
 def test_tools_of_a_reviewed_server_say_offered(wire):
     fake = FakeServer(tools=NOTES)
-    wire(config(entry(pin="auto", read_only=["list_*"])), fake)
+    agent = wire(config(entry(pin="auto", read_only=["list_*"])), fake)
+    first = flat(invoke("mcp", "tools", "fake").output)
+    assert "withheld: not reviewed yet" in first and not agent.mcp.pins.count("fake")
+    assert invoke("mcp", "trust", "fake", "--yes").exit_code == 0
     out = flat(invoke("mcp", "tools", "fake").output)
     assert "mcp__fake__list_notes read offered" in out
     assert "mcp__fake__add_note action offered" in out
@@ -114,11 +117,12 @@ def test_tools_of_a_reviewed_server_say_offered(wire):
 
 def test_a_server_that_cannot_start_is_explained_and_not_a_crash(wire):
     fake = FakeServer(tools=NOTES)
-    fake.connect_error = ConnectionRefusedError("refused")
+    fake.connect_error = ConnectionRefusedError("refused private-peer-diagnostic")
     wire(config(entry()), fake)
     result = invoke("mcp", "tools", "fake")
     assert result.exit_code == 1
-    assert "Could not use fake: ConnectionRefusedError: refused" in flat(result.output)
+    assert "Could not use fake" in flat(result.output) and "configuration" in result.output
+    assert "private-peer-diagnostic" not in result.output
 
 
 def test_an_unknown_server_name_is_said_so(wire):
@@ -367,8 +371,8 @@ enabled = false
 
 
 def test_doctor_is_happy_with_a_working_reviewed_server(wire, monkeypatch):
-    app = wire()
     monkeypatch.setenv("DOCS_KEY", "present")
+    app = wire(config(entry("docs", command="python3", env={"KEY": "${DOCS_KEY}"})))
     app.mcp.pins.replace("docs", [{"name": "x", "description": "d", "inputSchema": {}}], by="owner")
     toml = """
 [[mcp.servers]]
@@ -377,7 +381,8 @@ command = "python3"
 env = { KEY = "${DOCS_KEY}" }
 """
     check = doctor_checks(app, toml)["mcp docs"]
-    assert check.status == "ok" and check.detail == "stdio; 1 tool(s) reviewed"
+    assert check.status == "ok"
+    assert check.detail == "stdio; 1 local tool review record(s); connection not probed"
 
 
 def test_editing_a_config_that_is_not_utf8_is_refused_in_words(tmp_path):
@@ -408,7 +413,8 @@ SPEAKS = ServerFacts(
     completions=True,
     logging=True,
     list_changed=frozenset({"tools", "resources"}),
-    extensions=frozenset({"io.modelcontextprotocol/tasks"}),
+    extensions=("io.modelcontextprotocol/tasks",),
+    client_extensions=("io.modelcontextprotocol/tasks",),
 )
 
 
@@ -428,6 +434,8 @@ def test_info_says_which_parts_of_the_protocol_the_server_speaks(wire):
         config(entry(pin="auto", read_only=["*"])),
         speaker(resources=[Resource(uri="n://a", name="a")]),
     )
+    assert "3 listed, 0 offered" in flat(invoke("mcp", "info", "fake").output)
+    assert invoke("mcp", "trust", "fake", "--yes").exit_code == 0
     result = invoke("mcp", "info", "fake")
     out = flat(result.output)
 
@@ -448,6 +456,15 @@ def test_info_shows_what_the_owner_allows_the_server_to_ask(wire):
     assert "questions yes: put to you in chat" in out
     assert "model replies off" in out and "folders none listed" in out
     assert "long-running tasks on" in out
+
+
+def test_info_never_treats_a_server_only_tasks_declaration_as_an_agreement(wire):
+    one_sided = ServerFacts(protocol="2026-07-28", extensions=SPEAKS.extensions)
+    wire(config(entry()), speaker(one_sided))
+    out = flat(invoke("mcp", "info", "fake").output)
+    assert "extensions io.modelcontextprotocol/tasks" in out
+    assert "long-running tasks on" not in out
+    assert "long-running tasks not negotiated" in out
 
 
 def test_info_follows_the_owners_settings_not_the_servers_wishes(wire):
@@ -549,7 +566,10 @@ def test_prompts_lists_the_templates_and_how_to_fill_one_in(wire):
 
 
 def test_a_prompt_is_filled_in_with_the_arguments_given(wire):
-    greet = Prompt(name="greet", arguments=[PromptArgument(name="who", required=True)])
+    greet = Prompt(
+        name="greet",
+        arguments=[PromptArgument(name="who", required=True), PromptArgument(name="mood")],
+    )
     served = speaker(prompts=[greet])
     asked: list = []
 
@@ -670,7 +690,7 @@ def test_logging_out_forgets_the_sign_in(wire):
     file = app.mcp.auth_file("cloud")
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('{"tokens": {"access_token": "a", "token_type": "Bearer"}}')
-    assert "signed in" in flat(invoke("mcp", "list").output)
+    assert "stored locally, unverified" in flat(invoke("mcp", "list").output)
 
     result = invoke("mcp", "logout", "cloud")
     assert result.exit_code == 0 and "Forgot the sign-in to cloud." in flat(result.output)
@@ -700,7 +720,17 @@ def test_logging_in_to_an_unknown_server_says_so(wire):
 # ---- doctor, with OAuth ------------------------------------------------------------------------------
 # ---- 医生，带 OAuth ----
 def test_doctor_asks_for_a_sign_in_that_has_not_been_made_and_is_happy_once_it_is(wire):
-    app = wire()
+    app = wire(
+        config(
+            entry(
+                "cloud",
+                transport="http",
+                command=None,
+                url="https://cloud.example.com/mcp",
+                auth="oauth",
+            )
+        )
+    )
     app.mcp.pins.replace(
         "cloud", [{"name": "x", "description": "d", "inputSchema": {}}], by="owner"
     )
@@ -719,4 +749,8 @@ auth = "oauth"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('{"tokens": {"access_token": "a", "token_type": "Bearer"}}')
     after = doctor_checks(app, toml)["mcp cloud"]
-    assert after.status == "ok" and after.detail == "http; 1 tool(s) reviewed; signed in"
+    assert after.status == "ok"
+    assert after.detail == (
+        "http; 1 local tool review record(s); credentials stored locally, unverified; "
+        "connection not probed"
+    )

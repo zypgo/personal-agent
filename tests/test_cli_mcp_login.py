@@ -86,7 +86,7 @@ def test_login_opens_the_browser_signs_in_and_keeps_the_token_to_the_owner_alone
         assert address in result.output.replace("\n", "")  # the owner could have opened it by hand
         file = app.mcp.auth_file("cloud")
         assert mode(file) == 0o600 and mode(file.parent) == 0o700
-        assert "signed in" in flat(invoke("mcp", "list").output)
+        assert "stored locally, unverified" in flat(invoke("mcp", "list").output)
 
 
 def test_login_with_no_browser_only_prints_the_address(wire, monkeypatch):
@@ -122,7 +122,7 @@ def test_logging_in_again_while_signed_in_just_checks_and_says_how_to_change_acc
         out = flat(again.output)
 
         assert again.exit_code == 0, again.output
-        assert "Already signed in to cloud; checking that it still works" in out
+        assert "Stored sign-in for cloud. Checking the server" in out
         assert "The sign-in you had still works" in out and "pa mcp logout cloud" in out
         assert len(browser()) == 1  # the owner was not sent to the browser a second time
 
@@ -158,7 +158,7 @@ def test_after_login_the_server_works_without_the_owner_being_there(wire, browse
 
         assert result.exit_code == 0, result.output
         assert "mcp__cloud__whoami" in flat(result.output)
-        assert "sign-in signed in" in flat(info.output)
+        assert "sign-in stored locally, unverified" in flat(info.output)
         assert len(browser()) == 1
 
 
@@ -173,7 +173,8 @@ def test_a_provider_that_refuses_is_reported_and_nothing_is_kept(wire, monkeypat
             result = invoke("mcp", "login", "cloud")
         out = flat(result.output)
         assert result.exit_code == 1
-        assert "Could not sign in:" in out and "the provider refused: No" in out
+        assert "Could not sign in:" in out and "The provider refused sign-in" in out
+        assert "refused: No" not in out and "error_description" not in out
         # What was registered stays (so the next try need not register again); no token does.
         # 注册过的留着（这样下次不必再注册）；令牌一个也没有留。
         assert not app.mcp.signed_in("cloud")

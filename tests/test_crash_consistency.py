@@ -136,24 +136,69 @@ def fetched(world: World, app: App, deaths: int) -> None:
 
 
 def ran_once_with_approval(world: World, app: App, deaths: int) -> None:
-    assert world.channel.texts("message") == ["Done."]
     ran = world.spy.ran("shell")
     assert len(ran) <= 1, f"an approved action ran {len(ran)} times"
-    if ran:
-        assert world.channel.texts("approval_request"), (
-            "it ran, but the owner never saw the request"
-        )
+    approvals = app.approvals.recent()
+    if not approvals:
+        # The SDK saved its call just before the request for permission was
+        # committed. There was never a permit or an execution claim.
+        # SDK 已写下调用，但审批请求尚未提交。没有批准，也从未占用执行。
+        decisions = app.audit.recent(tool="shell")
+        assert deaths and decisions and not ran and not world.channel.texts("approval_request")
+        assert all(row.verdict == "ask" and row.outcome is None for row in decisions)
+        assert [
+            item["output"]
+            for item in app.sessions.items("main")
+            if item.get("type") == "function_call_output"
+        ] == [INTERRUPTED_RESULT]
+        assert any(item.get("output") == INTERRUPTED_RESULT for item in world.model_inputs[-1])
+        assert world.channel.texts("message") == ["Done."] and not world.channel.texts("notice")
         return
-    # A crash around the moment of execution: the action was never started, or it is unknown. Either
-    # way the model must have been told, so that it can check and ask again.
-    # 执行那一刻前后的一次崩溃：动作从未开始，或者不知道。不管哪一种，都必须告诉了模型，这样它才能去
-    # 检查，并再问一次。
-    outputs = [
-        item["output"]
-        for item in app.sessions.items("main")
-        if item.get("type") == "function_call_output"
-    ]
-    assert any(INTERRUPTED_RESULT in text for text in outputs), "the model was not told"
+    [approval] = approvals
+    assert approval.status == "approved"
+    assert (approval.tool, approval.call_id, approval.decided_by) == ("shell", "c1", "owner")
+    assert any(
+        sent.kind == "approval_request" and approval.id in sent.payload["approval_ids"]
+        for sent in world.channel.sent
+    ), "the owner never saw the request"
+    [call] = app.audit.recent(run_id=approval.run_id, tool="shell")
+    assert call.call_id == approval.call_id and call.verdict == "ask"
+    run = app.runs.get(approval.run_id)
+    assert run is not None
+    [result] = app.db.query(
+        """SELECT json_extract(item,'$.output') FROM session_events
+           WHERE session_key='main' AND run_id=? AND kind='item'
+             AND json_extract(item,'$.type')='function_call_output'
+             AND json_extract(item,'$.call_id')=?""",
+        (run.id, approval.call_id),
+    )
+    stops = app.db.query(
+        """SELECT reason FROM audit WHERE run_id=? AND call_id IS NULL
+           AND layer='verification' AND outcome='verify'""",
+        (run.id,),
+    )
+    if result[0] != INTERRUPTED_RESULT:
+        assert ran == ["ls"] and call.outcome == "ok" and result[0] == "ran: ls"
+        assert run.status == "completed" and not stops and not world.channel.texts("notice")
+        assert world.channel.texts("message") == ["Done."]
+        return
+
+    # A crash just after the committed claim, or after a return but before the
+    # result was durable. A repair placeholder is never a success to summarize.
+    # 只占用或工具刚返回而结果尚未持久化。中断占位不能据以宣告成功。
+    assert deaths and run.status == "failed" and run.error == "tool outcome needs verification"
+    [stop] = stops
+    if ran:
+        assert (ran, call.outcome, stop[0]) == (["ls"], "ok", "receipt_missing")
+    else:
+        assert (call.outcome, stop[0]) == ("interrupted", "effect_unknown")
+    assert run.requests == 1
+    assert not any(
+        item.get("type") == "function_call_output" for turn in world.model_inputs for item in turn
+    )
+    assert not world.channel.texts("message")
+    [notice] = world.channel.texts("notice")
+    assert "已停止" in notice and "核实" in notice and "Done." not in notice
 
 
 def never_ran(world: World, app: App, deaths: int) -> None:

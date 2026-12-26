@@ -17,9 +17,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
+import threading
 import time
-from collections import Counter
-from collections.abc import Iterator
+from collections import Counter, deque
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from personal_agent.security.redact import known_secret_values, redact
@@ -31,6 +33,17 @@ Event = dict[str, Any]
 
 MAX_DRAFT_CHARS = 32_000
 MAX_DRAFTS = 16
+_PROGRESS_INTERVAL = 0.25
+_MAX_PROGRESS_CALLS = 32
+
+
+def _number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
 
 
 def preview_text(text: str, *, settled: bool = False) -> str:
@@ -114,10 +127,112 @@ class LiveBus:
         self._drafts: dict[str, Event] = {}
         self._draft_text: dict[str, str] = {}
         self._draft_channels: dict[str, str] = {}
+        self._draft_guards: dict[str, Callable[[], None] | None] = {}
         self._draft_revision = 0
         self._draft_notified_at = 0.0
+        self._progress_lock = threading.Lock()
+        self._progress: dict[tuple[str, object], dict[str, float]] = {}
+        self._ended: deque[tuple[str, object]] = deque(maxlen=128)
+        self._progress_overflow = False
+        self._progress_due = 0.0
+        self._progress_pending: object | None = None
 
-    def response_started(self, run_id: str, *, channel: str = "web") -> None:
+    def mcp_progress(
+        self, run_id: str, call_key: object, progress: float, total: float | None = None
+    ) -> None:
+        """Only the hub can bind a callback to an authorized invocation.
+
+        只接收 Hub 绑定到单次调用的数值。浏览器须另核本轮身份，不能靠事件取值。
+        """
+        if not run_id or call_key is None or not _number(progress):
+            return
+        if total is not None and (not _number(total) or total <= 0 or progress > total):
+            return
+        key = (run_id, call_key)
+        value = {"progress": progress}
+        if total is not None:
+            value["total"] = total
+        with self._progress_lock:
+            if self._progress_overflow or key in self._ended:
+                return
+            old = self._progress.get(key)
+            if old and (progress < old["progress"] or old == value):
+                return
+            count = len(self._progress)
+            if old is None and count >= _MAX_PROGRESS_CALLS:
+                # Dropping one candidate could make an ambiguous stream appear unique.
+                # 不丢弃单个候选，以免把重叠调用误判成唯一。等工作全部结束再恢复。
+                self._progress_overflow = True
+                self._progress.clear()
+                return
+            self._progress[key] = value
+            if count == 1 or len(self._progress) == 1:
+                self._notify_progress(immediate=old is None)
+
+    def mcp_progress_end(self, run_id: str, call_key: object) -> None:
+        """Invalidate this call even if it ended before its first notification."""
+        key = (run_id, call_key)
+        with self._progress_lock:
+            if key not in self._ended:
+                self._ended.append(key)
+            if self._progress.pop(key, None) is not None and len(self._progress) <= 1:
+                self._notify_progress(immediate=True)
+
+    def mcp_progress_run(self) -> str | None:
+        """Private lookup for the SSE authorization check. Never send this key."""
+        with self._progress_lock:
+            return next(iter(self._progress))[0] if len(self._progress) == 1 else None
+
+    def mcp_progress_snapshot(self, run_id: str) -> dict[str, float] | None:
+        with self._progress_lock:
+            if len(self._progress) != 1:
+                return None
+            (current, _), value = next(iter(self._progress.items()))
+            return value.copy() if current == run_id else None
+
+    def _notify_progress(self, *, immediate: bool) -> None:
+        """Under the progress lock, coalesce bursts without a polling task.
+
+        只提醒变更时已订阅的浏览器。新调用和清除立即送达，旧计时器不得重放。
+        """
+        now = time.monotonic()
+        if immediate or now >= self._progress_due:
+            self._progress_pending = None
+            self._progress_due = now + _PROGRESS_INTERVAL
+            self.publish({"type": "mcp_progress"})
+            return
+        if self._progress_pending is not None or not self._subscriptions:
+            return
+        ticket = object()
+        self._progress_pending = ticket
+        subscribers = list(self._subscriptions)
+
+        def flush() -> None:
+            with self._progress_lock:
+                if self._progress_pending is not ticket:
+                    return
+                self._progress_pending = None
+                self._progress_due = time.monotonic() + _PROGRESS_INTERVAL
+                for sub in subscribers:
+                    if sub in self._subscriptions:
+                        self._send(sub, {"type": "mcp_progress"})
+
+        for listener in subscribers:
+            loop = listener._loop
+            try:
+                loop.call_soon_threadsafe(loop.call_later, self._progress_due - now, flush)
+                return
+            except RuntimeError:
+                self._remove(listener)
+        self._progress_pending = None
+
+    def response_started(
+        self,
+        run_id: str,
+        *,
+        channel: str = "web",
+        authorize: Callable[[], None] | None = None,
+    ) -> None:
         """Start or replace one model attempt's preview. Never used for background work.
 
         开始或替换一次模型尝试的预览。绝不用于后台工作。
@@ -126,6 +241,7 @@ class LiveBus:
             return
         self._draft_text[run_id] = ""
         self._draft_channels[run_id] = channel
+        self._draft_guards[run_id] = authorize
         self._draft_revision += 1
         self._drafts[run_id] = {"run_id": run_id, "sequence": self._draft_revision, "text": ""}
         self.publish({"type": "drafts"})
@@ -161,6 +277,7 @@ class LiveBus:
         """
         self._draft_text.pop(run_id, None)
         self._draft_channels.pop(run_id, None)
+        self._draft_guards.pop(run_id, None)
         if self._drafts.pop(run_id, None) is not None:
             self.publish({"type": "drafts"})
 
@@ -169,11 +286,23 @@ class LiveBus:
 
         给新连上的浏览器看的当前安全预览。不是持久的对话记录。
         """
-        return [
-            dict(value)
-            for run_id, value in self._drafts.items()
-            if self._draft_channels.get(run_id) == channel
-        ]
+        visible = []
+        for run_id, value in list(self._drafts.items()):
+            if self._draft_channels.get(run_id) != channel:
+                continue
+            # A sleeping model may not produce another delta after revocation or /new.
+            # 模型暂停时也可能撤权或重开对话。只撤下这一代预览，不改变运行状态。
+            guard = self._draft_guards.get(run_id)
+            if guard is not None:
+                try:
+                    guard()
+                except (Exception, asyncio.CancelledError):
+                    if self._drafts.get(run_id) is value:
+                        self.response_finished(run_id)
+                    continue
+            if self._drafts.get(run_id) is value:
+                visible.append(dict(value))
+        return visible
 
     def subscribe(self, maxsize: int = 64) -> Subscription:
         """Listen for events. Call it from inside the event loop that will read them.
@@ -200,11 +329,14 @@ class LiveBus:
         通知每一个监听者。在任何线程里调用都安全；从不阻塞，也从不抛出异常。
         """
         for sub in list(self._subscriptions):
-            try:
-                sub._loop.call_soon_threadsafe(sub._deliver, event)
-            # 那个循环已经结束：没有人在听了
-            except RuntimeError:  # that loop has ended: nobody is listening any more
-                self._remove(sub)
+            self._send(sub, event)
+
+    def _send(self, sub: Subscription, event: Event) -> None:
+        try:
+            sub._loop.call_soon_threadsafe(sub._deliver, event)
+        # 那个循环已经结束：没有人在听了
+        except RuntimeError:  # that loop has ended: nobody is listening any more
+            self._remove(sub)
 
     # ---- "the agent is working" -------------------------------------------------------
     # ---- “agent 正在工作” ----
@@ -230,6 +362,13 @@ class LiveBus:
             self._busy[session] -= 1
             if self._busy[session] <= 0:
                 del self._busy[session]
+            if not self.busy:
+                with self._progress_lock:
+                    self._progress_overflow = False
+                    if self._progress:
+                        self._ended.extend(self._progress)
+                        self._progress.clear()
+                        self._notify_progress(immediate=True)
             self.publish(
                 {"type": "activity", "working": self.busy, "channel": channel, "tool": None}
             )
@@ -239,4 +378,6 @@ class LiveBus:
 
         agent 刚刚开始用的是哪个工具（只给名字：参数里可能有私人数据）。
         """
+        if name == "mcp_hub" or name.startswith(("mcp__", "mcp:")):
+            name = "mcp"
         self.publish({"type": "activity", "working": True, "tool": name})

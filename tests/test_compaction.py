@@ -644,9 +644,11 @@ async def test_one_long_task_with_nothing_before_it_is_left_alone(make_app):
 async def test_an_old_summary_counts_as_part_of_the_conversation_when_judging_the_gain(make_app):
     app = make_app(ScriptedModel([[assistant_message("ok")]]), config=config())
     writer = app.summarizer = FakeSummarizer()
+    (prefix,) = app.sessions.append("main", [user("covered by the old notes")])
     seed(app)  # about 3000 tokens to summarise / 大约 3000 个令牌要总结
     # 20000 个令牌的笔记
-    app.sessions.add_compaction("main", "S" * 80_000, covers_up_to_id=0)  # 20000 tokens of notes
+    app.sessions.add_compaction("main", "S" * 80_000, covers_up_to_id=prefix)
+    assert app.sessions.epoch("main") == prefix
 
     await wake(app)
 
@@ -657,9 +659,11 @@ async def test_an_old_summary_counts_as_part_of_the_conversation_when_judging_th
 async def test_an_old_summary_counts_towards_when_the_conversation_is_long_enough(make_app):
     app = make_app(ScriptedModel([[assistant_message("ok")]]), config=config())
     writer = app.summarizer = FakeSummarizer()
+    (prefix,) = app.sessions.append("main", [user("covered by the old notes")])
     seed(app, turns=5, size=620)
     notes = "N" * 2_400  # about 600 tokens / 大约 600 个令牌
-    app.sessions.add_compaction("main", notes, covers_up_to_id=0)
+    app.sessions.add_compaction("main", notes, covers_up_to_id=prefix)
+    assert app.sessions.epoch("main") == prefix
     items = sum(item_tokens(item) for _, item in app.sessions.visible("main"))
     # 只有加上笔记，才够长
     assert items < 2_000 <= items + estimate_tokens(notes)  # long enough only with the notes

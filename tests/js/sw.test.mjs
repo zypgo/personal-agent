@@ -142,6 +142,28 @@ test("only Obsidian's two public files are kept, never source state, queries or 
   for (const asset of kept) assert.equal((await ask(worker, asset).answer).status, 200);
 });
 
+test("memory caches only public modules and style, never a personal request", async () => {
+  const worker = boot();
+  await lifecycle(worker, "install");
+  const cache = worker.caches.get("pa-shell-v1");
+  const files = [...cache.keys()].filter(url => url.includes("memory")).sort();
+  assert.deepEqual(files, [ORIGIN + "/static/chat-memory.js", ORIGIN + "/static/memory.css", ORIGIN + "/static/memory.js"]);
+  for (const online of [true, false]) {
+    worker.state.online = online;
+    for (const path of ["/api/v3/memory", "/api/v3/memory/query", "/api/v3/memory/write", "/%61pi/v3/memory"]) {
+      for (const method of ["POST", "GET"]) {
+        assert.equal(ask(worker, path, { method }).answer, null);
+        assert.equal(ask(worker, path + "?space=personal-fixture", { method }).answer, null);
+      }
+    }
+  }
+  assert.deepEqual(worker.state.fetched, []);
+  assert.deepEqual(worker.state.written, []);
+  for (const file of files) assert.equal((await ask(worker, file).answer).status, 200);
+  assert.equal((await ask(worker, "/static/memory.css?v=v1").answer).status, 200);
+  assert.equal((await ask(worker, "/static/memory.js?space=private").answer).status, 503);
+});
+
 test("scoped pages and unrecognized queries never enter cache keys or replace public files", async () => {
   const worker = boot();
   await lifecycle(worker, "install");

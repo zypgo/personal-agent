@@ -18,11 +18,14 @@ import logging
 import os
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from personal_agent.collaboration.models import AccessDenied
 from personal_agent.core.events import Batch, Event, Kind, Trust
+from personal_agent.core.sessions import SessionChanged
 from personal_agent.harness.dreaming import Dreamer, is_dream
-from personal_agent.harness.errors import Failure, classify
+from personal_agent.harness.errors import Failure, RunFailure, VerificationPending, classify
+from personal_agent.harness.runctx import RunContext
 from personal_agent.harness.runner import Harness, RunOutcome
 
 if TYPE_CHECKING:
@@ -74,12 +77,13 @@ class Worker:
         `on_failure="drop"` 给那种自己会显示错误、不希望消息在主人背后被重试的交互式调用方用。
         """
         app = self.app
-        batch = app.inbox.claim(self.owner, session_key=session_key)
+        # A refunded attempt may be reclaimed by this worker at the same clock tick.
+        batch = app.inbox.claim(f"{self.owner}:{uuid.uuid4().hex}", session_key=session_key)
         self._settle_dead()
         if batch is None:
             return None
         # 从领取到这里之间，没有任何 await
-        with app.inbox.holding(batch):  # nothing awaits between the claim and here
+        with app.inbox.holding(batch, worker=asyncio.current_task()):
             return await self._process(batch, on_failure)
 
     async def _process(self, batch: Batch, on_failure: OnFailure) -> WorkResult:
@@ -97,27 +101,43 @@ class Worker:
             raise
         except Exception as exc:
             failure = classify(exc)
-            if on_failure == "drop":
-                app.inbox.discard(batch, failure.summary)
-            else:
-                app.inbox.fail(
-                    batch,
-                    failure.summary,
-                    environmental=failure.environmental,
-                    retry_in=failure.retry_in or None,
+            with app.db.tx():
+                if not app.inbox.owns(batch):
+                    batch.lost = True
+                    return WorkResult(batch)
+                target = (
+                    app.inbox.failed_part(batch, exc.event_ids)
+                    if isinstance(exc, RunFailure) and exc.event_ids
+                    else batch
                 )
+                if on_failure == "drop":
+                    app.inbox.discard(target, failure.summary)
+                elif isinstance(exc, VerificationPending):
+                    app.inbox.fail(target, failure.summary, verification_pending=True)
+                else:
+                    retrying = app.inbox.fail(
+                        target,
+                        failure.summary,
+                        environmental=failure.environmental,
+                        retry_in=failure.retry_in or None,
+                    )
+                    if retrying:
+                        self._tell_owner_about_failure(
+                            Batch(batch.session_key, batch.owner, retrying, batch.lease_expires_at),
+                            failure,
+                        )
+            if on_failure != "drop":
                 self._settle_dead()
-                if any(
-                    row and row["status"] != "dead"
-                    for row in (app.inbox.get(event_id) for event_id in batch.ids)
-                ):
-                    self._tell_owner_about_failure(batch, failure)
             return WorkResult(batch, failure=failure)
         finally:
             beat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await beat
-        app.inbox.complete(batch)
+        with app.db.tx():
+            if not app.inbox.owns(batch):
+                batch.lost = True
+                return WorkResult(batch)
+            app.inbox.complete(batch)
         return WorkResult(batch, outcome=outcome)
 
     async def _run(self, batch: Batch) -> RunOutcome:
@@ -174,6 +194,7 @@ class Worker:
         text: str,
         dedupe: str,
         interactive: bool = False,
+        authority: dict[str, Any] | None = None,
     ) -> None:
         self.app.outbox.enqueue(
             session_key=session_key,
@@ -182,7 +203,14 @@ class Worker:
             text=text,
             kind="notice",
             dedupe_key=dedupe,
-            extra={"interactive": interactive},
+            extra={
+                "interactive": interactive,
+                **{
+                    k: v
+                    for k, v in (authority or {}).items()
+                    if k in {"principal_id", "actor_id", "membership_version", "principal_version"}
+                },
+            },
         )
 
     def _tell_owner_about_failure(self, batch: Batch, failure: Failure) -> None:
@@ -206,6 +234,7 @@ class Worker:
                 session_key=batch.session_key,
                 text=hint,
                 dedupe=f"{failure.notice_key}:{day}",
+                authority=batch.events[-1].payload,
                 interactive=origin.interactive,
             )
             return
@@ -217,6 +246,7 @@ class Worker:
             session_key=batch.session_key,
             text=f"{hint}我会自动再试一次。",
             dedupe=f"fail:{batch.ids[0]}",
+            authority=batch.events[-1].payload,
             interactive=True,
         )
 
@@ -224,6 +254,8 @@ class Worker:
         app = self.app
         day = int(app.clock.now() // 86400)
         for event in dead:
+            if not self.harness.event_authorized(event):
+                continue
             if event.kind == Kind.APPROVAL_RESPONSE:
                 self._abandon_resume(event)
             elif event.kind == Kind.MESSAGE and event.trust is Trust.OWNER:
@@ -233,6 +265,7 @@ class Worker:
                     session_key=event.session_key,
                     text="这条消息我没能处理，只好放弃了。请再发一次。",
                     dedupe=f"dead:{event.id}",
+                    authority=event.payload,
                     interactive=True,
                 )
             elif is_dream(event):
@@ -274,26 +307,31 @@ class Worker:
         """
         app = self.app
         run_id = str(event.payload.get("run_id") or "")
-        saved = app.approvals.load_run(run_id)
-        if saved is None or not saved.accepts(event):
+        saved = app.approvals.abandoned_run(event)
+        if saved is None:
+            return
+        try:
+            ctx = RunContext.from_meta(app, run_id, event.session_key, saved.meta)
+            ctx.require_authorized()
+        except (AccessDenied, SessionChanged):
+            # This notice may have survived a restart. Retire only the old checkpoint.
+            app.approvals.drop_run(run_id)
+            app.runs.finish(run_id, "cancelled", error="stale approval")
+            if saved.meta.get("profile") == "dream":
+                Dreamer(app).finish_run(run_id)
             return
         app.approvals.drop_run(run_id)
         app.runs.finish(run_id, "failed", error="could not resume after the approval")
-        run = app.runs.get(run_id)
-        if run is not None and run.profile == "dream":
+        if ctx.profile == "dream":
             Dreamer(app).finish_run(run_id, notify_interrupted=True)
-        channel = app.notify_channel()
-        recipient = None
-        origin = saved.meta.get("origin") or {}
-        channel = origin.get("channel") or channel
-        recipient = origin.get("recipient")
         self._notice(
-            channel=channel,
-            recipient=recipient,
+            channel=ctx.origin.channel if saved.meta.get("origin") else app.notify_channel(),
+            recipient=ctx.origin.recipient,
             session_key=event.session_key,
             text=(
                 "你确认之后，这件事没能接着做下去，我已经放弃它"
-                f"（运行 {run.id if run else run_id}）。如果还需要，请再说一次。"
+                f"（运行 {run_id}）。请先核实已批准操作的实际结果。"
             ),
             dedupe=f"dead-resume:{run_id}",
+            authority=ctx.authority(),
         )

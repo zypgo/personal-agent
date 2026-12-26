@@ -53,6 +53,22 @@ _C0 = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
+class WebMessageProof:
+    """Internal evidence, never a browser-provided field or part of the transcript.
+
+    Verify both login and conversation generation. Only personal chats have a preference
+    reader and the version must still match at enqueue.
+    复验登录与会话代次。仅个人空间有偏好读取器，入队时再次比对版本。
+    """
+
+    session_id: int
+    generation: int
+    verify: Callable[[], None]
+    current_version: Callable[[], int | None] | None = None
+    recall_version: int | None = None
+
+
+@dataclass(frozen=True)
 class Upload:
     """A file that came with a message.  随消息一起来的一个文件。"""
 
@@ -117,6 +133,7 @@ class Ingress:
         membership_version: int | None = None,
         principal_version: int | None = None,
         client_request_id: str | None = None,
+        web_proof: WebMessageProof | None = None,
     ) -> Accepted:
         """A message from the owner on `channel`. `recipient` is how that channel addresses the
         owner (a Telegram chat id); the answer is sent back to it.
@@ -136,6 +153,16 @@ class Ingress:
         authority: dict[str, Any] = {"principal_id": actor, **app.actor_snapshot(actor)}
         if client_request_id:
             authority["client_request_id"] = client_request_id
+
+        def authorize_input() -> None:
+            app.require_actor(
+                actor,
+                version=authority.get("membership_version"),
+                principal_version=authority.get("principal_version"),
+            )
+            if web_proof is not None:
+                web_proof.verify()
+
         body = clean_text(text)
         if len(body) > MAX_TEXT_CHARS:
             return Accepted(
@@ -164,9 +191,21 @@ class Ingress:
             cached: str | None = None
             if external_id is not None:
                 receipt_key = (channel, external_id)
+                # An unfinished transcription belongs to the device and conversation which
+                # requested it. A reset must never move cached words into a new conversation.
+                # 未入队的转写只能由原设备在原会话续接，重开对话后不沿用缓存文字。
+                context = {}
+                if web_proof is not None:
+                    context["web"] = [
+                        web_proof.session_id,
+                        web_proof.generation,
+                        authority.get("membership_version"),
+                        authority.get("principal_version"),
+                    ]
                 fingerprint = hashlib.sha256(
                     json.dumps(
                         {
+                            **context,
                             "voice": hashlib.sha256(voice.data).hexdigest(),
                             "mime": voice.mime,
                             "duration": voice.duration_s,
@@ -215,13 +254,10 @@ class Ingress:
                 else await self._transcribe(
                     voice,
                     receipt_key=receipt_key,
-                    authorize=lambda: app.require_actor(
-                        actor,
-                        version=authority.get("membership_version"),
-                        principal_version=authority.get("principal_version"),
-                    ),
+                    authorize=authorize_input,
                 )
             )
+            authorize_input()
             if isinstance(heard, Accepted):
                 return heard
             body = f"{body}\n\n{heard}".strip() if body else heard
@@ -234,13 +270,6 @@ class Ingress:
         if not body and not attachments:
             return Accepted("rejected", reply="That message is empty.")
 
-        # Transcription can await a remote service; check again before committing any input.
-        # 转写可能要等一个远程服务；在提交任何输入之前，再检查一次。
-        app.require_actor(
-            actor,
-            version=authority.get("membership_version"),
-            principal_version=authority.get("principal_version"),
-        )
         payload: dict[str, Any] = {
             "text": "" if forwarded else body,
             "recipient": recipient,
@@ -255,6 +284,30 @@ class Ingress:
         if reply_to:
             payload["reply_to"] = clean_text(reply_to)[:MAX_QUOTE_CHARS]
         with app.db.tx():
+            authorize_input()
+            if (
+                web_proof is not None
+                and web_proof.current_version is not None
+                and channel == "web"
+                and principal_id == app.space_owner_id
+                and client_request_id
+                and body
+                and not forwarded
+                and not reply_to
+                and not attachments
+                and not spoken
+                and not recipient
+            ):
+                version = web_proof.recall_version
+                if version is not None and web_proof.current_version() != version:
+                    version = None
+                payload.update(
+                    web_session_id=web_proof.session_id,
+                    skip_memory=version is None,
+                    session_generation=web_proof.generation,
+                )
+                if version is not None:
+                    payload["recall_version"] = version
             added = app.inbox.add(
                 NewEvent(
                     source=channel,

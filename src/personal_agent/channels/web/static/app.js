@@ -16,6 +16,7 @@ import { createAssistantCards, createAssistantWelcome, createChatAssignments } f
 import { createChatLayout, createConversationSearch, recentQuestions } from "./chat-layout.js";
 import { applyProductTheme, createAgentMark, createProductIcon, createProductShell } from "./product-shell.js";
 import { activityLabel, connectionLabel, toolLabel, toolProgress } from "./activity.js";
+import { taskLocale } from "./task-model.js";
 import { audioDuration } from "./audio-metadata.js";
 import {
   clockTime,
@@ -36,6 +37,18 @@ import { Store } from "./store.js";
 const PAGE_VERSION = new URL(import.meta.url).searchParams.get("v") ?? "";
 const STICK_PX = 56;
 const composing = event => event.isComposing || event.keyCode === 229;
+// A path such as /reports or an unknown slash word is still a direct message.
+// 只有本地快捷操作和服务端命令例外，路径等以斜线起头的正文仍然可以跳过记忆。
+function assignmentShortcut(value) {
+  const text = value.trim();
+  const prefix = /^\/(single|swarm)(?:\s+([\s\S]*))?$/i.exec(text);
+  if (prefix) return { kind: prefix[1].toLowerCase(), text: prefix[2] || "" };
+  const suffix = /\s+\/(single|swarm)$/i.exec(text);
+  return suffix ? { kind: suffix[1].toLowerCase(), text: text.slice(0, suffix.index) } : null;
+}
+const chatCommand = text => Boolean(assignmentShortcut(text)) ||
+  /^\/(?:help|start|new|status|approvals|approve|deny)(?:@[\p{L}\p{N}_]+)?(?:\s|$)/iu.test(text.trimStart());
+const chatMarker = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 const KEPT_NOTHING =
   "配对已完成，但浏览器没有保留登录状态。请允许此网站使用 Cookie，并确认使用的是同一个访问地址。";
 const INCOMPLETE_PAIRING = "配对链接不完整，或不是当前助理的链接。请重新复制完整链接或代码。";
@@ -216,14 +229,21 @@ async function startOnce(notice = "", { paired = false, code: suppliedCode = "" 
   await showChat(problem ? `当前设备已有登录。${problem} 请在菜单中核对当前账号。` : "");
 }
 
-/**
- * The code in the address (`#pair=...`), taken out of the address bar and history at once.
- *
- * 地址里的配对码（`#pair=...`），立刻从地址栏和历史记录里取走。
- */
+// API checks never belong to a navigation, including a pasted URL.
+// 即使地址是粘贴来的，也不把接口校验值留在导航记录里。
+const requestOnly = ["page_context", "chat_generation", "switch_to"];
+function cleanAddress(params) {
+  for (const key of requestOnly) params.delete(key);
+  const rest = params.toString(), inbox = location.hash === "#assistant-inbox" ? location.hash : "";
+  history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : "") + inbox);
+}
+
+// Remove the one-time pairing code from the address and history immediately.
+// 立刻从地址栏和历史记录里取走一次性配对码。
 function takePairingCode() {
   const code = parsePairing(location.hash, location.origin);
-  if (location.hash && location.hash !== "#assistant-inbox") history.replaceState(null, "", location.pathname + location.search);
+  const params = new URLSearchParams(location.search);
+  if ((location.hash && location.hash !== "#assistant-inbox") || requestOnly.some(key => params.has(key))) cleanAddress(params);
   return code;
 }
 
@@ -321,22 +341,24 @@ function showLeft(name) {
   );
 }
 
-// A 401 and a 403 are not the same news. 401: this browser is no longer signed in. 403: it is, but
-// not for *this* project: the owner took them out, or changed what they may do here. Only the first
-// is a sign-out.
-// 401 和 403 不是同一种消息。401：这个浏览器不再是登录状态。403：它是登录的，但对*这个*项目不行：主
-// 人把他们移出了，或者改了他们在这里能做的事。只有第一种才是登出。
+// Temporarily suspend edits during a permission check. A bound refusal clears
+// the whole page in lostAccess before another session can be selected.
+// 权限核对期间暂停编辑。已绑定的请求被拒绝时，由 lostAccess 先清空旧页面。
 function suspendContext(view, retry = false) {
   clearHistoryTools(view);
   view.checkingAccess = true;
+  view.account = null;
+  const hadMemory = Boolean(view.memory);
+  clearChatMemory(view);
+  store.setMcpProgress?.(null);
   view.accessEpoch = (view.accessEpoch || 0) + 1;
   view.shell?.setEnabled?.(false);
   view.composer.assignments.setContext(null);
-  view.composer.setReadOnly(true, retry ? "暂时无法确认权限" : "正在核对空间权限…");
+  view.composer.setReadOnly(true, sendText(retry ? "unavailable" : "verifying"));
   if (view.accessRetry) view.accessRetry.hidden = !retry;
   if (view.page) {
     view.page.dataset.readonly = "true";
-    if (store.approvals.size) renderLog();
+    if (hadMemory || store.approvals.size) renderLog();
     renderStatus();
   }
   unread = 0;
@@ -347,6 +369,10 @@ function lostAccess(status) {
   const view = ui;
   if (!view) return;
   if (status === 401) return signedOut();
+  // A bound 403 can be a new login in another tab. Erase the previous view
+  // synchronously and let the user initiate the next, unbound session check.
+  // 绑定请求被拒绝时，另一个标签页可能已换号。立即清屏，用户主动重新连接才核准新身份。
+  if (status === 403 && session?.page_context) return showOffline("此页的登录状态或权限已变化。");
   if (view.rechecking) return;
   suspendContext(view);
   view.rechecking = recheckAccess().finally(() => { view.rechecking = null; });
@@ -356,6 +382,7 @@ async function recheckAccess() {
   const view = ui, here = new URLSearchParams(location.search).get("space") || "";
   const account = await whoAmI();
   if (!ui || ui !== view) return;
+  if (account === 403 && session?.page_context) return lostAccess(403);
   if (account === 401 || account === 403 || (account?.principal?.id && account.principal.id !== session?.principal_id)) return signedOut();
   if (!account || typeof account !== "object") {
     if (view.accessRetry) suspendContext(view, true);
@@ -374,6 +401,7 @@ async function recheckAccess() {
 // ---- 聊天 ----
 function teardownChat() {
   session = null;
+  if (ui) clearChatMemory(ui);
   invalidateRequests();
   clearTimeout(bannerTimer);
   ui?.search?.destroy();
@@ -419,12 +447,13 @@ function teardownChat() {
 }
 
 async function showChat(notice) {
+  try { setRequestContext(session.principal_id, session); } catch { return showOffline("无法核对页面身份。"); }
   store.principalId = session.principal_id;
-  setRequestContext(session.principal_id);
   buildChat();
   const view = ui;
+  view.chatGeneration = session.chat_generation;
   view.checkingAccess = true;
-  view.composer.setReadOnly(true, "正在核对空间权限…");
+  view.composer.setReadOnly(true, sendText("verifying"));
   if (notice) toast(notice, { error: true });
   else welcomeJoin();
   try {
@@ -452,10 +481,23 @@ async function showChat(notice) {
   live = new Live({
     after: () => store.lastId,
     onHello: onHello,
-    onTurn: onTurn,
+    onTurn: turn => { if (ui === view) onTurn(turn); },
     onActivity: (data) => {
       store.setWorking(data.working, data.tool);
       renderStatus();
+    },
+    onMcpProgress: value => {
+      if (ui !== view) return;
+      const context = live?.state === "open" && !view.memoryHeld && !document.hidden ? chatContext(view) : null;
+      if (store.setMcpProgress?.(value, context)) renderProgress();
+    },
+    onMemoryInvalidated: () => {
+      if (ui !== view) return;
+      holdChatMemory(view, true);
+      retireChatSources(view, null);
+      renderLog();
+      renderStatus();
+      void resumeChatMemory(view);
     },
     onApprovals: (data) => {
       store.setApprovals(data.approvals);
@@ -471,7 +513,7 @@ async function showChat(notice) {
     },
     onAssistantChanged: () => ui?.cards?.refresh(),
     // 已登出，或者不再在这个项目里：检查之后才知道是哪种
-    onSignout: () => lostAccess(403), // signed out, or no longer in this project: the check tells which
+    onSignout: () => lostAccess(403),
     onState: onStreamState,
   });
   live.start();
@@ -487,8 +529,7 @@ function welcomeJoin() {
   const params = new URLSearchParams(location.search), role = params.get("joined");
   if (role === null) return;
   params.delete("joined");
-  const rest = params.toString();
-  history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
+  cleanAddress(params);
   const name = session.agent;
   toast(role === "viewer" ? `已加入「${name}」。你是访客：能看对话，不能发言。` : `已加入「${name}」。这里说的话，项目里的人都看得到。`);
 }
@@ -558,8 +599,17 @@ function appCommands(view) {
     add("swarm", "Swarm 并行协作", "swarm", opener => view.composer.assign("swarm", opener), "组队 并行");
   }
   if (!view.waiting.hidden) add("inbox", "查看待处理", "tasks", showFirstWaiting, "批准 验收");
-  if (!view.jump.hidden) add("latest", "回到最新", "arrowDown", () => goLatest(true), "底部");
+  if (!view.jump.hidden) add("latest", sendText("latest"), "arrowDown", () => goLatest(true), sendText("bottom"));
   return commands;
+}
+
+// Each card/assignment keeps its original page even across a multi-step action.
+// 异步交办和审批的后续步骤也只能在发起它们的页面上继续。
+function chatRequest(view, path, options) {
+  if (!view || view !== ui || ((view.memoryHeld || view.checkingAccess) && (options?.method || "GET") !== "GET")) {
+    return Promise.reject(new DOMException("Cancelled", "AbortError"));
+  }
+  return api(path, options);
 }
 
 function buildChat() {
@@ -570,28 +620,33 @@ function buildChat() {
   const find = iconButton("search", "查找对话", () => view.openSearch(find), "find-chat");
   find.setAttribute("aria-controls", "history-search");
   find.hidden = true;
-  const pause = iconButton("pause", "暂停跟随回复", () => {
+  const pause = iconButton("pause", sendText("pauseFollow"), () => {
     if (ui === view) { pauseFollowing(); jump.focus({ preventScroll: true }); }
   }, "pause-follow");
   pause.hidden = true;
   const banner = h("div", { class: "banner", role: "status", hidden: true });
-  const accessRetry = h("button", { type: "button", class: "update", text: "重新检查空间权限", hidden: true,
+  const accessRetry = h("button", { type: "button", class: "update", text: sendText("accessRetry"), hidden: true,
     onclick: () => {
       if (ui !== view || accessRetry.hidden) return;
       accessRetry.hidden = true;
+      if (view.memoryHeld) return void resumeChatMemory(view);
       void loadAssistantSpaces();
     },
   });
   const update = h("button", { type: "button", class: "update", hidden: true, text: "有新版本可用，点击更新。", onclick: () => location.reload() });
   const historyNotice = h("p", { class: "history-notice", id: "history-notice", role: "alert" });
   const loadMore = h("button", { type: "button", class: "earlier", hidden: true, text: "查看更早的对话", "aria-describedby": historyNotice.id, onclick: loadEarlier });
-  const working = h("div", { class: "working", hidden: true, "aria-hidden": "true" }, createAgentMark(document, "", "busy"), h("span", { class: "working-text" }));
+  const workingLabel = h("span", { class: "working-label" });
+  const progressTrack = h("progress", { class: "working-progress", hidden: true });
+  const working = h("div", { class: "working", hidden: true, "aria-hidden": "true" },
+    createAgentMark(document, "", "busy"), h("span", { class: "working-text" }, workingLabel, progressTrack));
   const log = h("main", { class: "log", id: "log", role: "log", "aria-live": "polite", "aria-label": "对话", tabindex: "-1" }, historyNotice, loadMore, working);
-  const jump = h("button", { type: "button", class: "jump", hidden: true,
-    onclick: () => { if (ui === view) goLatest(true); } }, icon("arrowDown"), h("span", { class: "jump-count", text: "回到最新" }));
+  const jump = h("button", { type: "button", class: "jump", hidden: true, "aria-controls": "log",
+    onclick: () => { if (ui === view) goLatest(true); } }, icon("arrowDown"), h("span", { class: "jump-count" }));
   const toasts = h("div", { class: "toasts" });
   const mark = createAgentMark(document, "chat-brand-mark", "idle");
-  ui = { name, state, mark, waiting, pause, find, banner, update, accessRetry, log, historyNotice, loadMore, working, jump, toasts, composer: buildComposer() };
+  ui = { name, state, mark, waiting, pause, find, banner, update, accessRetry, log, historyNotice, loadMore,
+    working, workingLabel, progressTrack, jump, toasts, composer: buildComposer() };
   const view = ui;
   const onPrompt = text => { if (ui === view) setAssistantPrompt(text); };
   ui.welcome = createAssistantWelcome({ document, onPrompt, onAssign: ui.composer.assign });
@@ -611,7 +666,7 @@ function buildChat() {
   };
   ui.cardCount = 0;
   ui.cards = createAssistantCards({
-    document, api, onPrompt, taskHref: scopedURL("/workspace?tab=tasks"),
+    document, api: (path, options) => chatRequest(view, path, options), onPrompt, taskHref: scopedURL("/workspace?tab=tasks"),
     onReuseSwarm: ui.composer.assignments.reuse,
     onAccount: account => {
       if (ui !== view) return;
@@ -651,7 +706,8 @@ function buildChat() {
     onShow: (place) => ui?.layout?.show(place),
     onNotice: (message, error = false) => toast(message, { error }),
     downloadConnection: async (agentId, kind) => {
-      const view = ui, blob = await agentSetupBlob(agentId, kind);
+      if (ui !== view || view.checkingAccess || view.memoryHeld) return;
+      const blob = await agentSetupBlob(agentId, kind);
       if (!ui || ui !== view) return;
       const name = kind === "openapi" ? "personal-agent-openapi.json" : "pa-agent-bridge.py";
       const url = URL.createObjectURL(blob), link = h("a", { href: url, download: name, hidden: true });
@@ -659,7 +715,8 @@ function buildChat() {
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
     },
     downloadArtifact: async (path, name) => {
-      const view = ui, match = /^\/api\/artifacts\/([0-9a-f]{32})$/.exec(path);
+      if (ui !== view || view.checkingAccess || view.memoryHeld) return;
+      const match = /^\/api\/artifacts\/([0-9a-f]{32})$/.exec(path);
       const blob = await (match ? artifactBlob(match[1]) : scopedArtifactBlob(path));
       if (!ui || ui !== view) return;
       const url = URL.createObjectURL(blob), link = h("a", { href: url, download: name, hidden: true });
@@ -685,7 +742,9 @@ function buildChat() {
   ui.log.addEventListener("click", onLogClick);
   // A picture makes its message taller once it has loaded: if the log was at its end, stay there.
   // 一张图片加载完之后，会让它所在的消息变高：如果日志原来停在末尾，就保持在那里。
-  ui.log.addEventListener("load", () => ui === view && pinned && scrollToBottom(false), true);
+  ui.log.addEventListener("load", event => {
+    if (ui === view && pinned && !event.target.closest(".turn.pending .picture")) scrollToBottom(false);
+  }, true);
   // So does anything that makes the log itself shorter (a banner, the phone's keyboard).
   // 任何让日志本身变矮的东西（一个横幅、手机的键盘）也一样。
   if (typeof ResizeObserver === "function") {
@@ -694,8 +753,8 @@ function buildChat() {
     ui.resizeObserver.observe(ui.log);
   }
   const barActions = h("div", { class: "bar-actions" }, waiting, find, menu);
-  const header = h("header", { class: "bar" },
-    h("div", { class: "who" }, mark, h("div", { class: "who-copy" }, name, state)), barActions);
+  const who = h("div", { class: "who" }, mark, h("div", { class: "who-copy" }, name, state));
+  const header = h("header", { class: "bar" }, who, barActions);
   // The conversation and its composer are one thing the tabs switch away from; the header, the
   // notices and the toasts stay. The task board sits beside all of it, or behind the second tab.
   // 对话和它的输入框是一个整体，标签页会把它们一起切走；页头、通知和提示条留着。任务看板在这一切的
@@ -711,13 +770,22 @@ function buildChat() {
   // 窄屏的任务标签页从实际页头下沿开始。
   if (typeof ResizeObserver === "function") {
     const view = ui, page = ui.page, composer = ui.composer.element;
-    const measure = () => {
+    const measure = entries => {
       if (ui !== view) return;
+      // Buttons and tabs can change the grid cell without resizing the header.
+      // 按钮与标签页可改变这一格的宽度，页头本身却不变。
+      const width = entries?.find(entry => entry.target === who)?.contentRect?.width;
+      if (width != null && width !== view.readingWidth) {
+        view.readingWidth = width;
+        if (store.mcpProgress) renderProgress();
+      }
+      if (entries?.length === 1 && entries[0].target === who) return;
       page.style.setProperty("--bar-h", `${header.offsetHeight}px`);
       page.style.setProperty("--composer-h", `${composer.offsetHeight}px`);
       if (pinned) scrollToBottom(false);
     };
     ui.frameObserver = new ResizeObserver(measure);
+    ui.frameObserver.observe(who);
     ui.frameObserver.observe(header);
     ui.frameObserver.observe(composer);
   }
@@ -745,20 +813,155 @@ function setAssistantPrompt(text) {
   ui.composer.refresh(); input.focus();
 }
 
+function chatContext(view) {
+  if (ui !== view || view.checkingAccess || view.composer.readOnly || !view.account) return null;
+  const me = view.account, space = view.spaceId;
+  const selected = new URLSearchParams(location.search).getAll("space");
+  if (selected.length > 1 || (selected.length && selected[0] !== space) ||
+      !space || space !== me.space_id || (session?.space_id && session.space_id !== space) ||
+      (session?.page_context && me.page_context !== session.page_context) ||
+      me.principal?.id !== session?.principal_id || me.principal.authz_version !== view.authVersion ||
+      view.role !== me.role) return null;
+  return { me, space, epoch: view.accessEpoch || 0 };
+}
+
+function clearChatMemory(view) {
+  view.cancelRetryFocus?.();
+  view.memoryEpoch = (view.memoryEpoch || 0) + 1;
+  view.memoryHeld = null;
+  if (view.page) delete view.page.dataset.memoryHeld;
+  view.pendingMemory?.clear();
+  view.memory?.clear();
+  view.pendingMemory = view.memory = null;
+}
+
+function holdChatMemory(view, invalidated = false) {
+  if (!view || !chatContext(view)) return;
+  if (store.setMcpProgress?.(null)) renderProgress();
+  if (view.memoryHeld && !invalidated && !view.memoryHeld.checking) return;
+  if (!session?.page_context && !view.memory) return;
+  const follow = pendingEnd(view);
+  view.memoryHeld = {};
+  view.page.dataset.memoryHeld = "true";
+  view.pendingMemory?.clear();
+  view.pendingMemory = null;
+  view.memory?.disconnected({ invalidated });
+  view.composer.epoch = (view.composer.epoch || 0) + 1;
+  view.composer.voice?.cancel();
+  view.composer.refresh();
+  if (store.approvals.size || store.pending.length) renderLog();
+  follow?.();
+}
+
+// A reconnect can miss the invalidation event entirely, even when the stream's
+// last delivered turn has not changed. Only equality can restore old references.
+// 断线可能错过另开对话的通知。即使最后一条消息相同，也必须核对代次。
+function retireChatSources(view, next) {
+  view.chatGeneration = next;
+  view.memoryGeneration = (view.memoryGeneration || 0) + 1;
+  store.clearMemoryReceipts?.();
+  store.replaceDrafts([]);
+}
+
+function checkChatGeneration(view, next) {
+  if (!session?.page_context || (chatMarker(next) && next === view.chatGeneration)) return false;
+  retireChatSources(view, chatMarker(next) ? next : null);
+  view.memory?.disconnected({ invalidated: true });
+  return true;
+}
+
+async function resumeChatMemory(view) {
+  const hold = view?.memoryHeld;
+  if (!hold || hold.checking || document.hidden || live?.state !== "open") return;
+  hold.checking = true;
+  const account = await whoAmI(view.spaceId);
+  if (ui !== view || hold !== view.memoryHeld) return;
+  hold.checking = false;
+  if (account === 401 || account === 403) return lostAccess(account);
+  if (!account?.principal?.id) { view.accessRetry.hidden = false; return; }
+  if (account.principal.id !== session?.principal_id || account.space_id !== view.spaceId ||
+      account.page_context !== session.page_context) return signedOut();
+  if (account.role !== view.role || account.principal.authz_version !== view.authVersion) return lostAccess(403);
+  const changed = checkChatGeneration(view, account.chat_generation);
+  if (!chatMarker(account.chat_generation) && view.memory) {
+    if (view.memory.hasDraft()) { view.accessRetry.hidden = false; renderLog(); return; }
+    clearChatMemory(view);
+  }
+  view.account = account;
+  if (!chatContext(view) || (view.memory && !view.memory.resume())) return lostAccess(403);
+  const follow = pendingEnd(view);
+  view.memoryHeld = null;
+  delete view.page.dataset.memoryHeld;
+  view.accessRetry.hidden = true;
+  view.composer.refresh();
+  const settledPending = reconcileDeliveries(view, store.pending.map(p => sentFrom.get(p)?.deferred).filter(Boolean));
+  if (changed || settledPending || store.approvals.size || store.pending.length) renderLog();
+  if (view.waiting) renderStatus();
+  follow?.();
+  if (view.memory) void view.memory.load();
+  else void loadChatMemory(view);
+}
+
+async function loadChatMemory(view) {
+  const context = chatContext(view);
+  if (!store.clearMemoryReceipts || !context || !chatMarker(session?.page_context) || !chatMarker(context.me.chat_generation) ||
+      context.me.chat_generation !== view.chatGeneration || context.me.role !== "owner" || view.memoryHeld || view.memory || view.pendingMemory ||
+      (view.memoryDenied && view.memoryDenied.version === view.authVersion) ||
+      !Array.isArray(context.me.spaces) || !context.me.spaces.some(item => item?.id === context.space && item.kind === "personal" &&
+        item.owner_id === context.me.principal.id)) return;
+  const epoch = view.memoryEpoch = (view.memoryEpoch || 0) + 1;
+  const getContext = () => view.memoryEpoch === epoch ? chatContext(view) : null;
+  // A partially updated or older client can still chat without this optional module.
+  // 未更新完的旧客户端仍可正常对话。这里不加载记忆正文和编辑器。
+  let module;
+  try { module = await import("./chat-memory.js"); } catch { return; }
+  if (!getContext() || view.memoryHeld) return;
+  const memory = module.createChatMemory({
+    document, getContext, resolve: scopedURL, log: view.log,
+    lookup(id) {
+      const node = rendered.get("t" + id)?.node;
+      return node && view.log.contains(node) ? { turn: store.turns.get(id), node } : null;
+    },
+    locate(node) { view.search?.close(false); locateTurn(node, true); },
+    notice(text) { if (getContext()) toast(text, { error: true }); },
+    onAccessLost(status) {
+      if (ui !== view || view.memoryEpoch !== epoch) return;
+      // A refused optional endpoint must not start an infinite /me → preference loop.
+      if (status === 403 && view.pendingMemory) view.memoryDenied = { version: view.authVersion };
+      lostAccess(status);
+    },
+  });
+  if (!memory) return;
+  view.pendingMemory = memory;
+  const loaded = await memory.load();
+  if (view.pendingMemory === memory) view.pendingMemory = null;
+  if (!loaded || !getContext()) return memory.clear();
+  view.memory = memory;
+  const stick = pinned && !view.paused;
+  const tools = view.composer.tools;
+  tools.insertBefore(memory.control, tools.firstChild);
+  view.composer.refresh();
+  renderLog();
+  if (stick) scrollToBottom(false);
+}
+
 async function loadAssistantSpaces() {
   const view = ui;
   if (!view) return;
   clearHistoryTools(view);
-  const epoch = view.recentEpoch;
+  const epoch = view.recentEpoch, generation = view.memoryGeneration;
   try {
     const context = await api("/api/v3/me");
     if (ui !== view || view.recentEpoch !== epoch) return;
+    if (generation !== view.memoryGeneration && view.chatGeneration !== context?.chat_generation) return loadAssistantSpaces();
     const scope = new URLSearchParams(location.search).get("space");
     if (!context?.principal?.id || !context.space_id || !Object.hasOwn(ROLE_WORDS, context.role)) return suspendContext(view, true);
     const matches = context.principal.id === session?.principal_id &&
+      (!session.page_context || session.page_context === context.page_context) &&
       (!scope || scope === context.space_id) && (!session.space_id || session.space_id === context.space_id) &&
       (!view.spaceId || view.spaceId === context.space_id);
     if (!matches) return signedOut();
+    const changed = checkChatGeneration(view, context.chat_generation);
     view.checkingAccess = false;
     if (view.accessRetry) view.accessRetry.hidden = true;
     view.shell.setEnabled?.(true);
@@ -772,12 +975,19 @@ async function loadAssistantSpaces() {
     view.spaceId = context.space_id;
     view.authVersion = context.principal.authz_version;
     view.historyOwner = context.principal.id;
+    view.account = context;
     applyRole(context.role);
+    if (changed && view.memory && !view.memoryHeld) {
+      if (view.memory.resume()) void view.memory.load();
+      else clearChatMemory(view);
+    }
     if (view.page) {
-      if (store.approvals.size) renderLog();
+      if (changed || store.approvals.size) renderLog();
       renderStatus();
     }
     refreshRecents(view);
+    if (document.hidden || live?.state === "down") holdChatMemory(view);
+    else void loadChatMemory(view);
     if (space?.kind === "project") void loadPeople();
   } catch (error) {
     if (ui !== view || view.recentEpoch !== epoch || error?.name === "AbortError") return;
@@ -824,21 +1034,87 @@ async function loadPeople() {
 // ---- the stream's events ----------------------------------------------------------------------
 // ---- 流里的事件 ----
 function onHello(data) {
+  // A handshake can overtake a previous stream's /me. Replace its check before accepting the new marker.
+  // 新连接可能赶在前一条连接的核验响应前到达。先让旧核验失效。
+  if (ui.receivedHello || ui.memoryHeld || (session?.page_context && data.chat_generation !== ui.chatGeneration)) holdChatMemory(ui);
+  checkChatGeneration(ui, data.chat_generation);
+  ui.receivedHello = true;
   store.setWorking(data.working);
   store.setApprovals(data.approvals ?? []);
   store.replaceDrafts(data.drafts);
   renderLog();
   renderStatus();
+  void resumeChatMemory(ui);
   void ui?.cards?.refresh();
 }
 
+// A history page can advance the next stream's cursor beyond a lost response.
+// Only the original posting context can match a request. Neither the text nor
+// the numeric turn ID establishes its author or conversation.
+// 补读可能已经推进重连游标。只按原发送页核对，不能靠同文或轮次号猜测送达。
+const sentFrom = new WeakMap();
+function deliveryScope(view) {
+  const context = chatContext(view);
+  if (!context || !chatMarker(session.page_context) || session.space_id !== context.space ||
+      !session.principal_id || session.principal_id !== store.principalId ||
+      !["owner", "member"].includes(view.role) || !Number.isSafeInteger(view.authVersion) ||
+      !chatMarker(view.chatGeneration) || view.chatGeneration !== context.me.chat_generation) return null;
+  return { view, principal: session.principal_id, space: context.space, page: session.page_context,
+    chat: view.chatGeneration, role: view.role, version: view.authVersion,
+    access: context.epoch, generation: view.memoryGeneration };
+}
+
+function reconcileDeliveries(view, turns, requested) {
+  if (!turns.length || !store.pending.length) return false;
+  const scope = deliveryScope(view);
+  if (!scope) return false;
+  const matches = origin => origin && Object.keys(scope).every(key => origin[key] === scope[key]);
+  if (requested !== undefined && !matches(requested)) return false;
+  // Public turns do not need additional markers. A conflicting field cannot
+  // override the page and stream that supplied the record.
+  // 回合本身不要求附加标记。若有矛盾，不能覆盖原页面与连接的核验结果。
+  const consistent = data => (!Object.hasOwn(data, "space_id") || data.space_id === scope.space) &&
+    (!Object.hasOwn(data, "page_context") || data.page_context === scope.page) &&
+    (!Object.hasOwn(data, "chat_generation") || data.chat_generation === scope.chat);
+  const confirms = (row, id) => row?.direction === "in" && row.channel === "web" &&
+    row.meta?.principal_id === scope.principal && row.meta.client_request_id === id &&
+    (!Object.hasOwn(row.meta, "principal_version") || row.meta.principal_version === scope.version) &&
+    consistent(row) && consistent(row.meta);
+  let matched = false;
+  for (const turn of turns) {
+    const id = turn?.meta?.client_request_id;
+    if (!Number.isSafeInteger(turn?.id) || turn.id <= 0 || typeof id !== "string" || !id ||
+        !confirms(turn, id) || !confirms(store.turns.get(turn.id), id)) continue;
+    const entry = store.findPending(id);
+    const proof = sentFrom.get(entry);
+    if (!matches(proof?.scope)) continue;
+    matched = true;
+    // A reconnect may stream a receipt before its existing /me check finishes.
+    // 重连期间的回执等正在进行的身份复核结束后再处理。
+    if (view.memoryHeld) { proof.deferred = turn; continue; }
+    store.dropPending(id);
+    releasePreviews(entry.files);
+    if (view.discardEntry === entry) view.discardDialog?.close();
+  }
+  return matched;
+}
+
 function onTurn(turn) {
-  const delivered = store.matchIncoming(turn);
-  if (delivered) releasePreviews(delivered.files);
-  const fresh = store.addTurns([turn]);
-  if (!fresh.length) return;
-  const other = fromOther(turn);
   const stick = nearBottom();
+  const fresh = store.addTurns([turn]);
+  const legacy = session && !Object.hasOwn(session, "page_context") && !Object.hasOwn(session, "chat_generation") &&
+    !ui.account?.page_context && !ui.chatGeneration;
+  const earlier = legacy && store.matchIncoming(turn);
+  if (earlier) releasePreviews(earlier.files);
+  const delivered = earlier || (!legacy && reconcileDeliveries(ui, [turn]));
+  if (delivered) {
+    renderLog();
+    if (fresh.length && stick) scrollToBottom(!document.hidden);
+    return;
+  }
+  if (!fresh.length) return;
+  if (turn.direction === "out" && turn.meta?.final_response === true && store.setMcpProgress?.(null)) renderProgress();
+  const other = fromOther(turn);
   // 在这个页面打开之后才加入的人
   if (other && !people.has(saidBy(turn))) void loadPeople(); // someone who joined after this page opened
   renderLog();
@@ -855,6 +1131,10 @@ let bannerTimer = null;
 function onStreamState(state) {
   const view = ui;
   if (!view) return;
+  if (state !== "open") {
+    store.setMcpProgress?.(null);
+    if (state !== "connecting") holdChatMemory(view);
+  }
   renderStatus();
   clearTimeout(bannerTimer);
   if (state === "open") {
@@ -868,25 +1148,107 @@ function onStreamState(state) {
   }
 }
 
+// Shorten only a clipped visual reading. Never infer a total, or turn a tiny
+// nonzero fraction or a nearly full track into an endpoint.
+// 只压缩放不下的可见读数。总量未知时保留数量，接近两端时不舍入为端点。
+function compactProgress({ progress, total }) {
+  if (total == null) {
+    const rounded = String(Number(progress.toPrecision(7)));
+    return rounded.length <= 7 ? rounded : progress.toExponential(2).replace(/\.?0+e/, "e").replace("e+", "e");
+  }
+  if (!progress) return "0%";
+  if (progress === total) return "100%";
+  const percent = progress / total * 100;
+  if (percent < 0.1) return "<0.1%";
+  if (percent > 99.9) return ">99.9%";
+  return Math.round(percent * 100) / 100 + "%";
+}
+
+// A progress frame never refreshes history, task cards or the durable activity snapshot.
+// 数值变化只更新当前状态，不刷新历史、任务卡或持久活动列表。
+function renderProgress() {
+  const running = store.working && live?.state !== "down";
+  const point = running && store.mcpProgress;
+  const streaming = running && !point && [...store.drafts.values()].some(draft => draft.text);
+  const locale = store.tool === "mcp" ? taskLocale(document) : undefined;
+  const progress = streaming ? "正在回复…" : running ? toolProgress(store.tool, point, locale) : "";
+  // Refit on a new measurement or a changed header, never on an identical
+  // activity notification or an input-height change.
+  // 数值或页头空间改变时才重新排版，重复通知和输入框增高不触发测量。
+  if (point && ui.reading === progress && ui.readingAt === ui.readingWidth) return;
+  ui.reading = point ? progress : null;
+  ui.readingAt = ui.readingWidth;
+  ui.state.setAttribute("aria-live", point ? "off" : "polite");
+  if (point || ui.state.textContent !== progress) {
+    const split = point ? progress.indexOf(" · ") : -1;
+    if (split > 0) {
+      const raw = progress.slice(split);
+      const action = h("span", { class: "progress-action", text: progress.slice(0, split) });
+      const amount = h("span", { class: "progress-amount", text: raw });
+      ui.state.replaceChildren(action, amount);
+      // Integer widths can tie even when the last glyph is clipped.
+      // 整数宽度相同时末字仍可能被截断。只在此时测量原文，不碰用户选区。
+      let range;
+      const clipped = node => {
+        const text = node.scrollWidth, box = node.clientWidth;
+        if (text !== box || !box || !document.createRange) return text > box;
+        range ??= document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().width > node.getBoundingClientRect().width;
+      };
+      if (clipped(action) || clipped(amount)) {
+        const short = raw.length > 8 ? compactProgress(point) : raw.slice(3);
+        amount.textContent = " · " + short;
+        if (clipped(action) || clipped(amount)) {
+          action.className = "sr-only progress-action";
+          amount.textContent = short;
+        }
+        amount.setAttribute("aria-hidden", "true");
+        amount.setAttribute("title", progress);
+        ui.state.append(h("span", { class: "sr-only progress-exact", text: raw }));
+      }
+    } else ui.state.textContent = progress;
+  }
+  const showActivity = running && !streaming;
+  const stick = ui.working.hidden && showActivity && nearBottom();
+  ui.working.hidden = !showActivity;
+  // Keep a single readable measurement in the sticky header. The log's
+  // aria-hidden marker never infers a total or treats a full track as delivery.
+  // 顶栏保留唯一可读的数值。尾部不推算总量，也不把满格当成交付。
+  const row = ui.working.querySelector(".working-text");
+  const label = ui.workingLabel || row;
+  label.textContent = showActivity ? progress : "";
+  if (ui.progressTrack) {
+    const meter = showActivity && store.tool === "mcp";
+    const ratio = meter && point && Number.isFinite(point.total) && point.total > 0 &&
+      Number.isFinite(point.progress) && point.progress >= 0 && point.progress <= point.total;
+    label.hidden = meter;
+    if (meter) row.dataset.meter = ratio ? "ratio" : "active";
+    else delete row.dataset.meter;
+    const track = ui.progressTrack;
+    track.hidden = !ratio;
+    if (ratio) {
+      track.max = point.total;
+      track.value = point.progress;
+    } else {
+      track.removeAttribute("value");
+      track.removeAttribute("max");
+    }
+  }
+  if (stick) scrollToBottom(false);
+}
+
 function renderStatus() {
   if (!ui) return;
   const offline = live?.state === "down";
   const waiting = (canDecide() ? store.waiting.length : 0) + (ui.cardCount || 0);
-  const running = store.working && !offline;
-  const streaming = running && [...store.drafts.values()].some(draft => draft.text);
-  const progress = streaming ? "正在回复…" : running ? toolProgress(store.tool) : "";
-  if (ui.state.textContent !== progress) ui.state.textContent = progress;
-  ui.mark.setAttribute("data-state", offline ? "offline" : running ? "busy" : waiting ? "attention" : "idle");
-  const showActivity = running && !streaming;
-  const stick = ui.working.hidden && showActivity && nearBottom();
-  ui.working.hidden = !showActivity;
-  if (showActivity) ui.working.querySelector(".working-text").textContent = progress;
+  ui.mark.setAttribute("data-state", offline ? "offline" : store.working ? "busy" : waiting ? "attention" : "idle");
   ui.waiting.hidden = waiting === 0;
   ui.waiting.textContent = waiting + " 项待处理";
   ui.waiting.setAttribute("aria-label", "查看 " + waiting + " 项待处理");
   renderChatLayout();
+  renderProgress();
   renderFollowing();
-  if (stick) scrollToBottom(false);
 }
 
 function renderChatLayout() {
@@ -910,7 +1272,33 @@ function showUpdate() {
 // 阅读时可以主动暂停跟随。窗口尺寸变化、回复增量都不能把用户从查找结果或停留的文字拉走。
 function nearBottom() {
   const log = ui.log;
-  return !ui.paused && log.scrollHeight - log.scrollTop - log.clientHeight < STICK_PX;
+  const gap = log.scrollHeight - log.scrollTop - log.clientHeight;
+  // A small manual scroll during delivery must survive delayed keyboard and focus checks.
+  // 待发送时即使只上滑一小段，迟到的键盘或焦点检查也不应拉回。
+  return !ui.paused && (store.pending.length ? gap <= 1 : gap < STICK_PX);
+}
+
+// The near-bottom tolerance can hide a whole retry button. Sample the actual
+// end before replacing the sending row or hiding/restoring earlier receipts.
+// 跟随阈值足以挡住整行重试操作。在切换发送状态或收放旧回执前先确认实际贴底。
+function pendingEnd(view) {
+  const entry = store.pending.at(-1), log = view.log;
+  view.pendingFrame = null;
+  if (!entry || entry.state === "sending" || !pinned || !log?.clientHeight || !nearBottom()) return;
+  return () => {
+    const align = () => {
+      if (ui !== view || !pinned || view.paused || !log.clientHeight ||
+          store.pending.at(-1) !== entry || entry.state === "sending") return;
+      if (log.scrollHeight - log.clientHeight - log.scrollTop > 1) log.scrollTop = log.scrollHeight;
+    };
+    align();
+    // Allow one late wrap. A reader who has already scrolled up owns the position.
+    // 只补一次迟到的换行。手动上滑后不再拉回。
+    const frame = view.pendingFrame = { top: log.scrollTop };
+    requestAnimationFrame(() => {
+      if (view.pendingFrame === frame && log.scrollTop >= frame.top - 1) align();
+    });
+  };
 }
 
 function renderFollowing() {
@@ -920,7 +1308,16 @@ function renderFollowing() {
   ui.jump.hidden = following || !(store.order.length || store.drafts.size || store.working || store.pending.length);
   if (following) ui.jump.dataset.count = "0";
   const count = Number(ui.jump.dataset.count || 0);
-  ui.jump.querySelector(".jump-count").textContent = count ? count + " 条新消息" : "回到最新";
+  const lang = sendLocale(), latest = sendText("latest", lang);
+  const text = count ? sendText(count === 1 ? "oneUnread" : "manyUnread", lang).replace("{n}", count) : latest;
+  const label = ui.jump.querySelector(".jump-count");
+  if (label.textContent !== text || ui.jump.lang !== lang) {
+    ui.jump.lang = lang;
+    label.textContent = text;
+    ui.jump.title = count ? text + " · " + latest : latest;
+    ui.jump.setAttribute?.("aria-label", ui.jump.title);
+    ui.jump.dataset.badge = count > 999 ? "999+" : count ? String(count) : "";
+  }
 }
 
 function pauseFollowing() {
@@ -935,7 +1332,11 @@ function goLatest(smooth) {
   ui.layout.show("chat");
   ui.search.close(false);
   if (document.activeElement === ui.jump) ui.log.focus({ preventScroll: true });
-  scrollToBottom(smooth);
+  // Skip long animations only on an explicit jump. Only the remaining distance matters.
+  // 主动返回时只看剩余距离，超过两屏直接到达。
+  const height = ui.log.clientHeight;
+  const far = height > 0 && ui.log.scrollHeight - ui.log.scrollTop - height > 2 * height;
+  scrollToBottom(smooth && !far);
 }
 
 function scrollToBottom(smooth) {
@@ -956,31 +1357,53 @@ function bumpJump() {
 function onScroll() {
   if (!ui) return;
   const follow = nearBottom();
+  if (!follow) ui.cancelRetryFocus?.();
   if (pinned !== follow) { pinned = follow; renderFollowing(); }
 }
 
-async function loadEarlier() {
+async function loadEarlier(event) {
   const view = ui, first = store.firstId;
   if (!view || view.historyBusy || view.checkingAccess || (!first && !view.historyFailed)) return;
-  const retry = view.historyFailed, epoch = view.accessEpoch;
+  const retry = view.historyFailed, epoch = view.accessEpoch, generation = view.memoryGeneration;
+  const requested = deliveryScope(view);
+  const button = view.loadMore, wake = view.composer?.epoch;
+  const focused = () => document.activeElement === button && view.loadMore === button &&
+    !document.hidden && document.hasFocus() && !document.querySelector("dialog[open]") &&
+    !view.memoryHeld && !button.closest("[inert], [hidden]") && view.log.clientHeight > 0;
+  const keyboard = event?.isTrusted && event.detail === 0 && event.currentTarget === button && focused();
   view.historyBusy = true;
-  view.loadMore.disabled = true;
-  if (view.historyNotice) view.historyNotice.textContent = "";
-  view.loadMore.textContent = "正在加载…";
+  // Native disabled drops keyboard focus. historyBusy already blocks repeated activation.
+  // 原生禁用会使键盘失焦。重复操作已由 historyBusy 拦截。
+  if (keyboard) button.setAttribute("aria-disabled", "true");
+  else button.disabled = true;
+  // Keep the previous error's height until the old first row has been measured.
+  // 重试期间先保留原提示占位，否则读取锚点前旧消息已向上移动。
+  const prior = view.historyNotice?.textContent ? view.historyNotice : null;
+  if (prior) prior.style.visibility = "hidden";
+  button.textContent = "正在加载…";
   try {
     const page = await api("/api/history?limit=40" + (first && !retry ? "&before=" + first : ""));
-    if (ui !== view || view.checkingAccess || view.accessEpoch !== epoch) return;
-    const before = view.log.scrollHeight, top = view.log.scrollTop;
+    if (ui !== view || view.checkingAccess || view.accessEpoch !== epoch || view.memoryGeneration !== generation) return;
+    const before = view.log.scrollHeight, top = view.log.scrollTop, follow = nearBottom();
+    const firstTop = () => rendered.get("t" + first)?.node.getBoundingClientRect?.().top;
+    const anchor = firstTop();
+    if (prior) prior.textContent = "";
     store.more = page.more;
     view.historyFailed = false;
     store.addTurns(page.turns);
+    reconcileDeliveries(view, page.turns, requested);
+    // Transfer before render hides the button, never by reclaiming focus from body.
+    // 仅在按钮即将消失且仍持有焦点时交给对话区。
+    if (keyboard && !store.more && wake === view.composer?.epoch && focused()) view.log.focus({ preventScroll: true });
     const wasSettled = settled;
     settled = false;
     try { renderLog(); } finally { settled = wasSettled; }
-    // Native scroll anchoring is off here. Compensate exactly once for the prepended page.
-    // 日志已关闭浏览器自动锚定，手动补偿前插内容的高度一次。
-    if (retry) scrollToBottom(false);
-    else view.log.scrollTop = top + view.log.scrollHeight - before;
+    // Removing a pending item at the end must not change the prepend adjustment.
+    // 补读时尾部可能同步移除了待发项。只补偿旧首条上方新增的高度。
+    const position = firstTop();
+    if (retry && follow) scrollToBottom(false);
+    else if (Number.isFinite(anchor) && Number.isFinite(position)) view.log.scrollTop += position - anchor;
+    else if (!retry) view.log.scrollTop = top + view.log.scrollHeight - before;
     return true;
   } catch (error) {
     if (ui !== view || view.accessEpoch !== epoch || error?.name === "AbortError") return;
@@ -989,8 +1412,10 @@ async function loadEarlier() {
     return false;
   } finally {
     view.historyBusy = false;
-    view.loadMore.disabled = false;
-    view.loadMore.textContent = view.historyFailed ? "重新加载对话" : "查看更早的对话";
+    if (prior) prior.style.visibility = "";
+    if (keyboard) button.removeAttribute("aria-disabled");
+    else button.disabled = false;
+    button.textContent = view.historyFailed ? "重新加载对话" : "查看更早的对话";
   }
 }
 
@@ -1073,6 +1498,8 @@ function renderLog() {
     ref = next;
   }
   for (const key of rendered.keys()) if (!seen.has(key)) rendered.delete(key);
+  gateApprovals(ui);
+  ui.memory?.reconcile();
   ui.loadMore.hidden = !store.more && !ui.historyFailed;
   if (ui.historyFailed && !ui.historyBusy) ui.loadMore.textContent = "重新加载对话";
   renderChatLayout();
@@ -1146,8 +1573,8 @@ const saidBy = (turn) => (turn.direction === "in" ? turn.meta?.principal_id || "
 const fromOther = (turn) => { const who = saidBy(turn); return Boolean(who) && who !== session?.principal_id; };
 const groupMarks = (first, last) => `${first ? "f" : ""}${last ? "l" : ""}`;
 const turnSignature = (turn, first, last) =>
-  `${turn.id}|${groupMarks(first, last)}|${approvalState(turn)}|${fromOther(turn) ? peopleSeen : ""}`;
-const pendingSignature = (p, first, last) => `${p.state}|${p.error ?? ""}|${groupMarks(first, last)}`;
+  `${turn.id}|${groupMarks(first, last)}|${approvalState(turn)}|${fromOther(turn) ? peopleSeen : ""}|${ui?.memory ? ui.memoryEpoch : ""}|${Boolean(turn.memory_receipt)}`;
+const pendingSignature = (p, first, last) => `${p.state}|${p.error ?? ""}|${groupMarks(first, last)}|${Boolean(ui?.memoryHeld || ui?.checkingAccess)}`;
 
 function turnNode(turn, first, last) {
   const inbound = turn.direction === "in", other = fromOther(turn), mine = inbound && !other;
@@ -1180,7 +1607,9 @@ function turnNode(turn, first, last) {
     }
   }
   for (const approval of turn.approvals ?? []) body.append(approvalNode(approval));
-  node.append(body, metaLine(turn));
+  const line = metaLine(turn);
+  ui?.memory?.decorate(turn, line, line.querySelector(".turn-actions"), body);
+  node.append(body, line);
   return node;
 }
 
@@ -1275,40 +1704,109 @@ function writeTurn(node, turn, quote) {
   setAssistantPrompt(text.split(/\r?\n/).map(line => "> " + line).join("\n") + "\n\n");
 }
 
+const sendCopy = {
+  latest: ["回到最新", "回到最新", "Jump to latest", "最新に戻る"],
+  bottom: ["底部", "底部", "Bottom", "一番下"],
+  pauseFollow: ["暂停跟随回复", "暫停跟隨回覆", "Pause auto-scroll", "自動スクロールを一時停止"],
+  oneUnread: ["1 条新消息", "1 則新訊息", "1 new message", "新着メッセージ 1 件"],
+  manyUnread: ["{n} 条新消息", "{n} 則新訊息", "{n} new messages", "新着メッセージ {n} 件"],
+  placeholder: ["说说你想做的事…", "說說你想做的事…", "What would you like to do?", "やりたいことを入力…"],
+  message: ["给{name}发消息", "傳訊息給{name}", "Message {name}", "{name} にメッセージを送信"],
+  send: ["发送", "傳送", "Send", "送信"],
+  sending: ["正在发送…", "正在傳送…", "Sending…", "送信中…"],
+  unknown: [
+    "发送结果未知。确认时沿用原请求编号，未送达的消息会发出。",
+    "傳送結果不明。確認時沿用原請求編號，未送達的訊息會送出。",
+    "Delivery unknown. Checking uses the original request ID and sends the message if it wasn’t delivered.",
+    "送信結果は不明です。確認には元のリクエスト ID を使い、未達の場合は送信します。",
+  ],
+  retry: ["重新发送", "重新傳送", "Retry", "再送信"],
+  check: ["确认发送结果", "確認傳送結果", "Check and send if needed", "送信結果を確認"],
+  edit: ["修改消息", "修改訊息", "Edit message", "メッセージを編集"],
+  remove: ["移除", "移除", "Remove", "削除"],
+  cancel: ["取消", "取消", "Cancel", "キャンセル"],
+  discard: ["移除这条草稿？", "移除這則草稿？", "Remove this draft?", "この下書きを削除しますか？"],
+  consequence: [
+    "将丢失这条消息的本地草稿和附件。已发出的请求仍可能送达，移除不会撤回消息。",
+    "將遺失這則訊息的本機草稿和附件。已送出的請求仍可能送達，移除不會收回訊息。",
+    "You’ll lose this local draft and its attachments. Removing it won’t recall the message. It may still be delivered.",
+    "この端末の下書きと添付ファイルを削除します。送信済みのメッセージは取り消せません。送信中の場合は後から届くことがあります。",
+  ],
+  unsent: ["尚未发送。", "尚未傳送。", "Message not sent.", "未送信です。"],
+  rejected: ["请检查消息和附件。", "請檢查訊息和附件。", "Check your message and attachments.", "メッセージと添付ファイルを確認してください。"],
+  denied: ["你现在不能在这个项目里发言，消息没有发出。", "你目前無法在這個專案中發言，訊息未送出。", "You can’t post in this project. The message wasn’t sent.", "このプロジェクトには投稿できないため、送信されませんでした。"],
+  blocked: ["请先发送或清空当前草稿，再编辑这条消息。", "請先傳送或清空目前的草稿，再編輯這則訊息。", "Send or clear the current draft before editing this message.", "編集中の下書きを送信または消去してから、このメッセージを編集してください。"],
+  viewer: ["你是访客：能看对话，不能发言", "你是訪客，只能閱讀對話", "Guests can read but can’t send messages.", "ゲストは閲覧のみ可能です。"],
+  verifying: ["正在核对空间权限…", "正在核對空間權限…", "Checking workspace access…", "スペースの権限を確認中…"],
+  accessRetry: ["重新检查空间权限", "重新檢查空間權限", "Recheck workspace access", "スペースの権限を再確認"],
+  unavailable: ["暂时无法确认权限", "暫時無法確認權限", "Can’t verify access yet", "権限を確認できません"],
+  image: ["待发送的图片", "待傳送的圖片", "Pending image", "送信待ちの画像"],
+  attach: ["添加图片", "加入圖片", "Add image", "画像を追加"],
+  removeImage: ["移除图片", "移除圖片", "Remove image", "画像を削除"],
+  tooMany: ["这条消息的图片超过当前限制，请重新选择图片。", "這則訊息的圖片超過目前上限，請重新選擇。", "Too many images. Select fewer to continue.", "画像の上限を超えています。選び直してください。"],
+  imageLimit: ["每条消息最多添加 {n} 张图片。", "每則訊息最多可加入 {n} 張圖片。", "Add up to {n} images per message.", "1 件のメッセージに添付できる画像は {n} 枚までです。"],
+  imageFailed: ["图片暂时无法添加，请重试。", "暫時無法加入圖片，請重試。", "Couldn’t add the image. Try again.", "画像を追加できません。もう一度お試しください。"],
+  transcribing: ["语音转写中…", "語音轉錄中…", "Transcribing…", "文字起こし中…"],
+  voice: ["语音消息", "語音訊息", "Voice message", "音声メッセージ"],
+  voiceFile: ["发送语音文件", "傳送語音檔", "Send audio file", "音声ファイルを送信"],
+  record: ["录制语音", "錄製語音", "Record voice", "音声を録音"],
+  recording: ["发送录音", "傳送錄音", "Send recording", "録音を送信"],
+  cancelRecording: ["放弃录音", "捨棄錄音", "Discard recording", "録音を破棄"],
+  voiceLarge: ["语音文件太大，请选择更短的录音。", "語音檔太大，請選擇較短的錄音。", "File too large. Choose a shorter recording.", "ファイルが大きすぎます。短い録音を選んでください。"],
+  micDenied: ["请在浏览器设置中允许此页面使用麦克风。", "請在瀏覽器設定中允許此頁面使用麥克風。", "Allow microphone access for this page in your browser settings.", "ブラウザの設定でこのページのマイクの使用を許可してください。"],
+  micFailed: ["麦克风暂时无法启动，请重试。", "麥克風暫時無法啟動，請重試。", "Couldn’t start the microphone. Try again.", "マイクを起動できません。もう一度お試しください。"],
+  recordingFailed: ["录音未完成，请重试。", "錄音未完成，請重試。", "Recording incomplete. Try again.", "録音できませんでした。もう一度お試しください。"],
+};
+const sendLocale = () => typeof taskLocale === "function" ? taskLocale(document) : "zh-CN";
+function sendText(key, lang = sendLocale()) {
+  const index = ["zh-CN","zh-TW","en","ja"].indexOf(lang);
+  return sendCopy[key][index] ?? sendCopy[key][0];
+}
+
 function pendingNode(p, first, last) {
-  const words = p.voice ? (p.state === "sending" ? "语音转写中…" : "语音消息") : p.text;
+  const lang = sendLocale(), t = key => sendText(key,lang);
+  const words = p.voice ? t(p.state === "sending" ? "transcribing" : "voice") : p.text;
   const node = h("article", { class: `turn mine pending ${p.state}${first ? " first" : ""}${last ? " last" : ""}${entrance(`p${p.clientId}`) ? " fresh" : ""}`, dataset: { client: p.clientId } });
   const body = h("div", { class: "body" });
   if (p.files.length) {
+    const images = pendingPictures.get(p.files);
+    for (const { children: [img] } of images ?? []) if (img.getAttribute("alt") !== t("image")) img.setAttribute("alt", t("image"));
     body.append(
       h(
         "div",
         { class: `pictures n${Math.min(p.files.length, 4)}` },
-        p.files.map((file) => h("span", { class: "picture" }, h("img", { src: previewUrl(file), alt: "待发送的图片" }))),
+        images ?? p.files.map((file) => h("span", { class: "picture" }, h("img", { src: previewUrl(file), alt: t("image") }))),
       ),
     );
   }
   if (words) body.append(h("p", { class: p.voice ? "words voice-note" : "words", text: words }));
   node.append(body);
   if (p.state === "sending") {
-    node.append(h("div", { class: "meta" }, h("span", { class: "tag", text: "正在发送…" })));
+    node.append(h("div", { class: "meta", lang }, h("span", { class: "tag", text: t("sending") })));
   } else {
     const actions = h("div", { class: "pending-actions" });
-    if (p.state === "failed") actions.append(h("button", { type: "button", class: "link retry", text: p.unknown ? "确认发送结果" : "重新发送", onclick: () => deliver(p) }));
-    else if (!p.voice) actions.append(h("button", { type: "button", class: "link retry", text: "修改消息", onclick: () => editPending(p) }));
-    actions.append(h("button", { type: "button", class: "link", text: "移除", onclick: () => discardPending(p) }));
-    node.append(h("div", { class: "meta error" }, h("span", { class: "tag", text: p.error ?? "尚未发送。" }), actions));
+    const disabled = Boolean(ui?.memoryHeld || ui?.checkingAccess || ui?.composer?.readOnly);
+    const id = "pending-warning-" + p.clientId;
+    if (p.state === "failed") actions.append(h("button", { type: "button", class: "link retry", disabled,
+      text: t(p.unknown ? "check" : "retry"), "aria-describedby": id, onclick: event => retryPending(p, event) }));
+    else if (!p.voice) actions.append(h("button", { type: "button", class: "link retry", disabled,
+      text: t("edit"), "aria-describedby": id, onclick: () => editPending(p) }));
+    actions.append(h("button", { type: "button", class: "link pending-remove", text: t("remove"),
+      onclick: event => discardPending(p,event.currentTarget) }));
+    node.append(h("div", { class: "meta error", lang }, h("span", { class: "tag", id, text: p.error || t("unsent") }), actions));
   }
   return node;
 }
 
 const previews = new WeakMap();
+const pendingPictures = new WeakMap();
 function previewUrl(file) {
   if (!previews.has(file)) previews.set(file, URL.createObjectURL(file));
   return previews.get(file);
 }
 
 function releasePreviews(files) {
+  pendingPictures.delete(files);
   for (const file of files) {
     if (previews.has(file)) URL.revokeObjectURL(previews.get(file));
     previews.delete(file);
@@ -1316,6 +1814,21 @@ function releasePreviews(files) {
 }
 
 // ---- approvals ------------------------------------------------------------------------------
+// A connectivity check is temporary. Replacing the card would discard an answer
+// being typed. Keep its node and never re-enable an already submitted decision.
+// 网络重核只暂停按钮，保留正在填写的回答，也不解锁已提交的决定。
+function gateApprovals(view) {
+  if (!view?.memoryHeld) {
+    for (const button of view?.heldButtons || []) if (button.isConnected) button.disabled = false;
+    if (view) view.heldButtons = null;
+    return;
+  }
+  for (const button of view.log?.querySelectorAll?.(".approval.pending button:enabled") || []) {
+    button.disabled = true;
+    (view.heldButtons ||= new Set()).add(button);
+  }
+}
+
 function approvalNode(snapshot) {
   const approval = store.approval(snapshot);
   const card = h("section", { class: `approval ${approval.status}${approval.inline ? " question" : ""}`, dataset: { approval: String(approval.id) } });
@@ -1408,7 +1921,7 @@ function expiryText(expiresAt, question = false) {
 
 async function decide(approval, decision, card, note = "") {
   const view = ui, current = store.approval(approval);
-  if (!canDecide() || (current.status && current.status !== "pending")) return;
+  if (view?.memoryHeld || !canDecide() || (current.status && current.status !== "pending")) return;
   if (current.expires_at <= nowSeconds()) {
     toast(expiryText(current.expires_at, current.inline), { error: true });
     return;
@@ -1426,6 +1939,7 @@ async function decide(approval, decision, card, note = "") {
     // 403 是服务器在说这个人不能做这个决定，而不是说他们已经登出了。
     toast(error.status === 403 ? "你在这个项目里不能处理这条请求。" : error.message, { error: true });
     for (const button of card.querySelectorAll("button")) button.disabled = false;
+    if (view?.memoryHeld) gateApprovals(view);
     if (error.status === 403) lostAccess(403);
     return;
   }
@@ -1518,13 +2032,14 @@ function openPicture(id) {
 // ---- 输入框 ----
 function buildComposer() {
   const features = session.features;
+  const lang = sendLocale(), t = key => sendText(key,lang);
   const files = [];
   const input = h("textarea", {
     class: "input",
     rows: "1",
     enterkeyhint: "send",
-    placeholder: "说说你想做的事…",
-    "aria-label": `给${session?.agent || "栖序"}发消息`,
+    lang, placeholder: t("placeholder"),
+    "aria-label": t("message").replace("{name}", () => session?.agent || "栖序"),
     autocomplete: "off",
     autocapitalize: "sentences",
     maxlength: "20000",
@@ -1532,20 +2047,21 @@ function buildComposer() {
   const chips = h("div", { class: "chips", hidden: true, "data-no-swipe": true });
   const hints = h("div", { class: "hints", hidden: true, role: "group", "aria-label": "快捷指令" });
   const picker = h("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
-  const attach = features.images ? iconButton("clip", "添加图片", () => writable() && picker.click(), "attach") : null;
-  const send = iconButton("send", "发送", () => writable() && submit(), "send primary");
-  const mic = features.voice && canRecord() ? iconButton("mic", "录制语音", () => writable() && startVoice(), "mic") : null;
+  const attach = features.images ? iconButton("clip", t("attach"), () => writable() && picker.click(), "attach") : null;
+  const send = iconButton("send", t("send"), () => writable() && submit(), "send primary");
+  const mic = features.voice && canRecord() ? iconButton("mic", t("record"), () => writable() && startVoice(), "mic") : null;
   const voicePicker = h("input", { type: "file", accept: "audio/*", hidden: true });
-  const audio = features.voice && !canRecord() ? iconButton("mic", "发送语音文件", () => writable() && voicePicker.click(), "mic") : null;
-  const actions = h("div", { class: "row-actions" }, mic, audio, send);
+  const audio = features.voice && !canRecord() ? iconButton("mic", t("voiceFile"), () => writable() && voicePicker.click(), "mic") : null;
+  const actions = h("div", { class: "row-actions", lang }, mic, audio, send);
   const recording = h("div", { class: "recording", hidden: true });
   const assignments = createChatAssignments({
-    document, api, randomUUID: () => newClientId(), agentsHref: scopedURL("/workspace?tab=agents"),
-    read: () => current() && !composer.readOnly ? { text: input.value, files: files.length,
+    document, api: (path, options) => chatRequest(current() ? ui : null, path, options),
+    randomUUID: () => newClientId(), agentsHref: scopedURL("/workspace?tab=agents"),
+    read: () => writable() ? { text: input.value, files: files.length,
       busy: composer.pendingImages || composer.pendingAudio || composer.voiceStarting || composer.voice } : null,
     onNotice: (message, error) => current() && toast(message, { error }),
     onCreated: async (task, { source, keepDraft }) => {
-      if (!current()) return;
+      if (!writable()) return;
       if (!keepDraft && source && input.value === source) { input.value = ""; refresh(); }
       // Give the plan focus before a composer resize can jump past it.
       // 新计划优先，避免输入框高度变化把审批卡片滚出视口。
@@ -1557,9 +2073,9 @@ function buildComposer() {
   const tools = h("div", { class: "composer-tools" }, attach, assignments.element, actions);
   const row = h("div", { class: "row" }, chips, input, tools);
   const element = h("footer", { class: "composer" }, hints, row, recording, picker, voicePicker);
-  const composer = { element, assignments, input, files, chips, hints, send, mic, row, recording, picker, voice: null, voiceStarting: false, pendingImages: 0, pendingAudio: 0, disposed: false, readOnly: false, epoch: 0 };
+  const composer = { element, assignments, input, files, chips, hints, send, mic, row, tools, recording, picker, voice: null, voiceStarting: false, pendingImages: 0, pendingAudio: 0, disposed: false, readOnly: false, epoch: 0 };
   const current = () => !composer.disposed && ui?.composer === composer;
-  const writable = () => current() && !composer.readOnly;
+  const writable = () => current() && !composer.readOnly && !ui.memoryHeld && !ui.checkingAccess;
   const writing = input.getAttribute("placeholder");
   const mediaBusy = () => Boolean(composer.pendingImages || composer.pendingAudio || composer.voice || composer.voiceStarting);
   composer.canAssign = () => writable() && !mediaBusy() && assignments.available();
@@ -1569,7 +2085,7 @@ function buildComposer() {
   // A visitor to a project can read it, and cannot add to it: the field says so, instead of
   // letting them write something that would only be refused.
   // 项目的访客可以读它，但不能往里添加：输入框会这么说，而不是让他们写一条只会被拒绝的内容。
-  composer.setReadOnly = (on, reason = "你是访客：能看对话，不能发言") => {
+  composer.setReadOnly = (on, reason = t("viewer")) => {
     if (on && !composer.readOnly) {
       // Invalidates unfinished media work even if write access is restored before it resolves.
       // 即使在媒体处理完之前重新获得写权限，也不能自动发出失权时的录音或附件。
@@ -1635,13 +2151,16 @@ function buildComposer() {
       input.style.height = `${Math.min(input.scrollHeight + border, 168)}px`;
     }
     const ready = input.value.trim() !== "" || files.length > 0;
-    send.disabled = composer.readOnly || !ready || mediaBusy();
+    const blocked = composer.readOnly || Boolean(current() && (ui.memoryHeld || ui.checkingAccess));
+    send.disabled = blocked || !ready || mediaBusy();
+    if (attach) attach.disabled = blocked;
     send.hidden = !ready && Boolean(mic || audio);
-    if (mic) { mic.hidden = ready; mic.disabled = composer.readOnly || mediaBusy(); }
-    if (audio) { audio.hidden = ready; audio.disabled = composer.readOnly || mediaBusy(); }
-    for (const button of assignments.element.children) button.disabled = composer.readOnly || mediaBusy();
+    if (mic) { mic.hidden = ready; mic.disabled = blocked || mediaBusy(); }
+    if (audio) { audio.hidden = ready; audio.disabled = blocked || mediaBusy(); }
+    for (const button of assignments.element.children) button.disabled = blocked || mediaBusy();
     if (current()) {
-      ui.welcome?.setAvailable(assignments.available(), composer.readOnly, mediaBusy());
+      ui.memory?.setEligible(!composer.readOnly && !mediaBusy() && !files.length && !chatCommand(input.value));
+      ui.welcome?.setAvailable(assignments.available(), blocked, mediaBusy());
       if (ui.intents) ui.intents.hidden = !ui.empty || composer.readOnly || Boolean(composer.voice);
     }
     suggest();
@@ -1693,13 +2212,13 @@ function buildComposer() {
     const file = voicePicker.files[0];
     voicePicker.value = "";
     if (!file || !writable() || mediaBusy()) return;
-    if (file.size > features.max_voice_bytes) return toast("语音文件太大，请选择更短的录音。", { error: true });
+    if (file.size > features.max_voice_bytes) return toast(t("voiceLarge"), { error: true });
     composer.pendingAudio += 1;
     refresh();
     let seconds;
     try { seconds = await audioDuration(file); }
     finally { composer.pendingAudio = Math.max(0, composer.pendingAudio - 1); if (current()) refresh(); }
-    if (!current() || composer.readOnly || epoch !== composer.epoch) return;
+    if (!writable() || epoch !== composer.epoch) return;
     const entry = store.addPending({ clientId: newClientId(), text: "", voice: { blob: file, name: file.name, seconds }, at: nowSeconds() });
     renderLog();
     scrollToBottom(false);
@@ -1718,7 +2237,8 @@ function buildComposer() {
   };
   root.addEventListener("dragover", dragover);
   root.addEventListener("drop", drop);
-  composer.hasDraft = () => Boolean(input.value.trim() || files.length || assignments.hasDraft() || mediaBusy());
+  composer.hasDraft = () => Boolean(input.value.trim() || files.length || assignments.hasDraft() || mediaBusy() ||
+    (current() && (ui.memory?.hasDraft() || ui.memory?.isWriting())));
   const beforeUnload = event => {
     if (!current()) return;
     if (composer.hasDraft() || store.pending.some(entry => entry.unknown)) {
@@ -1751,12 +2271,12 @@ function buildComposer() {
 
 async function addFiles(list) {
   const view = ui;
-  if (!view) return;
+  if (!view || view.memoryHeld || view.checkingAccess) return;
   const composer = view.composer, features = session.features;
   if (composer.disposed || composer.readOnly || !features.images) return;
   const epoch = composer.epoch;
   const room = features.max_images - composer.files.length - composer.pendingImages;
-  if (list.length > room) toast(`每条消息最多添加 ${features.max_images} 张图片。`, { error: true });
+  if (list.length > room) toast(sendText("imageLimit").replace("{n}", features.max_images), { error: true });
   const selected = list.slice(0, Math.max(room, 0));
   // Reserve the capacity before decoding: a second paste/drop may arrive while the first
   // batch is still being resized. Sending waits for that same reserved batch to finish.
@@ -1773,7 +2293,7 @@ async function addFiles(list) {
       composer.files.push(file);
     }
   } catch {
-    if (ui === view) toast("图片暂时无法添加，请重试。", { error: true });
+    if (ui === view) toast(sendText("imageFailed"), { error: true });
   } finally {
     composer.pendingImages = Math.max(0, composer.pendingImages - remaining);
     if (ui === view && !composer.disposed) { renderChips(); composer.refresh(); }
@@ -1788,8 +2308,8 @@ function renderChips() {
       h(
         "span",
         { class: "chip" },
-        h("img", { src: previewUrl(file), alt: "待发送的图片" }),
-        h("button", { type: "button", class: "chip-remove", "aria-label": "移除图片", onclick: () => {
+        h("img", { src: previewUrl(file), alt: sendText("image") }),
+        h("button", { type: "button", class: "chip-remove", "aria-label": sendText("removeImage"), onclick: () => {
           if (!ui || ui.composer.files !== files || !files.includes(file)) return;
           files.splice(files.indexOf(file), 1);
           releasePreviews([file]);
@@ -1810,36 +2330,88 @@ function clearComposer() {
 }
 
 async function submit() {
-  if (!ui) return;
+  if (!ui || ui.memoryHeld || ui.checkingAccess) return;
   const composer = ui.composer;
   if (composer.disposed || composer.readOnly || composer.pendingImages || composer.pendingAudio || composer.voiceStarting || composer.voice) return;
   const text = composer.input.value.trim();
   const files = composer.files.slice();
   if (!text && files.length === 0) return;
   if (!canDecide() && !files.length && /^\/(?:approve|deny)(?:\s|$)/i.test(text)) return toast("只有项目负责人可以处理请求。", { error: true });
-  const shortcut = /^\/(single|swarm)(?:\s+([\s\S]*))?$/i.exec(text);
-  const suffix = /\s+\/(single|swarm)$/i.exec(text);
-  if (shortcut || suffix) {
+  const shortcut = assignmentShortcut(text);
+  if (shortcut) {
     if (!composer.canAssign()) return toast("当前无法交办，请检查空间权限。", { error: true });
     const original = composer.input.value;
-    composer.input.value = shortcut ? shortcut[2] || "" : text.slice(0, suffix.index);
+    composer.input.value = shortcut.text;
     composer.refresh();
     if (!composer.canAssign()) { composer.input.value = original; composer.refresh(); return; }
-    return composer.assign((shortcut || suffix)[1].toLowerCase(), composer.input);
+    return composer.assign(shortcut.kind, composer.input);
   }
   ui.search?.close(false);
+  const memory = !files.length && !chatCommand(text) ? ui.memory : null;
+  const memoryVersion = memory?.recallVersion?.();
+  const skipMemory = memory?.takeSkip();
+  // Keep known dimensions through each pending state. Reserve a frame if
+  // the user sends before the image size is known, without waiting for decode.
+  // 待发期间沿用原预览。尚未知尺寸的图片先占位，不等待解码或改变阅读位置。
+  if (files.length && composer.chips.children.length === files.length) {
+    const images = Array.from(composer.chips.children, chip => chip.children[0]);
+    pendingPictures.set(files, images.map(image => h("span", {
+      class: image.complete && image.naturalWidth && image.naturalHeight ? "picture" : "picture preview-slot",
+    }, image)));
+  }
   composer.files.length = 0; // the entry owns them now / 现在这些归这个条目所有了
   clearComposer();
-  const entry = store.addPending({ clientId: newClientId(), text, files, at: nowSeconds() });
+  const entry = store.addPending({ clientId: newClientId(), text, files, at: nowSeconds(), skipMemory, memoryVersion });
   renderLog();
   scrollToBottom(false);
   composer.input.focus({ preventScroll: true });
   await deliver(entry);
 }
 
+// The retry button disappears during delivery. Keep Enter on a non-actionable
+// target until the reader deliberately tabs to a new control.
+// 重试时原按钮会消失。让焦点停在不可执行操作的节点上，直到用户主动按 Tab。
+async function retryPending(entry, event) {
+  const view = ui, button = event?.currentTarget;
+  if (!event?.isTrusted || event.detail !== 0) return deliver(entry);
+  const key = "p" + entry.clientId;
+  if (!view || entry.inFlight || !button.isConnected || rendered.get(key)?.node.querySelector(".retry") !== button) return;
+  const { log } = view, epoch = view.composer.epoch, scope = deliveryScope(view);
+  const visible = () => !document.hidden && document.hasFocus() && !document.querySelector("dialog[open]") &&
+    log.isConnected && log.clientHeight > 0 && !log.closest("[hidden], [inert]");
+  if (!scope || document.activeElement !== button || view.memoryHeld || !visible()) return deliver(entry);
+
+  const cancel = () => {
+    log.removeEventListener("blur", cancel);
+    if (view.cancelRetryFocus === cancel) view.cancelRetryFocus = null;
+  };
+  view.cancelRetryFocus?.();
+  view.cancelRetryFocus = cancel;
+  log.addEventListener("blur", cancel);
+  try {
+    log.focus({ preventScroll: true });
+    if (document.activeElement !== log) cancel();
+    await deliver(entry);
+    if (view.cancelRetryFocus !== cancel || ui !== view || view.log !== log || document.activeElement !== log ||
+        view.memoryHeld || view.composer.epoch !== epoch || store.findPending(entry.clientId) !== entry ||
+        entry.state === "sending" || !visible() || !nearBottom()) return;
+    const current = deliveryScope(view);
+    if (!current || Object.keys(scope).some(k => current[k] !== scope[k])) return;
+    const tag = rendered.get(key)?.node.querySelector(".meta.error .tag");
+    if (!tag || !log.contains(tag)) return;
+    const box = tag.getBoundingClientRect(), area = log.getBoundingClientRect();
+    if (!box.height || box.top < area.top || box.bottom > area.bottom) return;
+    tag.tabIndex = -1;
+    tag.focus({ preventScroll: true });
+  } finally {
+    cancel();
+  }
+}
+
 async function deliver(entry) {
   const view = ui;
-  if (!view || view.composer.readOnly || entry.inFlight || store.findPending(entry.clientId) !== entry) return;
+  if (!view || view.memoryHeld || view.checkingAccess || view.composer.readOnly || entry.inFlight || store.findPending(entry.clientId) !== entry) return;
+  if (!sentFrom.has(entry)) sentFrom.set(entry, { scope: deliveryScope(view) });
   entry.inFlight = true;
   entry.state = "sending";
   entry.error = null;
@@ -1847,6 +2419,8 @@ async function deliver(entry) {
   const form = new FormData();
   form.set("text", entry.text);
   form.set("client_id", entry.clientId);
+  if (entry.skipMemory === true) form.set("skip_memory", "1");
+  else if (Number.isSafeInteger(entry.memoryVersion) && entry.memoryVersion > 0) form.set("memory_version", String(entry.memoryVersion));
   for (const file of entry.files) form.append("image", file, file.name || "photo.jpg");
   if (entry.voice) {
     form.set("voice", entry.voice.blob, entry.voice.name);
@@ -1867,8 +2441,11 @@ async function deliver(entry) {
     if (error.status === 401) return lostAccess(401);
     entry.state = error.status === 422 ? "rejected" : "failed";
     entry.unknown = !error.status || error.status >= 500;
-    entry.error = entry.unknown ? "发送结果未知。确认时沿用原请求编号，未送达的消息会发出。" : error.status === 403 ? "你现在不能在这个项目里发言，消息没有发出。" : error.message;
+    entry.error = entry.unknown ? sendText("unknown") : error.status === 403 ? sendText("denied")
+      : sendLocale() === "zh-CN" && error.message ? error.message : sendText(error.status === 422 ? "rejected" : "unsent");
+    const follow = pendingEnd(view);
     renderLog();
+    follow?.();
     if (error.status === 403) lostAccess(403);
   } finally {
     entry.inFlight = false;
@@ -1876,18 +2453,20 @@ async function deliver(entry) {
 }
 
 function editPending(p) {
-  if (!ui || ui.composer.readOnly || p.voice || store.findPending(p.clientId) !== p) return;
+  if (!ui || ui.memoryHeld || ui.checkingAccess || ui.composer.readOnly || p.voice || store.findPending(p.clientId) !== p) return;
   const composer = ui.composer;
   if (composer.disposed || composer.input.value.trim() || composer.files.length || composer.pendingImages || composer.pendingAudio || composer.voiceStarting || composer.voice) {
-    toast("请先发送或清空当前草稿，再编辑这条消息。");
+    toast(sendText("blocked"));
     return;
   }
   if (p.files.length > session.features.max_images) {
-    toast("这条消息的图片超过当前限制，请重新选择图片。", { error: true });
+    toast(sendText("tooMany"), { error: true });
     return;
   }
   composer.input.value = p.text;
   composer.files.push(...p.files);
+  pendingPictures.delete(p.files);
+  ui.memory?.restoreSkip(p.skipMemory);
   store.dropPending(p.clientId);
   renderChips();
   composer.refresh();
@@ -1895,17 +2474,49 @@ function editPending(p) {
   composer.input.focus();
 }
 
-function discardPending(p) {
-  if (!ui || p.inFlight || store.findPending(p.clientId) !== p) return;
-  releasePreviews(p.files);
-  store.dropPending(p.clientId);
-  renderLog();
+function discardPending(p, opener) {
+  const view = ui;
+  const current = () => view && ui === view && !p.inFlight && store.findPending(p.clientId) === p;
+  if (!current() || view.discardDialog || !opener?.isConnected) return;
+  const lang = sendLocale(), t = key => sendText(key,lang);
+  const cancel = h("button", {type:"button", class:"decline", text:t("cancel"), autofocus:true});
+  const remove = h("button", {type:"button", class:"danger", text:t("remove")});
+  const dialog = h("dialog", {class:"pending-discard", lang, "aria-labelledby":"discard-title", "aria-describedby":"discard-detail"},
+    h("h2", {id:"discard-title", text:t("discard")}), h("p", {id:"discard-detail", text:t("consequence")}),
+    h("div", {class:"discard-actions"}, cancel, remove));
+  let discarded = false;
+  cancel.addEventListener("click", () => dialog.close());
+  remove.addEventListener("click", () => {
+    // The live stream can settle a pending item while the dialog is open.
+    // 对话流可能在确认期间已送达。只移除仍属于本页的那份草稿。
+    if (dialog.open && current()) {
+      discarded = true;
+      store.dropPending(p.clientId);
+      releasePreviews(p.files);
+      renderLog();
+    }
+    dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (ui !== view || view.discardDialog !== dialog) return;
+    view.discardDialog = null;
+    view.discardEntry = null;
+    const trigger = opener.isConnected ? opener : rendered.get("p" + p.clientId)?.node.querySelector(".pending-remove");
+    const target = !discarded && current() && trigger ? trigger : view.log;
+    target.focus({preventScroll:true});
+  });
+  view.discardDialog = dialog;
+  view.discardEntry = p;
+  document.body.append(dialog);
+  dialog.showModal();
+  cancel.focus({preventScroll:true});
 }
 
 // ---- voice ----------------------------------------------------------------------------------
 async function startVoice() {
   const view = ui;
-  if (!view) return;
+  if (!view || view.memoryHeld || view.checkingAccess) return;
   const composer = view.composer;
   if (composer.disposed || composer.readOnly || composer.voice || composer.voiceStarting || composer.pendingImages) return;
   const epoch = composer.epoch;
@@ -1922,7 +2533,7 @@ async function startVoice() {
   } catch (error) {
     if (!active()) return;
     const denied = error?.name === "NotAllowedError";
-    toast(denied ? "请在浏览器设置中允许此页面使用麦克风。" : "麦克风暂时无法启动，请重试。", { error: true });
+    toast(sendText(denied ? "micDenied" : "micFailed"), { error: true });
     return;
   } finally {
     composer.voiceStarting = false;
@@ -1944,8 +2555,8 @@ async function startVoice() {
   const restoreRecordingFocus = document.activeElement === composer.input || (startedFromMic && (!document.activeElement || document.activeElement === document.body || document.activeElement === composer.mic));
   composer.row.hidden = true;
   composer.recording.hidden = false;
-  const cancelRecording = iconButton("close", "放弃录音", () => { cancelled = true; take.cancel(); }, "discard");
-  const sendRecording = iconButton("send", "发送录音", () => take.stop(), "send primary");
+  const cancelRecording = iconButton("close", sendText("cancelRecording"), () => { cancelled = true; take.cancel(); }, "discard");
+  const sendRecording = iconButton("send", sendText("recording"), () => take.stop(), "send primary");
   composer.recording.replaceChildren(
     cancelRecording,
     h("span", { class: "rec-dot", "aria-hidden": "true" }),
@@ -1961,7 +2572,7 @@ async function startVoice() {
     scrollToBottom(false);
     await deliver(entry);
   } catch {
-    if (active()) toast("录音未完成，请重试。", { error: true });
+    if (active()) toast(sendText("recordingFailed"), { error: true });
   } finally {
     const restore = document.activeElement === cancelRecording || document.activeElement === sendRecording;
     if (composer.voice === take) composer.voice = null;
@@ -2033,11 +2644,12 @@ async function openSettings() {
     if (ui !== view || !dialog.open) return;
     if ((view.composer.hasDraft() || store.pending.length) &&
         !window.confirm("退出会清除本页草稿和未确认的消息。已发送的请求仍可能完成，确定退出？")) return;
+    const path = scopedURL("/api/logout");
     dialog.close();
     signedOut();
     const landing = root.firstElementChild;
     try {
-      await api("/api/logout", { method: "POST" });
+      await api(path, { method: "POST" });
     } catch (error) {
       if (error.status !== 401 && error.name !== "AbortError" && !ui && !starting && root.firstElementChild === landing) {
         showPairing("本页内容已清空，但退出尚未确认。请恢复网络后再次退出。");
@@ -2119,6 +2731,7 @@ function setBadge(count) {
 }
 
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden) holdChatMemory(ui);
   if (document.hidden || !live) return;
   unread = 0;
   setBadge(0);
@@ -2126,9 +2739,25 @@ document.addEventListener("visibilitychange", () => {
   live.reconnect(); // a phone that slept may have left the stream half open
   void ui?.cards?.refresh();
 });
+window.addEventListener("offline", () => holdChatMemory(ui));
+window.addEventListener("focus", () => {
+  const view = ui;
+  if (!view || document.hidden || live?.state !== "open" || view.memoryHeld || view.checkingAccess) return;
+  if (view.memory) return void view.memory.load();
+  if (view.pendingMemory) {
+    view.pendingMemory.clear();
+    view.pendingMemory = null;
+    void loadChatMemory(view);
+  }
+});
 window.addEventListener("online", () => { live?.reconnect(); void ui?.cards?.refresh(); });
+window.addEventListener("pagehide", () => {
+  if (!ui) return;
+  suspendContext(ui);
+  live?.stop();
+});
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted) { live?.reconnect(); void ui?.cards?.refresh(); }
+  if (event.persisted && ui) { void recheckAccess(); void ui.cards?.refresh(); }
 });
 
 window.addEventListener("hashchange", () => { if (hasPairingFragment()) void start(); });

@@ -4,14 +4,56 @@ import { ApiError, RequestScope } from "./query.js";
 export { ApiError };
 
 let accessLost = () => {};
-const requests = new RequestScope({ resolve: scopedURL, onAccessLost: status => accessLost(status) });
-export function invalidateRequests() { requests.clear(); }
-export function setRequestContext(principal) { requests.setContext(String(principal ?? "owner")); }
+let pageBinding = null;
+const requests = new RequestScope({
+  resolve(path) {
+    if (pageBinding && !path.startsWith("/api/")) throw bindingError();
+    return scopedURL(path);
+  },
+  onAccessLost: status => accessLost(status),
+});
+const bindingError = () => new ApiError(403, "页面身份已变化，请重新打开。");
+const marker = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+export function invalidateRequests() { pageBinding = null; requests.clear(); }
+export function setRequestContext(principal, session = {}) {
+  const { space_id: space, page_context: page } = session;
+  const modern = Object.hasOwn(session, "page_context") || Object.hasOwn(session, "chat_generation");
+  if (modern && (!marker(page) || typeof space !== "string" || !space.trim() ||
+      typeof principal !== "string" || !principal.trim() || principal !== session.principal_id)) throw bindingError();
+  if (pageBinding && (pageBinding.principal !== principal || pageBinding.space !== space || pageBinding.page !== page)) {
+    throw bindingError();
+  }
+  if (modern) pageBinding ||= Object.freeze({ principal, space, page });
+  requests.setContext(String(principal ?? "owner"));
+}
 export function onAccessLost(callback) { accessLost = callback; }
 
+// A page check is neither a credential nor a navigation parameter. Keep the first
+// verified session even when another tab changes the shared browser cookie.
+// 校验值只用于 API 请求。其他标签页重新登录时，旧页面不能自动改绑。
+export function boundAPI(path, space, page) {
+  if (typeof path !== "string" || !path.startsWith("/api/") || /[\\#\u0000-\u0020]/.test(path) ||
+      typeof space !== "string" || !space.trim() || !marker(page)) throw bindingError();
+  const cut = path.indexOf("?");
+  const base = cut < 0 ? path : path.slice(0, cut);
+  if (/(?:^|\/)\.{1,2}(?:\/|$)|%2e/i.test(base)) throw bindingError();
+  const params = new URLSearchParams(cut < 0 ? "" : path.slice(cut + 1));
+  if (params.has("chat_generation")) throw bindingError();
+  for (const [key, value] of [["space", space], ["page_context", page]]) {
+    const supplied = params.getAll(key);
+    if (supplied.length > 1 || (supplied.length && supplied[0] !== value)) throw bindingError();
+    params.set(key, value);
+  }
+  return base + "?" + params;
+}
+
 export function scopedURL(path) {
-  if (typeof location === "undefined") return path;
-  const space = new URLSearchParams(location.search).get("space");
+  const selected = typeof location === "undefined" ? [] : new URLSearchParams(location.search).getAll("space");
+  const space = selected[0];
+  if (path.startsWith("/api/")) {
+    if (selected.length > 1 || (selected.length && (!space.trim() || (pageBinding && space !== pageBinding.space)))) throw bindingError();
+    if (pageBinding) return boundAPI(path, pageBinding.space, pageBinding.page);
+  }
   if (!space) return path;
   const url = new URL(path, location.origin);
   url.searchParams.set("space", space);
@@ -37,11 +79,17 @@ export function api(path, options = {}) { return requests.request(path, options)
  */
 export async function whoAmI(space = "") {
   try {
-    const response = await fetch(`/api/v3/me${space ? `?space=${encodeURIComponent(space)}` : ""}`, {
+    const original = pageBinding;
+    const path = `/api/v3/me${space ? `?space=${encodeURIComponent(space)}` : ""}`;
+    const response = await fetch(original ? scopedURL(path) : path, {
       credentials: "same-origin", cache: "no-store", headers: { "X-PA": "1", Accept: "application/json" },
     });
-    return response.ok ? await response.json() : response.status;
-  } catch { return 0; }
+    const result = response.ok ? await response.json() : response.status;
+    if (original !== pageBinding) return 0;
+    if (original && response.ok && (result?.principal?.id !== original.principal ||
+        result.space_id !== original.space || result.page_context !== original.page)) return 403;
+    return result;
+  } catch (error) { return error?.status === 403 ? 403 : 0; }
 }
 
 /**
@@ -115,9 +163,12 @@ export async function agentSetupBlob(agentId, kind) {
  * 漏掉的内容会从数据库重放，所以一次迟到或丢失的提醒，不会造成任何损失。
  */
 export class Live {
-  constructor({ after, onHello, onTurn, onActivity, onApprovals, onDrafts = () => {}, onAssistantChanged = () => {}, onSignout, onState }) {
+  constructor({
+    after, onHello, onTurn, onActivity, onApprovals, onSignout, onState,
+    onDrafts = () => {}, onAssistantChanged = () => {}, onMcpProgress = () => {}, onMemoryInvalidated = () => {},
+  }) {
     this.after = after;
-    this.on = { onHello, onTurn, onActivity, onApprovals, onDrafts, onAssistantChanged, onSignout, onState };
+    this.on = { onHello, onTurn, onActivity, onApprovals, onDrafts, onAssistantChanged, onMcpProgress, onMemoryInvalidated, onSignout, onState };
     this.source = null;
     this.state = "closed";
     this.retryTimer = null;
@@ -127,27 +178,40 @@ export class Live {
   start() {
     this.stop();
     const url = `/api/stream?after=${encodeURIComponent(this.after())}`;
-    const source = new EventSource(scopedURL(url));
+    let path;
+    try { path = scopedURL(url); } catch { this.on.onSignout(); return; }
+    const source = new EventSource(path);
+    const bound = pageBinding;
+    const current = () => this.source === source && bound === pageBinding;
     this.source = source;
     this._set("connecting");
     source.addEventListener("hello", (e) => {
-      if (this.source !== source) return;
+      if (!current()) return;
       this.failures = 0;
       this._set("open");
       this.on.onHello(JSON.parse(e.data));
     });
     for (const [event, callback] of [["turn", "onTurn"], ["activity", "onActivity"], ["approvals", "onApprovals"], ["drafts", "onDrafts"], ["assistant_changed", "onAssistantChanged"]]) {
       source.addEventListener(event, (e) => {
-        if (this.source === source) this.on[callback](JSON.parse(e.data));
+        if (current() && (!bound || this.state === "open")) this.on[callback](JSON.parse(e.data));
       });
     }
+    source.addEventListener("memory_invalidated", () => {
+      if (current() && this.state === "open") this.on.onMemoryInvalidated();
+    });
+    source.addEventListener("mcp_progress", (e) => {
+      if (!current() || this.state !== "open") return;
+      let value = null;
+      try { value = JSON.parse(e.data); } catch { /* clear an invalid measurement */ }
+      this.on.onMcpProgress(value);
+    });
     source.addEventListener("signout", () => {
-      if (this.source !== source) return;
+      if (!current()) return;
       this.stop();
       this.on.onSignout();
     });
     source.onerror = () => {
-      if (this.source !== source) return;
+      if (!current()) return;
       this._set("down");
       if (source.readyState === EventSource.CLOSED) this._check(source);
     };
@@ -177,22 +241,25 @@ export class Live {
   async _check(source) {
     // the browser gave up on this stream: was it the session, or only the network?
     // 浏览器放弃了这条流：是会话的问题，还是只是网络的问题？
+    const bound = pageBinding;
     try {
-      await api("/api/session");
+      const session = await api("/api/session");
+      if (bound && (session?.principal_id !== bound.principal || session.space_id !== bound.space ||
+          session.page_context !== bound.page)) throw bindingError();
     } catch (error) {
-      if (this.source !== source) return;
+      if (this.source !== source || bound !== pageBinding) return;
       if ([401, 403].includes(error.status)) {
         this.stop();
         this.on.onSignout();
         return;
       }
     }
-    if (this.source !== source) return;
+    if (this.source !== source || bound !== pageBinding) return;
     this.failures += 1;
     const wait = Math.min(30_000, 1500 * 2 ** Math.min(this.failures, 5));
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      this.start();
+      if (this.source === source && bound === pageBinding) this.start();
     }, wait);
   }
 

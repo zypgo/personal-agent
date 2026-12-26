@@ -260,6 +260,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v3/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Schema Only Endpoint */
+        get: operations["v3_mcp_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v3/me": {
         parameters: {
             query?: never;
@@ -289,6 +306,57 @@ export interface paths {
         put?: never;
         /** Schema Only Endpoint */
         post: operations["v3_members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Schema Only Endpoint */
+        get: operations["v3_memory_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/memory/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Schema Only Endpoint */
+        post: operations["v3_memory_query_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v3/memory/write": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Schema Only Endpoint */
+        post: operations["v3_memory_write_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -846,6 +914,11 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** ChatSource */
+        ChatSource: {
+            /** Turn Id */
+            turn_id: number;
+        };
         /** ClaimNode */
         ClaimNode: {
             /** Capabilities */
@@ -909,6 +982,53 @@ export interface components {
              */
             stdout: string;
         };
+        /** CorrectMemory */
+        CorrectMemory: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "correct";
+            /**
+             * Expected
+             * @description At most 65536 UTF-8 bytes.
+             */
+            expected: string;
+            /** Generation */
+            generation: number;
+            /** Id */
+            id: string;
+            /** Line End */
+            line_end: number;
+            /** Line Start */
+            line_start: number;
+            /**
+             * Replacement
+             * @description At most 65536 UTF-8 bytes.
+             */
+            replacement: string;
+            /** Revision */
+            revision: number;
+        };
+        /** CreateMemory */
+        CreateMemory: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "create";
+            /** Request Id */
+            request_id: string;
+            /** @default null */
+            source: components["schemas"]["ChatSource"] | null;
+            /**
+             * Text
+             * @description At most 65536 UTF-8 bytes.
+             */
+            text: string;
+            /** Title */
+            title: string;
+        };
         /** CreateSpace */
         CreateSpace: {
             /** Name */
@@ -931,6 +1051,48 @@ export interface components {
             timeout_s: number;
             /** Title */
             title: string;
+        };
+        /** CurrentMemory */
+        CurrentMemory: {
+            /** Generation */
+            generation: number;
+            /** Id */
+            id: string;
+            /** Line End */
+            line_end: number;
+            /** Line Start */
+            line_start: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "phrase" | "title" | "terms";
+            /** Revision */
+            revision: number;
+            /**
+             * Status
+             * @constant
+             */
+            status: "current";
+        };
+        /** DeleteMemory */
+        DeleteMemory: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "delete";
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: true;
+            /** Generation */
+            generation: number;
+            /** Id */
+            id: string;
+            /** Revision */
+            revision: number;
         };
         /** DevicesResponse */
         DevicesResponse: {
@@ -1020,6 +1182,10 @@ export interface components {
         };
         /** IdentityResponse */
         IdentityResponse: {
+            /** Chat Generation */
+            chat_generation: string;
+            /** Page Context */
+            page_context: string;
             principal: components["schemas"]["Principal"];
             /**
              * Role
@@ -1122,6 +1288,50 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** McpCapabilities */
+        McpCapabilities: {
+            /** Completions */
+            completions: boolean;
+            /** Prompts */
+            prompts: boolean;
+            /** Resources */
+            resources: boolean;
+            /** Tasks */
+            tasks: boolean;
+            /** Templates */
+            templates: boolean;
+            /** Tools */
+            tools: boolean;
+        };
+        /** McpCounts */
+        McpCounts: {
+            /** Available */
+            available: number;
+            /** Configured */
+            configured: number;
+            /** Disabled */
+            disabled: number;
+            /** Login */
+            login: number;
+            /** Review */
+            review: number;
+            /** Stale */
+            stale: number;
+            /** Unavailable */
+            unavailable: number;
+            /** Unchecked */
+            unchecked: number;
+        };
+        /** McpDiagnostics */
+        McpDiagnostics: {
+            capabilities: components["schemas"]["McpCapabilities"];
+            counts: components["schemas"]["McpCounts"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unconfigured" | "disabled" | "unchecked" | "review" | "login" | "stale" | "unavailable" | "available";
+        };
         /** MembersResponse */
         MembersResponse: {
             /** Members */
@@ -1131,6 +1341,169 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** MemoryDetail */
+        MemoryDetail: {
+            /** Can Edit */
+            can_edit: boolean;
+            /** Expired */
+            expired: boolean;
+            /** Generation */
+            generation: number;
+            hit?: components["schemas"]["MemoryHit"] | null;
+            /** Id */
+            id: string;
+            /** Paused */
+            paused: boolean;
+            /** Revision */
+            revision: number;
+            source: components["schemas"]["MemorySource"];
+            /** Text */
+            text: string;
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: number;
+        };
+        /** MemoryHit */
+        MemoryHit: {
+            /** Excerpt */
+            excerpt: string;
+            /** Line End */
+            line_end: number;
+            /** Line Start */
+            line_start: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "phrase" | "title" | "terms";
+        };
+        /** MemoryItem */
+        MemoryItem: {
+            /** Expired */
+            expired: boolean;
+            /** Generation */
+            generation: number;
+            hit?: components["schemas"]["MemoryHit"] | null;
+            /** Id */
+            id: string;
+            /** Paused */
+            paused: boolean;
+            /** Revision */
+            revision: number;
+            source: components["schemas"]["MemorySource"];
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: number;
+        };
+        /** MemoryList */
+        MemoryList: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "list";
+            /**
+             * Cursor
+             * @default null
+             */
+            cursor: string | null;
+            /**
+             * Include Paused
+             * @default false
+             */
+            include_paused: boolean;
+            /**
+             * Limit
+             * @default 20
+             */
+            limit: number;
+            /**
+             * Query
+             * @default
+             */
+            query: string;
+        };
+        /** MemoryOpen */
+        MemoryOpen: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "open";
+            /** Generation */
+            generation: number;
+            /** Id */
+            id: string;
+            /** Revision */
+            revision: number;
+        };
+        /** MemoryPage */
+        MemoryPage: {
+            /** Items */
+            items: components["schemas"]["MemoryItem"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Partial */
+            partial: boolean;
+        };
+        /** MemoryPreference */
+        MemoryPreference: {
+            /** Enabled */
+            enabled: boolean;
+            /** Version */
+            version: number;
+        };
+        /** MemoryQuery */
+        MemoryQuery: components["schemas"]["MemoryList"] | components["schemas"]["MemoryOpen"] | components["schemas"]["MemoryReceiptRequest"];
+        /** MemoryQueryResult */
+        MemoryQueryResult: components["schemas"]["MemoryPage"] | components["schemas"]["MemoryDetail"] | components["schemas"]["MemoryReceipt"];
+        /** MemoryReceipt */
+        MemoryReceipt: {
+            /** Count */
+            count: number;
+            /** Items */
+            items: (components["schemas"]["CurrentMemory"] | components["schemas"]["PastMemory"])[];
+        };
+        /** MemoryReceiptRequest */
+        MemoryReceiptRequest: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "receipt";
+            /** Turn Id */
+            turn_id: number;
+        };
+        /** MemoryRemoved */
+        MemoryRemoved: {
+            /** Generation */
+            generation: number;
+            /** Id */
+            id: string;
+            /** Revision */
+            revision: number;
+            /**
+             * Status
+             * @constant
+             */
+            status: "removed";
+        };
+        /** MemorySource */
+        MemorySource: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "manual" | "chat" | "agent" | "dream" | "external" | "unknown";
+            /** Turn Id */
+            turn_id?: number | null;
+        };
+        /** MemoryWrite */
+        MemoryWrite: components["schemas"]["SetMemoryPreference"] | components["schemas"]["CreateMemory"] | components["schemas"]["CorrectMemory"] | components["schemas"]["PauseMemory"] | components["schemas"]["DeleteMemory"];
+        /** MemoryWriteResult */
+        MemoryWriteResult: components["schemas"]["MemoryPreference"] | components["schemas"]["MemoryDetail"] | components["schemas"]["MemoryRemoved"];
         /** NodeAttempt */
         NodeAttempt: {
             /** Generation */
@@ -1458,6 +1831,35 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** PastMemory */
+        PastMemory: {
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "phrase" | "title" | "terms";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "updated" | "paused" | "expired" | "removed" | "unavailable";
+        };
+        /** PauseMemory */
+        PauseMemory: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "pause";
+            /** Generation */
+            generation: number;
+            /** Id */
+            id: string;
+            /** Paused */
+            paused: boolean;
+            /** Revision */
+            revision: number;
+        };
         /** Principal */
         Principal: {
             /** Authz Version */
@@ -1534,6 +1936,18 @@ export interface components {
             revoked: number;
         } & {
             [key: string]: unknown;
+        };
+        /** SetMemoryPreference */
+        SetMemoryPreference: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "preference";
+            /** Enabled */
+            enabled: boolean;
+            /** Version */
+            version: number;
         };
         /** Space */
         Space: {
@@ -1812,7 +2226,9 @@ export interface operations {
         parameters: {
             query?: {
                 after?: number;
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -1909,7 +2325,9 @@ export interface operations {
     v3_channel_pair_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -2006,7 +2424,9 @@ export interface operations {
     v3_channel_bindings_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -2101,7 +2521,9 @@ export interface operations {
     v3_channel_revoke_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -2201,7 +2623,12 @@ export interface operations {
     };
     v3_devices_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2293,7 +2720,12 @@ export interface operations {
     };
     v3_device_revoke_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header: {
                 "X-PA": "1";
             };
@@ -2389,7 +2821,12 @@ export interface operations {
     };
     v3_device_pair_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header: {
                 "X-PA": "1";
             };
@@ -2488,7 +2925,9 @@ export interface operations {
     v3_diagnostics_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -2681,7 +3120,9 @@ export interface operations {
     v3_invite_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -2880,7 +3321,9 @@ export interface operations {
     v3_invites_revoke_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -2977,7 +3420,9 @@ export interface operations {
     v3_approve_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -3080,8 +3525,10 @@ export interface operations {
     v3_knowledge_get: {
         parameters: {
             query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
                 q?: string;
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -3176,7 +3623,9 @@ export interface operations {
     v3_knowledge_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -3277,8 +3726,10 @@ export interface operations {
     v3_knowledge_history_get: {
         parameters: {
             query: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
                 path: string;
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -3370,11 +3821,121 @@ export interface operations {
             };
         };
     };
+    v3_mcp_status_get: {
+        parameters: {
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Only the instance owner's personal space. Required with page_context. */
+                space?: "personal-owner";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDiagnostics"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     v3_me_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
+                /** @description Select a new space using the original space and page_context. */
+                switch_to?: string;
             };
             header?: never;
             path?: never;
@@ -3468,7 +4029,9 @@ export interface operations {
     v3_members_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -3563,7 +4126,9 @@ export interface operations {
     v3_members_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -3661,9 +4226,344 @@ export interface operations {
             };
         };
     };
+    v3_memory_status_get: {
+        parameters: {
+            query: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context: string;
+                /** @description The caller's own personal space from the same page as page_context. */
+                space: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryPreference"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    v3_memory_query_post: {
+        parameters: {
+            query: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context: string;
+                /** @description The caller's own personal space from the same page as page_context. */
+                space: string;
+            };
+            header: {
+                "X-PA": "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryQuery"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryQueryResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    v3_memory_write_post: {
+        parameters: {
+            query: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context: string;
+                /** @description The caller's own personal space from the same page as page_context. */
+                space: string;
+            };
+            header: {
+                "X-PA": "1";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryWriteResult"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Content Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     v3_node_invite_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header: {
                 "X-PA": "1";
             };
@@ -3762,7 +4662,9 @@ export interface operations {
     v3_node_list_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -3856,7 +4758,12 @@ export interface operations {
     };
     v3_node_revoke_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header: {
                 "X-PA": "1";
             };
@@ -4246,7 +5153,9 @@ export interface operations {
     v3_obsidian_status_get: {
         parameters: {
             query?: {
-                /** @description Only the instance owner's personal space. No other query parameters. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Only the instance owner's personal space. Required with page_context. */
                 space?: "personal-owner";
             };
             header?: never;
@@ -4359,7 +5268,9 @@ export interface operations {
     v3_obsidian_query_post: {
         parameters: {
             query?: {
-                /** @description Only the instance owner's personal space. No other query parameters. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Only the instance owner's personal space. Required with page_context. */
                 space?: "personal-owner";
             };
             header: {
@@ -4478,7 +5389,9 @@ export interface operations {
     v3_obsidian_write_post: {
         parameters: {
             query?: {
-                /** @description Only the instance owner's personal space. No other query parameters. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Only the instance owner's personal space. Required with page_context. */
                 space?: "personal-owner";
             };
             header: {
@@ -4694,7 +5607,12 @@ export interface operations {
     };
     v3_recovery_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header: {
                 "X-PA": "1";
             };
@@ -4788,7 +5706,12 @@ export interface operations {
     };
     v3_review_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4880,7 +5803,12 @@ export interface operations {
     };
     v3_review_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header: {
                 "X-PA": "1";
             };
@@ -4978,7 +5906,12 @@ export interface operations {
     };
     v3_create_space_post: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description Original page's space. Required with page_context. */
+                space?: string;
+            };
             header: {
                 "X-PA": "1";
             };
@@ -5077,7 +6010,9 @@ export interface operations {
     v3_tasks_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -5172,7 +6107,9 @@ export interface operations {
     v3_tasks_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -5273,7 +6210,9 @@ export interface operations {
     v3_task_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -5370,7 +6309,9 @@ export interface operations {
     v3_cancel_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -5469,7 +6410,9 @@ export interface operations {
     v3_question_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -5572,7 +6515,9 @@ export interface operations {
     v3_answer_question_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -5676,7 +6621,9 @@ export interface operations {
     v3_revise_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -5779,7 +6726,9 @@ export interface operations {
     v3_step_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -5882,7 +6831,9 @@ export interface operations {
     v3_vault_status_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -5977,8 +6928,10 @@ export interface operations {
     v3_vault_history_get: {
         parameters: {
             query: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
                 path: string;
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -6073,7 +7026,9 @@ export interface operations {
     v3_vault_lint_get: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -6168,8 +7123,10 @@ export interface operations {
     v3_vault_note_get: {
         parameters: {
             query: {
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
                 path: string;
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header?: never;
@@ -6264,7 +7221,9 @@ export interface operations {
     v3_vault_note_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {
@@ -6367,8 +7326,10 @@ export interface operations {
             query?: {
                 folder?: string;
                 kind?: string;
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
                 q?: string;
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
                 status?: string;
                 tag?: string;
@@ -6465,7 +7426,9 @@ export interface operations {
     v3_vault_restore_post: {
         parameters: {
             query?: {
-                /** @description An accessible space ID. Defaults to the caller's personal space. */
+                /** @description Use with the original space from /api/v3/me or /api/session. A session cookie is still required. */
+                page_context?: string;
+                /** @description An accessible space ID. Defaults to the caller's personal space unless page_context is present. */
                 space?: string;
             };
             header: {

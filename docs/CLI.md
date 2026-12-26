@@ -28,11 +28,18 @@ uv run pa mcp login tracker            # 在浏览器里登录一次，令牌只
 uv run pa mcp login tracker --paste    # 没有浏览器的机器（Railway 的容器）：把浏览器最后停在的地址贴回来
 uv run pa mcp add crm --url https://crm.example.com/mcp --client-credentials --oauth-client-id agent-7 \
     --oauth-issuer https://auth.example.com --oauth-secret-env CRM_SECRET   # agent 以自己的身份登录，没有人
-uv run pa mcp resources files          # 它的资源和提示模板；pa mcp read、pa mcp prompts、pa mcp prompt
+uv run pa mcp add notes --url https://notes.example.com/mcp --skills   # 允许本人按需审阅技能
+uv run pa mcp resources notes          # 查看资源和地址模板，另可用 templates 单列模板
+uv run pa mcp prompts notes            # 查看提示及参数
+uv run pa mcp trust notes --catalog    # 单独授权助手读取列出的目录种类
+uv run pa mcp complete notes prompt summary topic ""  # 对已列出的提示参数请求一次补全
+uv run pa mcp revoke-catalog notes     # 离线撤销助手的目录权限，保留工具授权
+uv run pa mcp skills notes             # 仅列元数据
+uv run pa mcp skill notes summarize    # 按精确名称确认后预览静态 SKILL.md
 uv run pa plugins                      # Python 插件；装好后还要列在 config.toml 的 [plugins] enabled 里才生效
 ```
 
-MCP 跟的是 2026-07-28 版协议：服务器在运行当中向你要一个值，会在聊天里（或终端当场）问你，用 `/approve 编号 回答` 回答；也支持长任务、资源、提示模板和 OAuth 登录。能力对照表、设置和常见问题，见 [MCP.md](MCP.md)。
+以上名称仅作示例。`pa doctor` 与 `pa mcp list` 使用本地记录。`pa mcp info` 主动检查能力。要验证登录，需用 `pa mcp login` 完成带授权的握手。工具和目录分别授权。`--accept-first-listing` 只接受新服务的首批工具。技能预览仅限本人，不会安装或执行。服务器声明的能力、可选扩展、OAuth 和操作限制见 [MCP 使用说明](MCP.md)。
 
 ## 用 Telegram 在手机上聊（不需要公网地址）
 
@@ -105,14 +112,16 @@ curl -X POST http://127.0.0.1:8766/hook/ROUTE -H "X-Webhook-Timestamp: $TS" \
 
 ## 记忆和“做梦”
 
-agent 大部分时间在睡觉。每次醒来都是一段**新的对话**，所以定时任务和 webhook 不会把一年的早晨堆进同一个上下文。它醒来时带着的东西，都来自文件：
+在个人空间的网页里打开「知识库 → 记忆」，可查看和更正自己的记忆笔记。[自动查找](memory-and-context-recovery.md#个人记忆)默认关闭，开启后可逐次跳过。它只控制匹配片段是否随消息带入模型请求。
+
+常规上下文仍按原有规则准备。定时任务和 webhook 可使用独立会话，通常会读到以下内容。
 
 - 你的偏好；
 - 记忆索引；
 - 进度文件：每个要跨好几次唤醒的任务有一份，上下文里只放“未完成任务”的一行索引；
 - 最近已经发给你的消息，免得每天早上把同一件事再说一遍。
 
-对话太长时，先压成摘要。更早说过的话用 `search_history` 查，原文永远留在日志里。
+对话太长时，先压成摘要。需要核实细节时，可用 `search_history` 在仍有权访问的历史里查原文。
 
 每天夜里（默认 03:30；电脑睡着了，醒来后补上）它会“做梦”一次：回看新的对话记录，整理记忆，改掉过时的笔记；知识库里还没整理的资料，也会写成笔记。做梦的规则：
 

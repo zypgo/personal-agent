@@ -717,8 +717,8 @@ M = [
     (
         "st stream: the preview outlives the run",
         ST,
-        "        live.response_finished(run_id)",
-        "        pass",
+        "        self._reset()\n        self.live.response_finished(self.run_id)",
+        "        self._reset()",
         STREAM,
     ),
     (

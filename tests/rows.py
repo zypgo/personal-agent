@@ -56,7 +56,7 @@ ENDED: dict[str, dict[str, bool]] = {
         "cancelled": True,
         "running": False,
         "awaiting_approval": False,
-        "paused_budget": False,
+        "paused_budget": True,
         "completed-but-suspended": False,
     },
     "spend": {"charge": True},

@@ -1754,8 +1754,8 @@ M = [
     (
         "guard: a tool decision is made for a revoked actor",
         GD,
-        L("        rc.require_authorized()", "        cached = rc.decisions.get(call_id)"),
-        L("        pass", "        cached = rc.decisions.get(call_id)"),
+        L("        self._authorize(rc)", "        cached = rc.decisions.get(call_id)"),
+        "        cached = rc.decisions.get(call_id)",
         GUARD,
     ),
     (
@@ -1763,15 +1763,15 @@ M = [
         GD,
         L(
             "        rc: RunContext = tool_context.context",
-            "        rc.require_authorized()",
+            "        self._authorize(rc)",
             "        call_id = tool_context.tool_call_id",
         ),
         L(
             "        rc: RunContext = tool_context.context",
-            "        pass",
             "        call_id = tool_context.tool_call_id",
         ),
-        GUARD,
+        # The later receipt lookup also checks authority. Catch work done before it.
+        [*GUARD, "tests/test_v4_audit_recovery.py"],
     ),
     (
         "guard: a tool runs after a slow review although the grant was revoked",

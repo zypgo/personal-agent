@@ -3,7 +3,7 @@
   "info": {
     "title": "Qixu V3 API",
     "description": "Authenticated collaboration and durable execution. Browser writes also require an allowed Origin and X-PA: 1. Bodies are strictly validated only after authentication; the session and membership are checked again after the body is read. All responses are private and must not be cached persistently.",
-    "version": "0.19.0"
+    "version": "0.20.0"
   },
   "paths": {
     "/api/v3/me": {
@@ -107,7 +107,26 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "switch_to",
+            "in": "query",
+            "required": false,
+            "description": "Select a new space using the original space and page_context.",
             "schema": {
               "type": "string"
             }
@@ -217,6 +236,25 @@
           }
         },
         "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
           {
             "name": "X-PA",
             "in": "header",
@@ -345,9 +383,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -457,9 +505,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -590,9 +648,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -723,9 +791,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -1203,6 +1281,25 @@
         },
         "parameters": [
           {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
             "name": "X-PA",
             "in": "header",
             "required": true,
@@ -1223,7 +1320,6 @@
       "get": {
         "summary": " Schema Only Endpoint",
         "operationId": "v3_devices_get",
-        "parameters": [],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -1236,86 +1332,107 @@
             }
           },
           "400": {
-            "description": "Bad Request",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Bad Request"
           },
           "401": {
-            "description": "Unauthorized",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Unauthorized"
           },
           "403": {
-            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Forbidden"
           },
           "404": {
-            "description": "Not Found",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Not Found"
           },
           "409": {
-            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Conflict"
           },
           "413": {
-            "description": "Content Too Large",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Content Too Large"
           },
           "429": {
-            "description": "Too Many Requests",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Too Many Requests"
           },
           "500": {
-            "description": "Internal Server Error",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
-            }
+            },
+            "description": "Internal Server Error"
           }
         },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          }
+        ],
         "security": [
           {
             "browserSession": []
@@ -1420,6 +1537,25 @@
           }
         },
         "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
           {
             "name": "X-PA",
             "in": "header",
@@ -1553,6 +1689,25 @@
             }
           },
           {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
             "name": "X-PA",
             "in": "header",
             "required": true,
@@ -1670,9 +1825,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -1793,9 +1958,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -1907,9 +2082,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -2040,9 +2225,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -2152,9 +2347,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -2293,9 +2498,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -2415,9 +2630,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -2546,9 +2771,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -2687,9 +2922,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -2828,9 +3073,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -2977,9 +3232,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -3118,9 +3383,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -3246,7 +3521,27 @@
             "description": "Internal Server Error"
           }
         },
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          }
+        ],
         "security": [
           {
             "browserSession": []
@@ -3349,6 +3644,25 @@
           }
         },
         "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
           {
             "name": "X-PA",
             "in": "header",
@@ -3485,9 +3799,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -3609,9 +3933,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -3729,9 +4063,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -3862,9 +4206,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -3984,9 +4338,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -4098,9 +4462,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -4257,9 +4631,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -4378,9 +4762,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -4511,9 +4905,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -4634,9 +5038,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -4767,9 +5181,594 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ]
+      }
+    },
+    "/api/v3/memory": {
+      "get": {
+        "summary": " Schema Only Endpoint",
+        "operationId": "v3_memory_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPreference"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": true,
+            "description": "The caller's own personal space from the same page as page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": true,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ]
+      }
+    },
+    "/api/v3/memory/query": {
+      "post": {
+        "summary": " Schema Only Endpoint",
+        "operationId": "v3_memory_query_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryQueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": true,
+            "description": "The caller's own personal space from the same page as page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": true,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "X-PA",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryQuery"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/memory/write": {
+      "post": {
+        "summary": " Schema Only Endpoint",
+        "operationId": "v3_memory_write_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryWriteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": true,
+            "description": "The caller's own personal space from the same page as page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": true,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
+          {
+            "name": "X-PA",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "const": "1"
+            }
+          }
+        ],
+        "security": [
+          {
+            "browserSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryWrite"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/mcp": {
+      "get": {
+        "summary": " Schema Only Endpoint",
+        "operationId": "v3_mcp_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpDiagnostics"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Content Too Large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Only the instance owner's personal space. Required with page_context.",
+            "schema": {
+              "type": "string",
+              "const": "personal-owner"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -4901,10 +5900,20 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "Only the instance owner's personal space. No other query parameters.",
+            "description": "Only the instance owner's personal space. Required with page_context.",
             "schema": {
               "type": "string",
               "const": "personal-owner"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -5036,10 +6045,20 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "Only the instance owner's personal space. No other query parameters.",
+            "description": "Only the instance owner's personal space. Required with page_context.",
             "schema": {
               "type": "string",
               "const": "personal-owner"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -5190,10 +6209,20 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "Only the instance owner's personal space. No other query parameters.",
+            "description": "Only the instance owner's personal space. Required with page_context.",
             "schema": {
               "type": "string",
               "const": "personal-owner"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -5324,9 +6353,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -5438,9 +6477,19 @@
             "name": "space",
             "in": "query",
             "required": false,
-            "description": "An accessible space ID. Defaults to the caller's personal space.",
+            "description": "An accessible space ID. Defaults to the caller's personal space unless page_context is present.",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           }
         ],
@@ -5548,6 +6597,25 @@
           }
         },
         "parameters": [
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
+            }
+          },
           {
             "name": "X-PA",
             "in": "header",
@@ -5678,6 +6746,25 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "space",
+            "in": "query",
+            "required": false,
+            "description": "Original page's space. Required with page_context.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page_context",
+            "in": "query",
+            "required": false,
+            "description": "Use with the original space from /api/v3/me or /api/session. A session cookie is still required.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{32}$"
             }
           },
           {
@@ -6175,6 +7262,65 @@
         ],
         "title": "CodeResponse"
       },
+      "CurrentMemory": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Generation"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "status": {
+            "type": "string",
+            "const": "current",
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "phrase",
+              "title",
+              "terms"
+            ],
+            "title": "Reason"
+          },
+          "line_start": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 1.0,
+            "title": "Line Start"
+          },
+          "line_end": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 1.0,
+            "title": "Line End"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "status",
+          "reason",
+          "line_start",
+          "line_end"
+        ],
+        "title": "CurrentMemory"
+      },
       "DevicesResponse": {
         "properties": {
           "devices": {
@@ -6346,6 +7492,16 @@
               "viewer"
             ],
             "title": "Role"
+          },
+          "page_context": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Page Context"
+          },
+          "chat_generation": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Chat Generation"
           }
         },
         "additionalProperties": true,
@@ -6354,7 +7510,9 @@
           "principal",
           "spaces",
           "space_id",
-          "role"
+          "role",
+          "page_context",
+          "chat_generation"
         ],
         "title": "IdentityResponse"
       },
@@ -6495,6 +7653,142 @@
         ],
         "title": "LogsResponse"
       },
+      "McpCapabilities": {
+        "properties": {
+          "tools": {
+            "type": "boolean",
+            "title": "Tools"
+          },
+          "resources": {
+            "type": "boolean",
+            "title": "Resources"
+          },
+          "templates": {
+            "type": "boolean",
+            "title": "Templates"
+          },
+          "prompts": {
+            "type": "boolean",
+            "title": "Prompts"
+          },
+          "completions": {
+            "type": "boolean",
+            "title": "Completions"
+          },
+          "tasks": {
+            "type": "boolean",
+            "title": "Tasks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tools",
+          "resources",
+          "templates",
+          "prompts",
+          "completions",
+          "tasks"
+        ],
+        "title": "McpCapabilities"
+      },
+      "McpCounts": {
+        "properties": {
+          "configured": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Configured"
+          },
+          "disabled": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Disabled"
+          },
+          "unchecked": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Unchecked"
+          },
+          "review": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Review"
+          },
+          "login": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Login"
+          },
+          "stale": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Stale"
+          },
+          "unavailable": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Unavailable"
+          },
+          "available": {
+            "type": "integer",
+            "maximum": 999.0,
+            "minimum": 0.0,
+            "title": "Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "configured",
+          "disabled",
+          "unchecked",
+          "review",
+          "login",
+          "stale",
+          "unavailable",
+          "available"
+        ],
+        "title": "McpCounts"
+      },
+      "McpDiagnostics": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "unconfigured",
+              "disabled",
+              "unchecked",
+              "review",
+              "login",
+              "stale",
+              "unavailable",
+              "available"
+            ],
+            "title": "Status"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/McpCounts"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/McpCapabilities"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "counts",
+          "capabilities"
+        ],
+        "title": "McpDiagnostics"
+      },
       "MembersResponse": {
         "properties": {
           "members": {
@@ -6512,6 +7806,375 @@
           "members"
         ],
         "title": "MembersResponse"
+      },
+      "MemoryDetail": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Generation"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]+$",
+            "title": "Title"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "expired": {
+            "type": "boolean",
+            "title": "Expired"
+          },
+          "updated_at": {
+            "type": "number",
+            "title": "Updated At"
+          },
+          "source": {
+            "$ref": "#/components/schemas/MemorySource"
+          },
+          "hit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryHit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "title": "Can Edit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "title",
+          "paused",
+          "expired",
+          "updated_at",
+          "source",
+          "text",
+          "can_edit"
+        ],
+        "title": "MemoryDetail"
+      },
+      "MemoryHit": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "phrase",
+              "title",
+              "terms"
+            ],
+            "title": "Reason"
+          },
+          "line_start": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 1.0,
+            "title": "Line Start"
+          },
+          "line_end": {
+            "type": "integer",
+            "maximum": 65536.0,
+            "minimum": 1.0,
+            "title": "Line End"
+          },
+          "excerpt": {
+            "type": "string",
+            "maxLength": 240,
+            "title": "Excerpt"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason",
+          "line_start",
+          "line_end",
+          "excerpt"
+        ],
+        "title": "MemoryHit"
+      },
+      "MemoryItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Generation"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]+$",
+            "title": "Title"
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused"
+          },
+          "expired": {
+            "type": "boolean",
+            "title": "Expired"
+          },
+          "updated_at": {
+            "type": "number",
+            "title": "Updated At"
+          },
+          "source": {
+            "$ref": "#/components/schemas/MemorySource"
+          },
+          "hit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemoryHit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "title",
+          "paused",
+          "expired",
+          "updated_at",
+          "source"
+        ],
+        "title": "MemoryItem"
+      },
+      "MemoryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryItem"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "partial": {
+            "type": "boolean",
+            "title": "Partial"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor",
+          "partial"
+        ],
+        "title": "MemoryPage"
+      },
+      "MemoryPreference": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "enabled",
+          "version"
+        ],
+        "title": "MemoryPreference"
+      },
+      "MemoryQueryResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MemoryPage"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryDetail"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryReceipt"
+          }
+        ],
+        "title": "MemoryQueryResult"
+      },
+      "MemoryReceipt": {
+        "properties": {
+          "count": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Count"
+          },
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CurrentMemory"
+                },
+                {
+                  "$ref": "#/components/schemas/PastMemory"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "count",
+          "items"
+        ],
+        "title": "MemoryReceipt"
+      },
+      "MemoryRemoved": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Generation"
+          },
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Revision"
+          },
+          "status": {
+            "type": "string",
+            "const": "removed",
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "status"
+        ],
+        "title": "MemoryRemoved"
+      },
+      "MemorySource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "chat",
+              "agent",
+              "dream",
+              "external",
+              "unknown"
+            ],
+            "title": "Kind"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "MemorySource"
+      },
+      "MemoryWriteResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MemoryPreference"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryDetail"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryRemoved"
+          }
+        ],
+        "title": "MemoryWriteResult"
       },
       "NodeOperationResponse": {
         "anyOf": [
@@ -7012,6 +8675,37 @@
           "token"
         ],
         "title": "PairNodeResponse"
+      },
+      "PastMemory": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "updated",
+              "paused",
+              "expired",
+              "removed",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "phrase",
+              "title",
+              "terms"
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "reason"
+        ],
+        "title": "PastMemory"
       },
       "Principal": {
         "properties": {
@@ -7869,6 +9563,395 @@
         },
         "title": "InviteNode",
         "type": "object"
+      },
+      "MemoryList": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "list",
+            "title": "Action",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Query",
+            "type": "string"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 64,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "include_paused": {
+            "default": false,
+            "title": "Include Paused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "MemoryList",
+        "type": "object"
+      },
+      "MemoryOpen": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "const": "open",
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "action"
+        ],
+        "title": "MemoryOpen",
+        "type": "object"
+      },
+      "MemoryReceiptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "receipt",
+            "title": "Action",
+            "type": "string"
+          },
+          "turn_id": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Turn Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action",
+          "turn_id"
+        ],
+        "title": "MemoryReceiptRequest",
+        "type": "object"
+      },
+      "MemoryQuery": {
+        "discriminator": {
+          "mapping": {
+            "list": "#/components/schemas/MemoryList",
+            "open": "#/components/schemas/MemoryOpen",
+            "receipt": "#/components/schemas/MemoryReceiptRequest"
+          },
+          "propertyName": "action"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/MemoryList"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryOpen"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryReceiptRequest"
+          }
+        ],
+        "title": "MemoryQuery"
+      },
+      "ChatSource": {
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Turn Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "ChatSource",
+        "type": "object"
+      },
+      "CorrectMemory": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "const": "correct",
+            "title": "Action",
+            "type": "string"
+          },
+          "line_start": {
+            "maximum": 65536,
+            "minimum": 1,
+            "title": "Line Start",
+            "type": "integer"
+          },
+          "line_end": {
+            "maximum": 65536,
+            "minimum": 1,
+            "title": "Line End",
+            "type": "integer"
+          },
+          "expected": {
+            "description": "At most 65536 UTF-8 bytes.",
+            "maxLength": 65536,
+            "title": "Expected",
+            "type": "string"
+          },
+          "replacement": {
+            "description": "At most 65536 UTF-8 bytes.",
+            "maxLength": 65536,
+            "title": "Replacement",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "action",
+          "line_start",
+          "line_end",
+          "expected",
+          "replacement"
+        ],
+        "title": "CorrectMemory",
+        "type": "object"
+      },
+      "CreateMemory": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "create",
+            "title": "Action",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 120,
+            "minLength": 1,
+            "pattern": "^[^\\r\\n]+$",
+            "title": "Title",
+            "type": "string"
+          },
+          "text": {
+            "description": "At most 65536 UTF-8 bytes.",
+            "maxLength": 65536,
+            "title": "Text",
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^[a-zA-Z0-9_.-]{1,128}$",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "action",
+          "title",
+          "text",
+          "request_id"
+        ],
+        "title": "CreateMemory",
+        "type": "object"
+      },
+      "DeleteMemory": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "const": "delete",
+            "title": "Action",
+            "type": "string"
+          },
+          "confirm": {
+            "const": true,
+            "title": "Confirm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "action",
+          "confirm"
+        ],
+        "title": "DeleteMemory",
+        "type": "object"
+      },
+      "PauseMemory": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "generation": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "const": "pause",
+            "title": "Action",
+            "type": "string"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "revision",
+          "action",
+          "paused"
+        ],
+        "title": "PauseMemory",
+        "type": "object"
+      },
+      "SetMemoryPreference": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "action": {
+            "const": "preference",
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "version",
+          "action"
+        ],
+        "title": "SetMemoryPreference",
+        "type": "object"
+      },
+      "MemoryWrite": {
+        "discriminator": {
+          "mapping": {
+            "correct": "#/components/schemas/CorrectMemory",
+            "create": "#/components/schemas/CreateMemory",
+            "delete": "#/components/schemas/DeleteMemory",
+            "pause": "#/components/schemas/PauseMemory",
+            "preference": "#/components/schemas/SetMemoryPreference"
+          },
+          "propertyName": "action"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SetMemoryPreference"
+          },
+          {
+            "$ref": "#/components/schemas/CreateMemory"
+          },
+          {
+            "$ref": "#/components/schemas/CorrectMemory"
+          },
+          {
+            "$ref": "#/components/schemas/PauseMemory"
+          },
+          {
+            "$ref": "#/components/schemas/DeleteMemory"
+          }
+        ],
+        "title": "MemoryWrite"
       },
       "AdmitAttempt": {
         "properties": {

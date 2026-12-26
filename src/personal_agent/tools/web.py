@@ -43,7 +43,7 @@ from personal_agent.parsing import loads_json
 from personal_agent.security.broker import PLACEHOLDER, SecretProblem
 from personal_agent.security.sanitize import clipped
 from personal_agent.security.ssrf import Blocked, Fetched, check_url, fetch, origin_of
-from personal_agent.tools.base import FULL, SCHEDULED, Category, ToolDef, ToolRegistry
+from personal_agent.tools.base import FULL, SCHEDULED, Category, ToolDef, ToolRegistry, ToolResult
 from personal_agent.tools.extraction import Extractor, extract_html
 from personal_agent.tools.urls import find_urls
 
@@ -84,6 +84,9 @@ other name or value is model-written data and needs the ordinary outbound-data a
 LOCAL_NAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost"})
 SHOWN_HEADERS = ("content-type", "location", "retry-after", "x-ratelimit-remaining", "link")
 TEXT_TYPES = ("text/", "application/json", "application/xml", "application/javascript")
+_BINARY_TYPES = frozenset(
+    {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "application/zip"}
+)
 DETAIL_URL_CHARS = 260
 """How much of an address `tool:detail` rules and the audit log are shown (and told if it is more)."""
 REVIEW_URL_CHARS = 600
@@ -167,18 +170,12 @@ def _readable(response: Fetched, extractor: Extractor = "auto") -> str | None:
 
 
 def _plain_type(response: Fetched) -> str:
-    """The content type for an error message, only if it looks like one (the header is the
-    server's own text, and error results are not treated as outside content).
+    """Only local labels may appear in an error that does not expose external content.
 
-    给错误消息用的内容类型，只有看起来像一个的时候才用（这个头是服务器自己的文字，而错误结果不被当作
-    外部内容）。
+    不展示外部内容的错误提示只用本地已知的类型名称。
     """
     kind = response.content_type
-    return (
-        kind
-        if re.fullmatch(r"[a-z0-9][a-z0-9.+-]{0,40}/[a-z0-9][a-z0-9.+-]{0,60}", kind)
-        else "binary data"
-    )
+    return kind if kind in _BINARY_TYPES else "binary data"
 
 
 def _shown_url(asked: str, response: Fetched) -> str:
@@ -422,21 +419,26 @@ async def web_fetch_tool(
         return f"Error: {_one_line(str(exc))}"
     except httpx.HTTPError as exc:
         return f"Error: could not fetch {clipped(url, 200)}: {_describe(exc)}"
-    rc.know_urls([url, response.url, *response.redirects])
-    source = "web:" + _host(response.url)
     if response.status >= 400:
         # No part of the page is shown: an error result does not mark the run as having read
         # outside content, so nothing a server wrote may reach the model through it.
         # (`http_request` is for APIs whose error bodies matter; its results always taint.)
         # 页面的任何部分都不展示：错误结果不会把运行标成读过外部内容，所以服务器写的任何东西，都不能
         # 通过它到达模型。（`http_request` 是给那些错误响应体重要的 API 用的；它的结果总是会污染。）
-        return f"Error: the server answered HTTP {response.status} for {clipped(url, 200)}"
+        return ToolResult(
+            f"Error: the server answered HTTP {response.status:d}.",
+            error=True,
+            source_state="partial",
+        )
     text = await asyncio.to_thread(_readable, response, rc.app.config.tools.html_extractor)
     if text is None:
-        return (
-            f"Error: {clipped(url, 200)} is {_plain_type(response)} ({len(response.body)} bytes), "
-            "which cannot be read as text."
+        return ToolResult(
+            f"Error: {_plain_type(response)} cannot be read as text.",
+            error=True,
+            source_state="partial",
         )
+    rc.know_urls([url, response.url, *response.redirects])
+    source = "web:" + _host(response.url)
     shown = _cut(text, cap)
     rc.know_urls(find_urls(shown))  # the links the model can actually see / 模型实际看得到的链接
     note = " (longer than the download limit; the end is missing)" if response.truncated else ""

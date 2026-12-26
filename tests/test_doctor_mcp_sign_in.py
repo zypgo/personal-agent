@@ -56,7 +56,8 @@ def test_an_agent_with_its_secret_in_place_is_well_and_needs_no_one_to_sign_in(c
     found = checks(AGENT.format(credential=SECRET))["mcp cloud"]
     assert (
         found.status == "ok"
-        and found.detail == "http; tools accepted on first use; signs in as itself"
+        and found.detail
+        == "http; automatic tool review configured; client credentials configured; connection not probed"
     )
 
 
@@ -79,7 +80,9 @@ def test_a_private_key_cut_short_is_found_out_by_the_doctor(checks, monkeypatch)
 def test_a_private_key_written_with_escaped_line_breaks_is_accepted(checks, monkeypatch):
     monkeypatch.setenv("AGENT_KEY", a_private_key().replace("\n", "\\n"))
     found = checks(AGENT.format(credential=KEY))["mcp cloud"]
-    assert found.status == "ok" and found.detail.endswith("signs in as itself")
+    assert found.status == "ok" and found.detail.endswith(
+        "client credentials configured; connection not probed"
+    )
 
 
 def test_a_key_is_never_written_into_what_the_doctor_says(checks, monkeypatch):

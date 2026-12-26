@@ -49,6 +49,19 @@ class RunRecord:
     final_text: str | None
     error: str | None
 
+    def matches_checkpoint(self, session_key: str, meta: dict[str, Any]) -> bool:
+        """Validate the event group independently of the approval response being leased."""
+        ids = meta.get("event_ids", self.event_ids)
+        return (
+            self.session_key == session_key
+            and self.profile == (meta.get("profile") or "full")
+            and isinstance(ids, list)
+            and bool(ids)
+            and all(type(i) is int and i > 0 for i in ids)
+            and len(set(ids)) == len(ids)
+            and ids == self.event_ids
+        )
+
 
 @dataclass(frozen=True)
 class CacheNote:
@@ -270,31 +283,72 @@ class RunStore:
             )
         )
 
-    def handled(self, session_key: str, event_ids: Collection[int], *, since: float) -> set[int]:
-        """Which of these events an earlier run has already dealt with.
-
-        A batch is claimed again when its worker died before saying it was done. If the run had
-        reached its end by then, running it again would answer the owner twice, or close the
-        request that is still waiting for their approval. `since` (when the oldest event arrived)
-        bounds the search to runs that can have seen them.
-
-        这些事件里，哪些已经被更早的一次运行处理过。
-
-        一批事件被再次领取，是因为它的 worker 在说完成之前就死了。如果那次运行当时已经走到了尽头，再
-        运行一次，就会回答主人两遍，或者关掉一个还在等他批准的请求。`since`（最早一个事件到达的时间）
-        把搜索范围限定在可能已经见过它们的运行里。
-        """
-        wanted = set(event_ids)
-        marks = ",".join("?" * len(SETTLED))
-        rows = self.db.query(
-            f"""SELECT event_ids FROM runs
-                WHERE session_key = ? AND started_at >= ? AND status IN ({marks})""",
-            (session_key, since, *SETTLED),
+    def current_events(self, session_key: str, event_ids: Collection[int], generation: int) -> bool:
+        """Prove the original input was persisted after this session's last clear."""
+        count = self.db.scalar(
+            """SELECT COUNT(*) FROM session_events WHERE session_key=? AND kind='item'
+               AND id>? AND event_id IN (SELECT value FROM json_each(?))
+               AND CASE WHEN json_valid(item) THEN json_extract(item,'$.role') END='user'""",
+            (session_key, generation, dumps(list(event_ids))),
         )
+        return len(set(event_ids)) == int(count)
+
+    def attempts_for(
+        self, session_key: str, event_ids: Collection[int], *, since: float | None = None
+    ) -> tuple[set[int], dict[int, tuple[str, ...]]]:
+        """Find settled events and histories in one pass, in insertion order.
+
+        An input row is written before the agent can call any tool. It also locates
+        the original run if a clock change moved its timestamp before queueing.
+        The normal path is an indexed search from the time of the oldest event.
+        """
+        if not event_ids:
+            return set(), {}
+        encoded = dumps(list(event_ids))
+        if since is None:
+            since = float(
+                self.db.scalar(
+                    """SELECT MIN(created_at) FROM events WHERE session_key=?
+                   AND id IN (SELECT value FROM json_each(?))""",
+                    (session_key, encoded),
+                    default=0.0,
+                )
+            )
+        rows = self.db.query(
+            """SELECT rowid AS seq, id, event_ids, status FROM runs
+               WHERE session_key=:key AND started_at>=:since
+               UNION ALL
+               SELECT rowid AS seq, id, event_ids, status FROM runs NOT INDEXED
+               WHERE rowid >= (
+                   SELECT MIN(r.rowid) FROM session_events s JOIN runs r ON r.id=s.run_id
+                   WHERE s.session_key=:key AND s.kind='item'
+                     AND s.event_id IN (SELECT value FROM json_each(:ids))
+               ) AND session_key=:key AND started_at<:since
+               ORDER BY seq""",
+            {"key": session_key, "since": since, "ids": encoded},
+        )
+        wanted = set(event_ids)
         done: set[int] = set()
+        groups: dict[int, list[str]] = {}
         for row in rows:
-            done |= wanted.intersection(loads(row["event_ids"], []))
-        return done
+            for event_id in wanted.intersection(loads(row["event_ids"], [])):
+                if row["status"] in SETTLED:
+                    done.add(event_id)
+                groups.setdefault(event_id, []).append(row["id"])
+        return done, {key: tuple(runs) for key, runs in groups.items()}
+
+    def handled(self, session_key: str, event_ids: Collection[int], *, since: float) -> set[int]:
+        """Runs which completed, stayed silent or suspended already handled their inputs."""
+        return self.attempts_for(session_key, event_ids, since=since)[0]
+
+    def prior_usage(self, session_key: str, run_ids: Collection[str]) -> tuple[float, bool]:
+        """Carry billed costs and taint across interrupted attempts of the same work."""
+        row = self.db.row(
+            """SELECT SUM(cost_usd) AS spent, MAX(tainted) AS tainted
+               FROM runs WHERE session_key=? AND id IN (SELECT value FROM json_each(?))""",
+            (session_key, dumps(list(run_ids))),
+        )
+        return float(row["spent"] or 0), bool(row["tainted"])
 
     def recover_orphans(self) -> int:
         """Runs left `running` by a process that died are marked failed (called at startup).

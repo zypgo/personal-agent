@@ -11,13 +11,14 @@ harness 只认识 `ModelFactory` 这个类型（模型名 -> SDK `Model`），�
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from agents import ModelSettings, OpenAIChatCompletionsModel, OpenAIResponsesModel
 from agents.models.interface import Model
 from agents.retry import ModelRetrySettings, retry_policies
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from openai.types.shared import Reasoning
 
 from personal_agent.config import ModelConfig
@@ -77,9 +78,24 @@ class OpenAIModels:
             await client.close()
 
     def __call__(self, name: str) -> Model:
+        return self._model(name, self.client)
+
+    def _model(self, name: str, client: AsyncOpenAI) -> Model:
         if self.cfg.api == "chat_completions":
-            return OpenAIChatCompletionsModel(model=name, openai_client=self.client)
-        return OpenAIResponsesModel(model=name, openai_client=self.client)
+            return OpenAIChatCompletionsModel(model=name, openai_client=client)
+        return OpenAIResponsesModel(model=name, openai_client=client)
+
+
+@asynccontextmanager
+async def recall_model(factory: ModelFactory, name: str) -> AsyncIterator[Model | None]:
+    """One private transport for the run. A 307/308 can resend a POST even with zero retries."""
+    if type(factory) is not OpenAIModels:
+        yield None
+        return
+    cfg = factory.cfg
+    async with DefaultAsyncHttpxClient(timeout=cfg.timeout_s, follow_redirects=False) as http:
+        client = make_client(cfg, timeout=cfg.timeout_s, max_retries=0, http_client=http)
+        yield factory._model(name, client)
 
 
 def shares_prompt_cache(model: object) -> bool:
@@ -129,6 +145,7 @@ def model_settings(
     cache_key: str | None = None,
     layered: bool = False,
     service_tier: str | None = None,
+    recall: bool = False,
 ) -> ModelSettings:
     """`hosted_search`: also return the sources of OpenAI's web searches, so the addresses the
     model was shown can be told apart from ones it made up (see `tools/urls.py`).
@@ -172,7 +189,7 @@ def model_settings(
         preserve_raw_usage=True,
         timeout=cfg.timeout_s,
         retry=ModelRetrySettings(
-            max_retries=cfg.max_retries,
+            max_retries=0 if recall else cfg.max_retries,
             backoff={"initial_delay": 1.0, "max_delay": 30.0, "multiplier": 2.0, "jitter": True},
             policy=retry_policies.any(
                 retry_policies.provider_suggested(),

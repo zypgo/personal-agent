@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from itertools import chain
 from typing import Any, Literal
 from urllib.parse import urlencode
@@ -21,6 +22,7 @@ from typing_extensions import TypedDict
 
 from personal_agent.collaboration.models import AccessDenied
 from personal_agent.core.budget import BudgetExceeded
+from personal_agent.db import loads
 from personal_agent.harness.runctx import RunContext
 from personal_agent.orchestration.models import OrchestrationConflict, OrchestrationError, digest
 from personal_agent.orchestration.store import OrchestrationStore
@@ -236,6 +238,67 @@ async def list_agents_tool(
     )
 
 
+def _proposal_key(actor: str, request_id: str) -> str:
+    return "agent_delegate:" + hashlib.sha256(f"{actor}:{request_id}".encode()).hexdigest()
+
+
+def _proposal_ref(request: str, saved: dict[str, Any], plan_hash: str) -> str:
+    # The marker contains the original payload hash, task id and chosen routing.
+    return f"proposal:{request.removeprefix('tool:')}:{digest([saved, plan_hash])}"
+
+
+def delegate_receipt(rc: RunContext, ref: str) -> str | None:
+    """Re-read an existing proposal without running task reconciliation, adoption or dispatch."""
+    if not re.fullmatch(r"proposal:[a-f0-9]{64}:[a-f0-9]{64}", ref):
+        return None
+    request = "tool:" + ref.split(":")[1]
+    try:
+        store = _store(rc)
+        with rc.app.db.tx():
+            saved = loads(rc.app.db.kv_get(_proposal_key(rc.principal_id, request)))
+            if not isinstance(saved, dict):
+                return None
+            task = rc.app.db.one(
+                """SELECT id, state, revision, title, visibility, deadline_at, plan, plan_hash
+                   FROM orchestration_tasks WHERE id=? AND actor_id=? AND request_id=?""",
+                (saved["task_id"], rc.principal_id, request),
+            )
+            if not task or _proposal_ref(request, saved, task["plan_hash"]) != ref:
+                return None
+            if not store.authorized(task["id"]):
+                return None
+            # The approval covers the original plan, including every named
+            # recipient, dependency and generation. Recheck the live steps too.
+            plan = loads(task["plan"])
+            if not isinstance(plan, dict) or digest(plan) != task["plan_hash"]:
+                return None
+            if any(
+                task[k] != plan.get(k) for k in ("revision", "title", "visibility", "deadline_at")
+            ):
+                return None
+            if task["state"] == "planned" and task["deadline_at"] <= rc.app.clock.now():
+                return None
+            steps = rc.app.db.query(
+                """SELECT id, agent_id, agent_generation, prompt, acceptance, depends_on, required
+                   FROM orchestration_steps WHERE task_id=? ORDER BY position""",
+                (task["id"],),
+            )
+            current = [
+                {
+                    **step,
+                    "depends_on": loads(step["depends_on"]),
+                    "required": bool(step["required"]),
+                }
+                for step in steps
+            ]
+            if current != plan["steps"]:
+                return None
+            rc.require_authorized()
+            return _receipt(rc, dict(task), saved.get("routing"))
+    except (OrchestrationError, KeyError, ValueError, TypeError):
+        return None
+
+
 @function_tool(
     name_override="delegate_agents",
     description_override=(
@@ -314,10 +377,7 @@ async def delegate_agents_tool(
                 **({"preview_id": preview_id} if preview_id is not None else {}),
             }
         )
-        marker = (
-            "agent_delegate:"
-            + hashlib.sha256(f"{rc.principal_id}:{request_id}".encode()).hexdigest()
-        )
+        marker = _proposal_key(rc.principal_id, request_id)
         with rc.app.db.tx():
             rc.require_authorized()
             # Persist the relative deadline with the first accepted proposal. Recomputing
@@ -354,13 +414,8 @@ async def delegate_agents_tool(
                     visibility=visibility,
                     swarm=policy.swarm(),
                 )
-                rc.app.db.kv_set(
-                    marker,
-                    json.dumps(
-                        {"payload_hash": payload_hash, "task_id": task["id"], "routing": routing}
-                    ),
-                    now=rc.app.clock.now(),
-                )
+                saved = {"payload_hash": payload_hash, "task_id": task["id"], "routing": routing}
+                rc.app.db.kv_set(marker, json.dumps(saved), now=rc.app.clock.now())
     except (OrchestrationError, AccessDenied) as exc:
         return _failure(exc)
     if rc.app.threads is not None:
@@ -376,7 +431,13 @@ async def delegate_agents_tool(
         rc.app.live.publish({"type": "agents_changed"})
     receipt = _receipt(rc, task, routing)
     # Seat receipts include owner-supplied connection names.
-    return ToolResult(receipt, untrusted=True) if policy.seats else receipt
+    return ToolResult(
+        receipt,
+        untrusted=bool(policy.seats),
+        effect_state="acknowledged",
+        receipt_ref=_proposal_ref(request_id, saved, task["plan_hash"]),
+        source_state="partial" if json.loads(receipt).get("compact") else "complete",
+    )
 
 
 @function_tool(

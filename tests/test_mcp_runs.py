@@ -349,7 +349,13 @@ async def test_remote_errors_cannot_bypass_the_taint_gate(build, protocol_error)
     assert result.outcome.status == "awaiting_approval"
     assert fake.calls == [("list_notes", {})]
     out = outputs(app)["read"]
-    assert hostile in out and '<untrusted source="mcp:fake">' in out
+    assert '<untrusted source="mcp:fake">' in out
+    if protocol_error:
+        assert "MCP request failed" in out and hostile not in out
+        assert hostile not in str(model.calls[-1].input)
+        assert hostile not in str(app.audit.recent())
+    else:
+        assert hostile in out
     rows = {r.call_id: r for r in app.audit.recent()}
     # 错误状态不会抹掉外部来源
     assert rows["read"].outcome == "error"  # error status does not erase external provenance
@@ -380,8 +386,10 @@ async def test_connection_error_text_is_diagnostic_data_not_wakeup_instructions(
     await run(app)
     assert hostile not in str(model.calls[0].input)
     assert hostile not in str(model.calls[0].system_instructions)
-    # 仍然可供主人用来诊断
-    assert hostile in app.mcp.report("fake").error  # still available to the owner for diagnosis
+    assert app.mcp.report("fake").error == "MCP request failed"
+    assert hostile not in str(app.mcp.report("fake"))
+    assert hostile not in str(app.mcp.notes())
+    assert hostile not in str(app.audit.recent())
 
 
 # ---- who closes the connections -----------------------------------------------------------------------

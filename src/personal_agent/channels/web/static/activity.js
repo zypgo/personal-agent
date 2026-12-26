@@ -41,7 +41,33 @@ export function toolLabel(name) {
   return (typeof name === "string" && Object.prototype.hasOwnProperty.call(TOOLS, name)) ? TOOLS[name] : "使用工具";
 }
 
+export function canShowMcpProgress(context) {
+  const { me, space } = context || {};
+  if (space !== "personal-owner" || me?.space_id !== space || me.role !== "owner" ||
+      me.principal?.id !== "owner" || me.principal.is_admin !== true || !Array.isArray(me.spaces)) return false;
+  const matches = me.spaces.filter(item => item?.id === space);
+  return matches.length === 1 && matches[0].kind === "personal" && matches[0].owner_id === me.principal.id;
+}
+
+// A measurement carries no tool name, free text, run ID or implied unit.
+// 数值没有单位，不接收额外标识、文案，也不把达到总量当作任务完成。
+export function mcpMeasurement(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      !Object.hasOwn(value, "progress") || !Number.isFinite(value.progress) || value.progress < 0) return null;
+  const { progress, total } = value;
+  if (Object.keys(value).length === 1) return { progress };
+  if (Object.keys(value).length !== 2 || !Object.hasOwn(value, "total") ||
+      !Number.isFinite(total) || total <= 0 || progress > total) return null;
+  return { progress, total };
+}
+
 /** "正在运行命令…": the action, while it happens. Without a tool it is simply "处理". */
-export function toolProgress(name) {
+export function toolProgress(name, value, locale = "zh-CN") {
+  if (name === "mcp") {
+    const action = locale === "en" ? "Using a tool" : locale === "ja" ? "ツールを使用中" : "正在使用工具";
+    const point = mcpMeasurement(value);
+    if (!point) return action + "…";
+    return `${action} · ${point.progress}` + (point.total == null ? "" : ` / ${point.total}`);
+  }
   return typeof name === "string" && name ? `正在${toolLabel(name)}…` : "正在为你处理…";
 }

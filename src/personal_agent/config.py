@@ -82,6 +82,8 @@ class AgentConfig(_Section):
 
 
 class ModelCapabilities(_Section):
+    context_window: int | None = Field(None, strict=True, ge=1)
+    """Verified token window of this endpoint's main model. Never inferred from its name."""
     hosted_web_search: bool | None = None
     """None: offer hosted search only at the native OpenAI endpoint. True explicitly declares
     that a compatible endpoint implements it; False disables it. Requires the Responses API."""
@@ -878,6 +880,8 @@ class McpServerConfig(_Section):
     """Folders offered to the server as its working area (the protocol's `roots`). Empty offers none."""
     resources: bool = True
     """Let the model browse this server's resources and prompts (the `mcp_hub` tool)."""
+    skills: bool = Field(False, strict=True)
+    """Allow explicit, read-only inspection of static MCP skills in the owner's CLI."""
     tasks: bool = True
     """Accept long-running results (the tasks extension): wait for them up to `task_wait_s`."""
     task_wait_s: float = Field(120.0, gt=0, le=3600)

@@ -38,13 +38,15 @@ Guarantees:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import sqlite3
-from collections.abc import Iterator
+import uuid
+from collections.abc import Callable, Collection, Iterator
 from typing import Any
 
 from personal_agent.clock import Clock, SystemClock
-from personal_agent.core.events import AddResult, Batch, Event, NewEvent, Trust
+from personal_agent.core.events import AddResult, Batch, Event, Kind, NewEvent, Trust
 from personal_agent.db import Database, dumps, loads
 
 # seconds to wait before the Nth retry (attempt number starts at 1)
@@ -85,10 +87,14 @@ class Inbox:
         self.lease_s = lease_s
         self.max_attempts = max_attempts
         self.max_age_s = max_age_s
-        self._held: set[str] = set()
+        self._held: dict[str, asyncio.Task[Any] | None] = {}
+        # The application can settle exhausted work under a verification-only lease.
+        self.review_exhausted: Callable[[Batch], bool | Callable[[], None]] | None = None
+        self.abandon_response: Callable[[Event], None] | None = None
+        self.generation: Callable[[str], int] | None = None
 
     @contextlib.contextmanager
-    def holding(self, batch: Batch) -> Iterator[None]:
+    def holding(self, batch: Batch, *, worker: asyncio.Task[Any] | None = None) -> Iterator[None]:
         """Keep every other worker off `batch` for as long as its run is alive in this process.
 
         A lease that ran out normally means the worker died. But the clock it runs on also jumps
@@ -102,14 +108,103 @@ class Inbox:
         工具的运行，会看上去已经死了，于是被第二次启动（重复扣费）。已经不存在的进程的租约，在这里没
         人持有，所以它们照样会过期。
         """
-        self._held.add(batch.owner)
+        self._held[batch.owner] = worker
         try:
             yield
         finally:
-            self._held.discard(batch.owner)
+            self._held.pop(batch.owner, None)
+
+    def worker_active(self, batch: Batch) -> bool:
+        """A cancelled provider task does not mean the parent worker is shutting down."""
+        task = self._held.get(batch.owner)
+        return task is not None and not task.cancelling() and not task.done()
 
     def _held_json(self) -> str:
         return dumps(sorted(self._held))
+
+    def owns(self, batch: Batch) -> bool:
+        """Check the *whole* original claim, including the attempt of each event."""
+        if batch.lost:
+            return False
+        rows = self.db.query(
+            """SELECT id, attempts FROM events WHERE session_key=? AND status='leased'
+               AND lease_owner=? AND lease_expires_at=? AND id IN (SELECT value FROM json_each(?))
+               AND (? OR lease_expires_at>?)""",
+            (
+                batch.session_key,
+                batch.owner,
+                batch.lease_expires_at,
+                dumps(batch.ids),
+                batch.owner in self._held,
+                self.clock.now(),
+            ),
+        )
+        return len(rows) == len(batch.ids) and {row["id"]: row["attempts"] for row in rows} == {
+            event.id: event.attempts for event in batch.events
+        }
+
+    def require_lease(self, batch: Batch) -> None:
+        if not self.owns(batch):
+            batch.lost = True
+            raise asyncio.CancelledError("inbox lease lost")
+
+    def claim_inputs(self, batch: Batch) -> tuple[set[int], dict[int, int], bool]:
+        """Read settlement, generation and retry markers for the original claim in one pass."""
+        self.require_lease(batch)
+        rows = self.db.query(
+            """SELECT e.id, e.done_at, e.last_error IS NULL AS fresh, k.value AS generation
+               FROM events e LEFT JOIN kv k ON k.key='inbox:g:' || e.id
+               WHERE e.id IN (SELECT value FROM json_each(?))""",
+            (dumps(batch.ids),),
+        )
+        return (
+            {r["id"] for r in rows if r["done_at"] is not None},
+            {r["id"]: int(r["generation"]) for r in rows if r["generation"] is not None},
+            all(r["fresh"] for r in rows),
+        )
+
+    def bind_generation(self, ids: Collection[int], generation: int) -> None:
+        """A pending message belongs to the conversation that accepted it, even before claim."""
+        if generation:
+            for event_id in ids:
+                self.db.kv_set(f"inbox:g:{event_id}", str(generation), now=self.clock.now())
+
+    def generations(self, ids: Collection[int]) -> dict[int, int]:
+        return {
+            int(row["id"]): int(row["value"])
+            for row in self.db.query(
+                """SELECT e.value AS id, k.value FROM json_each(?) e
+                   JOIN kv k ON k.key='inbox:g:' || e.value""",
+                (dumps(list(ids)),),
+            )
+        }
+
+    def _forget(self, ids: Collection[int]) -> None:
+        self.db.execute(
+            "DELETE FROM kv WHERE key IN (SELECT 'inbox:g:' || value FROM json_each(?))",
+            (dumps(list(ids)),),
+        )
+
+    def settle(self, batch: Batch, ids: Collection[int]) -> None:
+        """Commit a sub-batch without breaking the heartbeat for its siblings."""
+        with self.db.tx():
+            self.require_lease(batch)
+            if not ids or not set(ids).issubset(batch.ids):
+                raise ValueError("cannot settle events outside this claim")
+            self._forget(ids)
+            self.db.execute(
+                """UPDATE events SET done_at=COALESCE(done_at, ?)
+                   WHERE id IN (SELECT value FROM json_each(?))""",
+                (self.clock.now(), dumps(list(ids))),
+            )
+
+    def _finish_marked(self, batch: Batch) -> None:
+        self.db.execute(
+            """UPDATE events SET status='done', lease_owner=NULL, lease_expires_at=NULL
+               WHERE status='leased' AND lease_owner=? AND done_at IS NOT NULL
+                 AND id IN (SELECT value FROM json_each(?))""",
+            (batch.owner, dumps(batch.ids)),
+        )
 
     # ---- producers --------------------------------------------------------------------
     # ---- 生产者 ----
@@ -132,6 +227,8 @@ class Inbox:
                 ),
             )
             if new_id is not None:
+                if event.kind == Kind.MESSAGE and self.generation is not None:
+                    self.bind_generation([new_id], self.generation(event.session_key))
                 return AddResult(id=new_id, duplicate=False)
             row = self.db.row(
                 "SELECT id FROM events WHERE source = ? AND external_id = ?",
@@ -205,88 +302,171 @@ class Inbox:
         """
         now = self.clock.now()
         lease = self.lease_s if lease_s is None else lease_s
-        with self.db.tx():
-            self._reap(now)
-            first = self.db.one(
-                """
-                SELECT e.session_key FROM events e
-                WHERE ((e.status = 'pending' AND e.available_at <= :now)
-                       OR (e.status = 'leased' AND e.lease_expires_at <= :now
-                           AND COALESCE(e.lease_owner, '') NOT IN (SELECT value FROM json_each(:held))))
-                  AND (:session IS NULL OR e.session_key = :session)
-                  AND NOT EXISTS (
-                      SELECT 1 FROM events o
-                      WHERE o.session_key = e.session_key
-                        AND ((o.status = 'leased'
-                              AND (o.lease_expires_at > :now
-                                   OR COALESCE(o.lease_owner, '') IN (SELECT value FROM json_each(:held))))
-                             OR (o.status = 'pending' AND o.available_at > :now AND o.id < e.id)))
-                ORDER BY e.id LIMIT 1
-                """,
-                {"now": now, "session": session_key, "held": self._held_json()},
-            )
-            if first is None:
-                return None
-            key = first["session_key"]
-            rows = self.db.query(
-                "SELECT * FROM events WHERE session_key = ? AND status IN ('pending','leased') ORDER BY id",
-                (key,),
-            )
-            taken: list[sqlite3.Row] = []
-            for row in rows:
-                if not self._claimable(row, now):
-                    # 保持每个会话内的顺序：不要跳过一个在等待的事件
-                    break  # keep per-session order: do not skip over a waiting event
-                if taken and row["trust"] != taken[0]["trust"]:
-                    # 下一批：外部文本不跟主人的文本一起走
-                    break  # the next batch: outside text does not ride along with the owner's
-                taken.append(row)
-                if len(taken) >= max_batch:
-                    break
-            expires = now + lease
-            for row in taken:
-                self.db.execute(
-                    """UPDATE events SET status = 'leased', lease_owner = ?, lease_expires_at = ?,
-                       attempts = attempts + 1 WHERE id = ?""",
-                    (owner, expires, row["id"]),
-                )
-            fresh = self.db.query(
-                f"SELECT * FROM events WHERE id IN ({','.join('?' * len(taken))}) ORDER BY id",
-                [r["id"] for r in taken],
-            )
-            return Batch(
-                session_key=key,
-                owner=owner,
-                events=[_event(r) for r in fresh],
-                lease_expires_at=expires,
-            )
+        while True:
+            with self.db.tx():
+                pending = self._reap(now)
+                if not pending:
+                    return self._claim_ready(owner, session_key, max_batch, now, lease)
+            # A late receipt may arrive at any point. Commit the decision and
+            # verification-only lease before the fallible final acknowledgement.
+            batch, settle = pending
+            with self.db.tx():
+                # Recheck after the gap before protecting this live transaction
+                # against a clock jump. Holding cannot revive an expired lease.
+                if self.owns(batch):
+                    with self.holding(batch):
+                        settle()
+                        self.complete(batch)
+            now = self.clock.now()
 
-    def _reap(self, now: float) -> None:
+    def _claim_ready(
+        self, owner: str, session_key: str | None, max_batch: int, now: float, lease: float
+    ) -> Batch | None:
+        first = self.db.one(
+            """
+            SELECT e.session_key FROM events e
+            WHERE ((e.status = 'pending' AND e.available_at <= :now)
+                   OR (e.status = 'leased' AND e.lease_expires_at <= :now
+                       AND COALESCE(e.lease_owner, '') NOT IN (SELECT value FROM json_each(:held))))
+              AND (:session IS NULL OR e.session_key = :session)
+              AND NOT EXISTS (
+                  SELECT 1 FROM events o
+                  WHERE o.session_key = e.session_key
+                    AND ((o.status = 'leased'
+                          AND (o.lease_expires_at > :now
+                               OR COALESCE(o.lease_owner, '') IN (SELECT value FROM json_each(:held))))
+                         OR (o.status = 'pending' AND o.available_at > :now AND o.id < e.id)))
+            ORDER BY e.id LIMIT 1
+            """,
+            {"now": now, "session": session_key, "held": self._held_json()},
+        )
+        if first is None:
+            return None
+        key = first["session_key"]
+        rows = self.db.query(
+            """SELECT * FROM events WHERE session_key=? AND status IN ('pending','leased')
+               ORDER BY id LIMIT ?""",
+            (key, max(1, max_batch)),
+        )
+        taken: list[sqlite3.Row] = []
+        for row in rows:
+            if not self._claimable(row, now):
+                # 保持每个会话内的顺序：不要跳过一个在等待的事件
+                break  # keep per-session order: do not skip over a waiting event
+            if taken and row["trust"] != taken[0]["trust"]:
+                # 下一批：外部文本不跟主人的文本一起走
+                break  # the next batch: outside text does not ride along with the owner's
+            taken.append(row)
+
+        # A timer starts its own work at the first claim. Persist even generation
+        # zero: a plugin or model may fail before the first user item is appended.
+        background = [
+            r["id"]
+            for r in taken
+            if not r["attempts"] and r["kind"] not in (Kind.MESSAGE, Kind.APPROVAL_RESPONSE)
+        ]
+        if background and self.generation is not None:
+            self.db.execute(
+                """INSERT OR IGNORE INTO kv(key, value, updated_at)
+                   SELECT 'inbox:g:' || value, ?, ? FROM json_each(?)""",
+                (str(self.generation(key)), now, dumps(background)),
+            )
+        expires = now + lease
+        for row in taken:
+            self.db.execute(
+                """UPDATE events SET status = 'leased', lease_owner = ?, lease_expires_at = ?,
+                   attempts = attempts + 1 WHERE id = ?""",
+                (owner, expires, row["id"]),
+            )
+        fresh = self.db.query(
+            f"SELECT * FROM events WHERE id IN ({','.join('?' * len(taken))}) ORDER BY id",
+            [r["id"] for r in taken],
+        )
+        return Batch(
+            session_key=key,
+            owner=owner,
+            events=[_event(r) for r in fresh],
+            lease_expires_at=expires,
+        )
+
+    def _expired(self, now: float) -> Iterator[sqlite3.Row]:
+        """Read a bounded page. Each row leaves the eligible set before the next read."""
+        limit = 32
+        while True:
+            rows = self.db.query(
+                """SELECT * FROM events
+                   WHERE ((status='pending' AND available_at<=:now)
+                     OR (status='leased' AND lease_expires_at<=:now
+                         AND COALESCE(lease_owner,'') NOT IN (SELECT value FROM json_each(:held))))
+                     AND (attempts>=:max_attempts OR created_at<:oldest)
+                     AND done_at IS NULL LIMIT :limit""",
+                {
+                    "now": now,
+                    "max_attempts": self.max_attempts,
+                    "oldest": now - self.max_age_s,
+                    "held": self._held_json(),
+                    "limit": limit,
+                },
+            )
+            yield from rows
+            if len(rows) < limit:
+                return
+
+    def _reap(self, now: float) -> tuple[Batch, Callable[[], None]] | None:
         """Mark exhausted or expired claimable events dead (called inside `claim`).
 
         把耗尽重试次数或租约过期的可领取事件标成 dead（在 `claim` 里调用）。
         """
-        stale = self.db.query(
-            """
-            SELECT * FROM events
-            WHERE ((status = 'pending' AND available_at <= :now)
-                   OR (status = 'leased' AND lease_expires_at <= :now))
-              AND (attempts >= :max_attempts OR created_at < :oldest)
-            """,
-            {"now": now, "max_attempts": self.max_attempts, "oldest": now - self.max_age_s},
+        self.db.execute(
+            """UPDATE events SET status='done', lease_owner=NULL, lease_expires_at=NULL
+               WHERE status='leased' AND done_at IS NOT NULL AND lease_expires_at<=?
+                 AND COALESCE(lease_owner,'') NOT IN (SELECT value FROM json_each(?))""",
+            (now, self._held_json()),
         )
-        for row in stale:
-            if row["status"] == "leased" and row["lease_owner"] in self._held:
-                # 它的运行在这里还活着：长时间的休眠没有杀死它
-                continue  # its run is alive here: a long sleep did not kill it
+        for row in self._expired(now):
+            if self.review_exhausted is not None:
+                review = self._review_exhausted(row, now)
+                if isinstance(review, tuple):
+                    # A failure on a later lease must not roll back this decision.
+                    return review
+                if review:
+                    continue
             reason = (
                 "exceeded max attempts"
                 if row["attempts"] >= self.max_attempts
                 else "expired before it could be processed"
             )
             self._mark_dead(row, reason, now)
+        return None
+
+    def _review_exhausted(
+        self, row: sqlite3.Row, now: float
+    ) -> bool | tuple[Batch, Callable[[], None]]:
+        """Only for recovery inside claim's transaction. Never returns executable work."""
+        assert self.review_exhausted is not None
+        owner = "review-" + uuid.uuid4().hex
+        until = now + self.lease_s
+        cur = self.db.execute(
+            """UPDATE events SET status='leased', lease_owner=?, lease_expires_at=?
+               WHERE id=? AND status=? AND lease_owner IS ? AND attempts=? AND done_at IS NULL
+                 AND ((status='pending' AND available_at<=?)
+                     OR (status='leased' AND lease_expires_at<=?))""",
+            (owner, until, row["id"], row["status"], row["lease_owner"], row["attempts"], now, now),
+        )
+        if cur.rowcount != 1:
+            return True
+        batch = Batch(row["session_key"], owner, [_event(row)], until)
+        with self.holding(batch):
+            handled = self.review_exhausted(batch)
+            self.require_lease(batch)
+            if callable(handled):
+                return batch, handled
+            if handled:
+                self.complete(batch)
+            return handled
 
     def _mark_dead(self, row: sqlite3.Row, reason: str, now: float) -> None:
+        # Keep the generation until the worker settles a deferred dead-event notice.
         detail = f"{row['last_error']}; {reason}" if row["last_error"] else reason
         self.db.execute(
             """UPDATE events SET status = 'dead', last_error = ?, lease_owner = NULL,
@@ -307,8 +487,19 @@ class Inbox:
             """SELECT e.* FROM events e JOIN dead_event_notices n ON n.event_id = e.id
                ORDER BY e.id"""
         )
+        if not rows:
+            return []
+        ids = [row["id"] for row in rows]
+        pinned = self.generations(ids)
+        self._forget(ids)
         self.db.execute("DELETE FROM dead_event_notices")
-        return [_event(row) for row in rows]
+        return [
+            _event(row)
+            for row in rows
+            if row["kind"] != Kind.MESSAGE
+            or self.generation is None
+            or pinned.get(row["id"], 0) == self.generation(row["session_key"])
+        ]
 
     def heartbeat(self, batch: Batch, lease_s: float | None = None) -> bool:
         """Extend the lease of a running batch. False means the lease was lost.
@@ -317,6 +508,8 @@ class Inbox:
         """
         expires = self.clock.now() + (self.lease_s if lease_s is None else lease_s)
         with self.db.tx():
+            if not self.owns(batch):
+                return False
             cur = self.db.execute(
                 f"""UPDATE events SET lease_expires_at = ?
                     WHERE id IN ({",".join("?" * len(batch.ids))})
@@ -329,13 +522,27 @@ class Inbox:
     def complete(self, batch: Batch) -> None:
         now = self.clock.now()
         with self.db.tx():
+            if not self.owns(batch):
+                return
+            self._forget(batch.ids)
             self.db.execute(
-                f"""UPDATE events SET status = 'done', done_at = ?, lease_owner = NULL,
+                f"""UPDATE events SET status = 'done', done_at = COALESCE(done_at, ?), lease_owner = NULL,
                     lease_expires_at = NULL
                     WHERE id IN ({",".join("?" * len(batch.ids))})
                       AND status = 'leased' AND lease_owner = ?""",
                 [now, *batch.ids, batch.owner],
             )
+
+    def failed_part(self, batch: Batch, ids: tuple[int, ...]) -> Batch:
+        """Return unstarted siblings free of charge while still inside the failure transaction."""
+        self.require_lease(batch)
+        if not ids or not set(ids).issubset(batch.ids):
+            raise ValueError("failure outside this claim")
+        others = [e for e in batch.events if e.id not in ids]
+        if others:
+            self.release(Batch(batch.session_key, batch.owner, others, batch.lease_expires_at))
+        failed = [e for e in batch.events if e.id in ids]
+        return Batch(batch.session_key, batch.owner, failed, batch.lease_expires_at)
 
     def fail(
         self,
@@ -344,7 +551,8 @@ class Inbox:
         *,
         environmental: bool = False,
         retry_in: float | None = None,
-    ) -> None:
+        verification_pending: bool = False,
+    ) -> list[Event]:
         """Return a batch to the queue after a failure (or kill it if it keeps failing).
 
         `environmental` failures (network down, rate limited, missing key) are not the
@@ -355,8 +563,13 @@ class Inbox:
         `environmental` 的失败（网断了、被限流、缺密钥）不是事件的错：它们不消耗一次尝试。
         """
         now = self.clock.now()
+        retrying: list[Event] = []
         with self.db.tx():
-            for event_id in batch.ids:
+            if not self.owns(batch):
+                return retrying
+            self._finish_marked(batch)
+            for event in batch.events:
+                event_id = event.id
                 row = self.db.one(
                     "SELECT * FROM events WHERE id = ? AND status = 'leased' AND lease_owner = ?",
                     (event_id, batch.owner),
@@ -365,7 +578,9 @@ class Inbox:
                     # 租约丢了；现在是别人拥有它
                     continue  # lease was lost; someone else owns it now
                 attempts = row["attempts"] - (1 if environmental else 0)
-                if attempts >= self.max_attempts:
+                # An exhausted verification is reviewed without a new execution
+                # allowance by _reap when the failed acknowledgement becomes due.
+                if attempts >= self.max_attempts and not verification_pending:
                     self._mark_dead(row, f"{error}; exceeded max attempts", now)
                     continue
                 delay = backoff_for(attempts) if retry_in is None else retry_in
@@ -375,21 +590,53 @@ class Inbox:
                        WHERE id = ?""",
                     (now + delay, attempts, error[:2000], event_id),
                 )
+                retrying.append(event)
+        return retrying
+
+    def live_responses(self, session_key: str) -> Iterator[Event]:
+        """Only outstanding answers can still resume a saved run."""
+        rows = self.db.query(
+            """SELECT * FROM events WHERE session_key=? AND kind='approval_response'
+               AND status IN ('pending','leased') AND done_at IS NULL""",
+            (session_key,),
+        )
+        return map(_event, rows)
+
+    def _discard(self, session_key: str, reason: str, batch: Batch | None = None) -> int:
+        """Retire outstanding answers and their checkpoints in this same transaction."""
+        responses = []
+        if self.abandon_response and (batch is None or Kind.APPROVAL_RESPONSE in batch.kinds):
+            responses = [
+                event
+                for event in self.live_responses(session_key)
+                if batch is None or event.id in batch.ids
+            ]
+        where = "session_key=? AND status IN ('pending', 'leased')"
+        params: list[Any] = [session_key]
+        if batch is not None:
+            where += " AND lease_owner=? AND id IN (SELECT value FROM json_each(?))"
+            params.extend((batch.owner, dumps(batch.ids)))
+        count = self.db.execute(
+            f"""UPDATE events SET status='dead', last_error=?, lease_owner=NULL,
+                lease_expires_at=NULL, done_at=? WHERE {where}""",
+            (reason[:2000], self.clock.now(), *params),
+        ).rowcount
+        if self.abandon_response:
+            for response in responses:
+                self.abandon_response(response)
+        return count
 
     def discard(self, batch: Batch, error: str) -> None:
         """Drop a batch for good without notifying anyone (an interactive caller shows the error).
 
         把一批事件彻底丢掉，不通知任何人（交互式的调用方会自己显示错误）。
         """
-        now = self.clock.now()
         with self.db.tx():
-            self.db.execute(
-                f"""UPDATE events SET status = 'dead', last_error = ?, lease_owner = NULL,
-                    lease_expires_at = NULL, done_at = ?
-                    WHERE id IN ({",".join("?" * len(batch.ids))})
-                      AND status = 'leased' AND lease_owner = ?""",
-                [error[:2000], now, *batch.ids, batch.owner],
-            )
+            if not self.owns(batch):
+                return
+            self._forget(batch.ids)
+            self._finish_marked(batch)
+            self._discard(batch.session_key, error, batch)
 
     def drop_pending(self, session_key: str, reason: str) -> int:
         """Kill every not-yet-finished event of a session (the owner pressed Ctrl-C).
@@ -397,13 +644,17 @@ class Inbox:
         杀掉一个会话里所有还没完成的事件（主人按了 Ctrl-C）。
         """
         with self.db.tx():
-            cur = self.db.execute(
-                """UPDATE events SET status = 'dead', last_error = ?, lease_owner = NULL,
-                   lease_expires_at = NULL, done_at = ?
-                   WHERE session_key = ? AND status IN ('pending', 'leased')""",
-                (reason[:2000], self.clock.now(), session_key),
+            self.db.execute(
+                """DELETE FROM kv WHERE key IN (SELECT 'inbox:g:' || id FROM events
+                   WHERE session_key=? AND status IN ('pending','leased'))""",
+                (session_key,),
             )
-        return cur.rowcount
+            self.db.execute(
+                """UPDATE events SET status='done', lease_owner=NULL, lease_expires_at=NULL
+                   WHERE session_key=? AND status='leased' AND done_at IS NOT NULL""",
+                (session_key,),
+            )
+            return self._discard(session_key, reason)
 
     def expedite(self, error_like: str) -> int:
         """Make events that were put off because of a problem that is now fixed ready at once.
@@ -441,7 +692,8 @@ class Inbox:
         """
         with self.db.tx():
             cur = self.db.execute(
-                """UPDATE events SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL
+                """UPDATE events SET status = CASE WHEN done_at IS NULL THEN 'pending' ELSE 'done' END,
+                   lease_owner = NULL, lease_expires_at = NULL
                    WHERE status = 'leased'"""
             )
         return cur.rowcount
@@ -452,6 +704,9 @@ class Inbox:
         把一批事件原样还回去（优雅关闭时）：不消耗任何尝试。
         """
         with self.db.tx():
+            if not self.owns(batch):
+                return
+            self._finish_marked(batch)
             self.db.execute(
                 f"""UPDATE events SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL,
                     attempts = MAX(attempts - 1, 0)
@@ -459,6 +714,10 @@ class Inbox:
                       AND status = 'leased' AND lease_owner = ?""",
                 [*batch.ids, batch.owner],
             )
+
+        # A graceful return refunds the attempt. The same owner could immediately
+        # acquire it again with the same clock value and attempt number.
+        batch.lost = True
 
     # ---- introspection -----------------------------------------------------------------
     # ---- 自省 ----

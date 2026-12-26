@@ -621,9 +621,20 @@ def _mcp_checks(paths: Paths, cfg: Config) -> list[Check]:
             problems.append(f"{', '.join(missing)} is not set")
             hints.append(f"Put {missing[0]}=... in {paths.env_file}")
         count = reviewed.get(server.name, 0)
-        if count == 0 and server.pin == "ask":
-            problems.append("its tools have not been reviewed, so none are offered")
-            hints.append(f"Run: pa mcp trust {server.name}")
+        # A local row count cannot establish current tool or catalog access.
+        # 同名历史记录不能证明当前工具或目录仍有权限。
+        if count:
+            reviewed_text = f"{count} local tool review record(s)"
+        elif server.pin == "auto":
+            reviewed_text = "automatic tool review configured"
+        else:
+            reviewed_text = "no tool review records"
+            if server.resources:
+                reviewed_text += ", catalog access separate"
+                hints.append("Check catalog permissions with pa mcp list.")
+            if problems or not server.resources:
+                problems.append("its tools have not been reviewed locally")
+            hints.append(f"Review tools with pa mcp trust {server.name}.")
         signed_in = False
         if server.auth == "oauth":
             from personal_agent.plugins.mcp_auth import FileTokenStorage, token_file
@@ -647,15 +658,15 @@ def _mcp_checks(paths: Paths, cfg: Config) -> list[Check]:
         if problems:
             checks.append(Check(label, "warn", "; ".join(problems), " ".join(hints)))
         else:
-            reviewed_text = f"{count} tool(s) reviewed" if count else "tools accepted on first use"
             sign_in_text = (
-                "; signed in"
+                "; credentials stored locally, unverified"
                 if signed_in
-                else "; signs in as itself"
+                else "; client credentials configured"
                 if server.auth == "client_credentials"
                 else ""
             )
-            checks.append(Check(label, "ok", f"{server.transport}; {reviewed_text}{sign_in_text}"))
+            detail = f"{server.transport}; {reviewed_text}{sign_in_text}; connection not probed"
+            checks.append(Check(label, "ok", detail, " ".join(hints)))
     if cfg.mcp.client_metadata_url:
         checks.append(_client_id_check(cfg))
     return checks

@@ -6,14 +6,106 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 from agents import RunResultStreaming
 
-from personal_agent.core.live import LiveBus
+from personal_agent.core.live import MAX_DRAFT_CHARS, LiveBus
+
+# Match the preview bus refresh rate, even if the model emits one character per event.
+_FRAME_S = 0.1
+
+
+class _Preview:
+    """Publish the first delta immediately, then at most one bounded batch per frame."""
+
+    def __init__(
+        self,
+        live: LiveBus,
+        run_id: str,
+        channel: str,
+        authorize: Callable[[], None] | None,
+        cancel: Callable[[], None],
+        check_preview: Callable[[], None] | None,
+    ) -> None:
+        self.live = live
+        self.run_id = run_id
+        self.channel = channel
+        self.authorize = authorize
+        self.check_preview = check_preview or authorize
+        self.cancel = cancel
+        self.loop = asyncio.get_running_loop()
+        self.timer: asyncio.TimerHandle | None = None
+        self.error: BaseException | None = None
+        self.parts: list[str] = []
+        self.size = 0
+        self.next_at = 0.0
+
+    def _check(self) -> None:
+        if self.error is not None:
+            raise self.error
+        if self.authorize is not None:
+            self.authorize()
+
+    def _reset(self) -> None:
+        if self.timer is not None:
+            self.timer.cancel()
+            self.timer = None
+        self.parts.clear()
+        self.size = 0
+
+    def start(self) -> None:
+        self._reset()
+        self.next_at = 0
+        self._check()
+        self.live.response_started(self.run_id, channel=self.channel, authorize=self.check_preview)
+
+    def delta(self, text: str) -> None:
+        if self.error is not None:
+            raise self.error
+        # Keep one extra character for the bus's truncation flag.
+        part = text[: MAX_DRAFT_CHARS + 1 - self.size]
+        if part:
+            self.parts.append(part)
+            self.size += len(part)
+        if self.loop.time() >= self.next_at:
+            self.flush()
+        elif self.timer is None and self.parts:
+            self.timer = self.loop.call_at(self.next_at, self._due)
+
+    def _due(self) -> None:
+        try:
+            self.flush()
+        except (Exception, asyncio.CancelledError) as exc:
+            # A paused stream may have lost its authorization since the last event.
+            self.error = exc
+            self.close()
+            self.cancel()
+
+    def flush(self, final: str | None = None) -> None:
+        if self.error is not None:
+            raise self.error
+        if final is None and not self.parts:
+            return
+        text = final if final is not None else "".join(self.parts)
+        self._reset()
+        self._check()
+        self.live.response_text(self.run_id, text, complete=final is not None)
+        self.next_at = self.loop.time() + _FRAME_S
+
+    def close(self) -> None:
+        self._reset()
+        self.live.response_finished(self.run_id)
 
 
 async def consume_stream(
-    result: RunResultStreaming, live: LiveBus, run_id: str, *, channel: str = "web"
+    result: RunResultStreaming,
+    live: LiveBus,
+    run_id: str,
+    *,
+    channel: str = "web",
+    authorize: Callable[[], None] | None = None,
+    check_preview: Callable[[], None] | None = None,
 ) -> None:
     """Consume the SDK completely before recording a final result or an approval checkpoint.
 
@@ -26,21 +118,24 @@ async def consume_stream(
     浏览器断开，不拥有这个任务。但被取消的 worker，必须在它的数据库和工具关闭之前，把 SDK 任务处理完。
     一次失败的流式请求，绝不会被悄悄当作非流式请求重放，因为工具可能已经改变了外部世界。
     """
-    live.response_started(run_id, channel=channel)
+    preview = _Preview(live, run_id, channel, authorize, result.cancel, check_preview)
     try:
+        preview.start()
         async for event in result.stream_events():
             if event.type != "raw_response_event":
                 continue
             data = event.data
             if data.type == "response.created":
-                live.response_started(run_id, channel=channel)
+                preview.start()
             elif data.type == "response.output_text.delta":
-                live.response_text(run_id, data.delta)
+                preview.delta(data.delta)
             elif data.type == "response.output_text.done":
-                live.response_text(run_id, data.text, complete=True)
+                preview.flush(data.text)
         if result.run_loop_exception is not None:
             raise result.run_loop_exception
+        preview.flush()
     except BaseException as failure:
+        preview.close()
         result.cancel()
         try:
             # The SDK's cancellation path returns before provider/sandbox cleanup finishes.
@@ -62,4 +157,4 @@ async def consume_stream(
             raise failure from None
         raise
     finally:
-        live.response_finished(run_id)
+        preview.close()

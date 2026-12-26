@@ -8,6 +8,8 @@
 // 服务器的数据库是事实的来源；这是它的一份缓存，页面可以从中绘制。轮次一旦写下就不会变，所以已经在
 // 这里的轮次直接跳过。会变的是审批的状态，它和提到它的那些轮次分开存放。
 
+import * as activity from "./activity.js";
+
 export class Store {
   constructor() {
     this.principalId = null;
@@ -23,6 +25,7 @@ export class Store {
     this.more = false; // are there older turns on the server? / 服务器上还有更早的轮次吗？
     this.working = false;
     this.tool = null;
+    this.mcpProgress = null;
   }
 
   get firstId() {
@@ -83,6 +86,30 @@ export class Store {
   setWorking(working, tool = null) {
     this.working = Boolean(working);
     this.tool = this.working ? tool : null;
+    this.mcpProgress = null;
+  }
+
+  setMcpProgress(value, context) {
+    const allowed = value && this.working && (!this.tool || this.tool === "mcp") && activity.canShowMcpProgress?.(context);
+    const next = allowed ? activity.mcpMeasurement(value) : null;
+    const old = this.mcpProgress;
+    if (next && old && (next.progress < old.progress ||
+        (next.progress === old.progress && next.total === old.total))) return false;
+    if (!next && !old) return false;
+    if (next) this.tool = "mcp";
+    this.mcpProgress = next;
+    return true;
+  }
+
+  clearMemoryReceipts() {
+    // A reset does not remove the conversation history. It retires its old references.
+    // 另开对话保留历史，但不让旧代际的回执继续出现在已加载消息中。
+    for (const [key, turn] of this.turns) {
+      if (!turn.memory_receipt) continue;
+      const copy = { ...turn };
+      delete copy.memory_receipt;
+      this.turns.set(key, copy);
+    }
   }
 
   /**
@@ -103,8 +130,13 @@ export class Store {
 
   // ---- messages on their way ---------------------------------------------------------------
   // ---- 正在路上的消息 ----
-  addPending({ clientId, text, files = [], voice = null, at }) {
-    const entry = { clientId, text, files, voice, at, state: "sending", error: null };
+  addPending({ clientId, text, files = [], voice = null, at, skipMemory = false, memoryVersion }) {
+    const entry = { clientId, text, files, voice, at, skipMemory: skipMemory === true, state: "sending", error: null };
+    // The same client ID must never pick up a preference from a later attempt.
+    // 沿用原请求编号时保留首次发送的偏好版本，不能重新读取后替换。
+    if (!entry.skipMemory && !files.length && !voice && Number.isSafeInteger(memoryVersion) && memoryVersion > 0) {
+      entry.memoryVersion = memoryVersion;
+    }
     this.pending.push(entry);
     return entry;
   }

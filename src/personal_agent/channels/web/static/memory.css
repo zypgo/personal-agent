@@ -1,0 +1,362 @@
+/* Shared by the personal workspace and the in-chat reader. The list stays mounted when
+   a narrow pane switches to a note so that Back can restore the same row and scroll position.
+   共用工作台与聊天阅读区。窄屏进入详情时保留原列表，返回时恢复原行焦点和滚位。 */
+.memory-panel {
+  container: memory / inline-size;
+  min-width: 0;
+}
+:is(.memory-panel, .memory-dialog) {
+  color: var(--ink);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+:is(.memory-panel, .memory-dialog) :is(h2, h3, p, ul) { margin: 0; }
+:is(.memory-panel, .memory-dialog) :is(button, input, textarea) {
+  max-width: 100%;
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+  color: var(--ink);
+  line-height: 1.4;
+}
+:is(.memory-panel, .memory-dialog) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: var(--control-h);
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+  text-align: center;
+  overflow-wrap: anywhere;
+  transition: background-color var(--t-fast), color var(--t-fast);
+}
+:is(.memory-panel, .memory-dialog) button.mem-quiet {
+  padding-inline: var(--space-2);
+  background: transparent;
+  color: var(--ink-2);
+}
+:is(.memory-panel, .memory-dialog) .mem-main {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+:is(.memory-panel, .memory-dialog) .mem-danger {
+  margin-inline-start: auto;
+  padding-inline: var(--space-2);
+  background: transparent;
+  color: var(--danger);
+}
+:is(.memory-panel, .memory-dialog) :is(input, textarea) {
+  width: 100%;
+  border-color: var(--hairline-strong);
+  background: var(--surface);
+  font-size: max(16px, var(--fs-body));
+  font-weight: var(--w-regular);
+}
+:is(.memory-panel, .memory-dialog) input::placeholder { color: var(--ink-3); opacity: 1; }
+:is(.memory-panel, .memory-dialog) textarea {
+  min-height: 8rem;
+  resize: vertical;
+  line-height: 1.65;
+}
+:is(.memory-panel, .memory-dialog) :is(textarea, input):read-only { background: var(--surface-2); }
+:is(.memory-panel, .memory-dialog) :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+:is(.memory-panel, .memory-dialog) button:disabled { cursor: default; opacity: 0.58; }
+
+/* Lookup is always an explicit action. / 手动查找与对话自动查找各自独立。 */
+.mem-tools, .mem-filters, .mem-actions, .mem-meta, .mem-dialog-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.mem-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: var(--space-3);
+  margin-block-end: var(--space-4);
+}
+.memory-panel .mem-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0;
+  margin: 0;
+  max-width: 36rem;
+  border-radius: var(--r-m);
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+.memory-panel .mem-search input {
+  height: var(--control-h);
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.memory-panel .mem-search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.memory-panel .mem-search input:focus-visible { outline: none; }
+.memory-panel .mem-search button:focus-visible { outline-offset: -4px; }
+.memory-panel .mem-switch {
+  padding-inline: var(--space-2);
+  background: transparent;
+}
+.mem-track {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 2.125rem;
+  padding: 0.1875rem;
+  border-radius: var(--r-pill);
+  background: var(--ink-3);
+}
+.mem-track::before {
+  content: "";
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: var(--r-pill);
+  background: var(--canvas);
+}
+.mem-switch[aria-checked="true"] .mem-track { justify-content: flex-end; background: var(--accent); }
+.mem-switch[aria-checked="true"] .mem-track::before { background: var(--accent-ink); }
+.mem-setting:empty { display: none; }
+.mem-filters { justify-content: space-between; margin-bottom: var(--space-2); }
+.memory-panel .mem-filters button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.mem-status, .mem-empty {
+  color: var(--ink-2);
+  font-size: var(--fs-label);
+  line-height: 1.5;
+  padding-block: var(--space-2);
+}
+.mem-empty { text-align: center; padding-block: var(--space-8); }
+.mem-status:empty { display: none; }
+.mem-status.mem-error { color: var(--danger); }
+.mem-layout { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.mem-directory, .mem-detail { min-width: 0; }
+.mem-directory { padding: var(--space-1); }
+.mem-list { padding: 0; list-style: none; }
+.mem-list > li + li { border-top: 1px solid var(--hairline); }
+:is(.memory-panel, .memory-dialog) .mem-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  width: 100%;
+  justify-items: start;
+  padding: var(--space-3);
+  background: transparent;
+  text-align: start;
+}
+.memory-panel .mem-row[aria-current="true"] { background: var(--accent-soft); }
+.mem-row[aria-current="true"] .mem-name { color: var(--accent); }
+.mem-name, .mem-snippet {
+  display: -webkit-box;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.mem-name { font-size: var(--fs-body); font-weight: var(--w-strong); }
+.mem-snippet {
+  color: var(--ink-2);
+  font-weight: var(--w-regular);
+  line-height: 1.55;
+  white-space: pre-line;
+}
+.mem-meta {
+  gap: var(--space-1) var(--space-3);
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  font-weight: var(--w-regular);
+}
+.mem-paused { color: var(--warn); }
+.mem-reason { color: var(--accent); }
+.memory-panel .mem-more { margin-block: var(--space-3); width: 100%; }
+.memory-panel .mem-detail { padding: var(--space-1); }
+:is(.memory-panel, .memory-dialog) .mem-heading {
+  margin-block: var(--space-1) var(--space-2);
+  font-size: var(--fs-title2);
+  font-weight: var(--w-strong);
+  line-height: 1.35;
+  text-wrap: initial;
+}
+.mem-detail > .mem-actions {
+  margin-block: var(--space-4);
+  padding-block-end: var(--space-3);
+  border-bottom: 1px solid var(--hairline);
+}
+.mem-text {
+  font-size: var(--fs-body);
+  line-height: 1.8;
+  white-space: pre-wrap;
+  tab-size: 4;
+  unicode-bidi: plaintext;
+  overflow-wrap: anywhere;
+}
+.mem-text mark {
+  background: var(--accent-soft);
+  color: var(--ink);
+  scroll-margin-block: var(--space-5);
+}
+.mem-editor, .mem-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--space-3);
+}
+.mem-field {
+  gap: var(--space-2);
+  font-size: var(--fs-label);
+  font-weight: var(--w-medium);
+  color: var(--ink-2);
+}
+.mem-field :is(input, textarea) { color: var(--ink); }
+.mem-range {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: var(--space-2);
+}
+.mem-original {
+  padding-inline: var(--space-3);
+  background: var(--surface-2);
+  border-radius: var(--r-m);
+}
+.mem-original summary {
+  min-height: var(--control-h);
+  padding-block: var(--space-3);
+  cursor: pointer;
+  color: var(--ink-2);
+  font-weight: var(--w-medium);
+  font-size: var(--fs-label);
+}
+.mem-original .mem-text {
+  padding-bottom: var(--space-3);
+  max-height: 12rem;
+  overflow: auto;
+}
+.mem-save { justify-content: flex-end; }
+.mem-review {
+  border-top: 1px solid var(--hairline);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+}
+.mem-review:empty { display: none; }
+.mem-review .mem-text { margin-bottom: var(--space-4); }
+
+body:has(.memory-dialog[open]) { overflow: hidden; }
+dialog.memory-dialog {
+  --mem-height: 100dvh;
+  --mem-top: 0px;
+  position: fixed;
+  inset: var(--mem-top) 0 calc(100dvh - var(--mem-height) - var(--mem-top));
+  margin: auto;
+  width: min(var(--column), calc(100% - var(--safe-left) - var(--safe-right) - 2rem));
+  max-width: none;
+  max-height: calc(var(--mem-height) - var(--safe-top) - var(--safe-bottom) - 2rem);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+}
+.memory-dialog[open] {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+}
+.memory-dialog::backdrop { background: var(--scrim); }
+.mem-dialog-head {
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-6);
+  border-block-end: 1px solid var(--hairline);
+  font-size: var(--fs-title3);
+  font-weight: var(--w-strong);
+}
+.memory-dialog .mem-detail {
+  container: memory / inline-size;
+  min-height: 0;
+  padding: var(--space-5) var(--space-6) var(--space-6);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.memory-dialog :is(button, textarea, input, summary) { scroll-margin-block: var(--space-3); }
+
+@container memory (min-width: 48rem) {
+  .mem-layout:has(.mem-detail:not([hidden])) {
+    grid-template-columns: minmax(17rem, 32%) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-6);
+  }
+  .mem-layout:has(.mem-detail:not([hidden])) > :is(.mem-directory, .mem-detail) {
+    max-height: max(22rem, calc(100dvh - var(--bar-height) - 14rem));
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scroll-padding-block: var(--space-3);
+  }
+  .mem-layout:has(.mem-detail:not([hidden])) > .mem-directory {
+    padding-inline-end: var(--space-4);
+    border-inline-end: 1px solid var(--hairline);
+  }
+  .mem-layout:has(.mem-detail:not([hidden])) :is(button, input, textarea, summary) {
+    scroll-margin-block: var(--space-2);
+  }
+  .memory-panel:not([data-detail]) .mem-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-1) var(--space-4);
+  }
+  .memory-panel:not([data-detail]) .mem-row .mem-meta { grid-area: 1 / 2; }
+  .memory-panel:not([data-detail]) .mem-snippet { grid-column: 1 / -1; }
+}
+@container memory (width < 48rem) {
+  .memory-panel .mem-back { margin-inline-start: calc(-1 * var(--space-2)); }
+  .memory-panel[data-detail] :is(.mem-tools, .mem-directory) { display: none; }
+  .mem-tools { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+  .memory-panel .mem-search { grid-column: 1 / -1; max-width: none; }
+  .mem-tools > .mem-main { justify-self: end; grid-column: 2; }
+  .mem-setting { justify-self: start; }
+}
+@container memory (max-width: 24rem) {
+  .mem-range { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mem-range > button { grid-column: 1 / -1; }
+  .mem-tools > .mem-main, .mem-actions > button { padding-inline: var(--space-2); }
+  .mem-tools > .mem-main .product-icon { display: none; }
+  .memory-panel .mem-switch { gap: var(--space-1); padding-inline: var(--space-1); }
+  :is(.memory-panel, .memory-dialog) .mem-danger { margin-inline-start: 0; }
+}
+@container memory (width < 17rem) {
+  .mem-tools { display: flex; flex-wrap: wrap; justify-content: space-between; }
+  .mem-search { flex-basis: 100%; }
+}
+@media (max-width: 40rem) {
+  dialog.memory-dialog {
+    width: 100%;
+    max-height: calc(var(--mem-height) - var(--safe-top) - var(--space-2));
+    margin-block: auto 0;
+    border-radius: var(--r-xl) var(--r-xl) 0 0;
+  }
+  .memory-dialog .mem-detail, .memory-dialog .mem-dialog-head {
+    padding-inline: calc(var(--safe-left) + var(--space-4)) calc(var(--safe-right) + var(--space-4));
+  }
+  .memory-dialog .mem-detail { padding-block: var(--space-3) calc(var(--safe-bottom) + var(--space-4)); }
+}
+@media (hover: hover) {
+  :is(.memory-panel, .memory-dialog) button:not(:disabled, .mem-main, .mem-danger, [aria-current="true"]):hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  :is(.memory-panel, .memory-dialog) button.mem-main:not(:disabled):hover { background: var(--accent-strong); }
+  :is(.memory-panel, .memory-dialog) button.mem-danger:not(:disabled):hover { background: var(--danger-soft); }
+}
+@media (forced-colors: active) {
+  .mem-track { outline: 1px solid ButtonText; }
+  .mem-track::before { background: ButtonText; forced-color-adjust: none; }
+  .memory-panel .mem-row[aria-current="true"] { border-color: Highlight; }
+  .memory-panel .mem-search { border: 1px solid ButtonText; }
+}

@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import zlib
+from contextlib import closing
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -366,6 +367,7 @@ def test_the_page_is_made_of_exactly_the_expected_files(assets):
         "assistant.js",
         "audio-metadata.js",
         "chat-layout.js",
+        "chat-memory.js",
         "format.js",
         "icon-192.png",
         "icon-512.png",
@@ -376,6 +378,8 @@ def test_the_page_is_made_of_exactly_the_expected_files(assets):
         "markdown-parser.js",
         "md.js",
         "media.js",
+        "memory.css",
+        "memory.js",
         "obsidian.css",
         "obsidian.js",
         "orchestration.css",
@@ -480,6 +484,50 @@ def test_offline_shell_includes_both_pages_their_styles_and_every_installed_icon
     needed.update(url_to_name(icon["src"]) for icon in manifest["icons"])
     assert None not in cached and None not in needed
     assert needed <= cached, needed - cached
+
+
+def test_memory_assets_are_public_but_the_personal_routes_are_never_cached(assets, make_app):
+    found, _ = assets
+    shell = [url_to_name(url) for url in shell_urls(assets)]
+    names = ("chat-memory.js", "memory.js", "memory.css")
+    assert all(shell.count(name) == 1 for name in names)
+    for page in ("index.html", "workbench.html"):
+        links = Page(found[page].body.decode()).named("link")
+        assert any(
+            tag.get("rel") == "stylesheet" and url_to_name(tag["href"]) == "memory.css"
+            for tag in links
+        )
+
+    # Exercise the actual static and private routes before and after pairing.
+    # 公开资源可以复用，配对前的拒绝和配对后的私人响应都不能缓存。
+    web = Web(make_app())
+    with closing(web.client) as client:
+        for name in names:
+            path, asset = f"/static/{name}", found[name]
+            served = client.get(path)
+            assert served.status_code == 200 and served.content == asset.body
+            assert served.headers["content-type"] == asset.content_type
+            assert served.headers["x-content-type-options"] == "nosniff"
+            assert served.headers["etag"] == asset.etag
+            cached = client.get(path, headers={"If-None-Match": asset.etag})
+            assert cached.status_code == 304 and not cached.content
+
+        api = "/api/v3/memory"
+        params = {}
+        for status in (401, 403, 200):
+            if status == 403:
+                web.pair()
+            if status == 200:
+                session = client.get("/api/session").json()
+                params = {"space": session["space_id"], "page_context": session["page_context"]}
+            response = client.get(
+                api, params=params, headers={"If-None-Match": found["memory.js"].etag}
+            )
+            assert response.status_code == status
+            assert "no-store" in response.headers["cache-control"]
+            assert "etag" not in response.headers
+            if status == 200:
+                assert response.json() == {"enabled": False, "version": 0}
 
 
 def test_note_tools_only_cache_public_assets_and_use_the_same_origin_api(assets):

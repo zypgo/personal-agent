@@ -1,12 +1,13 @@
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "./query.js";
-import { createAgentMark, createProductIcon, createProductShell, createTaskGlyph } from "./product-shell.js";
+import { boundAPI } from "./api.js";
+import { canManageMemory, createAgentMark, createProductIcon, createProductShell, createTaskGlyph } from "./product-shell.js";
 import { parsePairingLink, agoLabel } from "./format.js";
 import { executionThread, taskLocale, taskText, toneOf } from "./task-model.js";
 // API boundaries are documented in workbench.d.ts. No credential is stored in browser storage.
 // API 边界记录在 workbench.d.ts 里。浏览器存储里不保存任何凭据。
 /** @typedef {{id:string, display_name:string, is_admin:boolean, authz_version?:number}} Principal */
 /** @typedef {{id:string,name:string,kind:'personal'|'project',owner_id?:string}} Space */
-/** @typedef {{principal:Principal,spaces:Space[],space_id:string,role:string}} Me */
+/** @typedef {import('./workbench').IdentityResponse} Me */
 /** @typedef {import('./workbench').Task} Task */
 
 /** @typedef {{space_name:string,role:string,invited_by:string,expires_at:number,already_member:boolean}} InvitePreview */
@@ -14,7 +15,7 @@ import { executionThread, taskLocale, taskText, toneOf } from "./task-model.js";
 const hostLocale = taskLocale(document);
 const hostLabel = (zh,tw,en,ja) => ({"zh-TW":tw,en,ja})[hostLocale] || zh;
 const WORKSPACE_TABS = {
-  tasks:hostLabel("任务","任務","Tasks","タスク"),knowledge:"知识库",
+  tasks:hostLabel("任务","任務","Tasks","タスク"),knowledge:hostLabel("知识库","知識庫","Knowledge","ナレッジ"),
   agents:hostLabel("助手与连接","助手與連線","Assistants & connections","アシスタントと接続"),
   spaces:"项目与成员",devices:"设备与账号",
 };
@@ -22,12 +23,37 @@ const viewLabels = {
   collaboration:hostLabel("助手协作","助手協作","Assistant tasks","アシスタント"),
   computer:hostLabel("电脑任务","電腦任務","Computer tasks","コンピュータ"),
 };
+const knowledgeLabels = {
+  notes:hostLabel("笔记","筆記","Notes","ノート"),
+  memory:hostLabel("记忆","記憶","Memory","メモリ"),
+};
+const newNoteLabel = hostLabel("新建笔记","新增筆記","New note","新規ノート");
+const memoryCopy = {
+  find:hostLabel("搜索记忆","搜尋記憶","Search memories","メモリを検索"),
+  loading:hostLabel("正在读取记忆…","正在讀取記憶…","Loading memory…","メモリを読み込んでいます…"),
+  failed:hostLabel("无法读取记忆，请刷新重试。","無法讀取記憶，請重新整理。","Refresh to try loading memory again.","メモリを読み込めません。更新してください。"),
+  reload:hostLabel("刷新后重新查看记忆。","重新整理後查看記憶。","Refresh to view your memories again.","更新してメモリを表示してください。"),
+  held:hostLabel("请先完成编辑或核对上次写入，再刷新。","請先完成編輯或核對上次寫入，再重新整理。","Finish editing or check your last save before refreshing.","編集を終えるか、前回の保存結果を確認してから更新してください。"),
+  verify:hostLabel("请联网后刷新，重新确认账号。","請連線後重新整理，重新確認帳號。","Reconnect and refresh to verify your account.","接続後に更新し、アカウントを確認してください。"),
+  leave:hostLabel("离开会清除本页未保存的记忆草稿。写入结果不明时，请先重读核对。","離開會清除未儲存的記憶草稿。寫入結果不明時，請先重新讀取核對。","Leaving discards your memory draft. If a save is unconfirmed, read it again first.","このページを離れると下書きが消えます。保存結果が不明な場合は先に再読み込みしてください。"),
+  discard:hostLabel("放弃草稿","捨棄草稿","Discard draft","下書きを破棄"),
+  switch:hostLabel("切换空间会清除尚未提交的内容。","切換空間會清除尚未送出的內容。","Switching spaces discards unsaved changes.","スペースを切り替えると未保存の内容が消えます。"),
+  switchAction:hostLabel("切换空间","切換空間","Switch space","スペースを切り替える"),
+};
 function routeFromLocation(href = location.href) {
   const params = new URL(href).searchParams;
   const requested = params.get("tab");
-  return {space:params.get("space") || "",tab:Object.hasOwn(WORKSPACE_TABS,requested) ? requested : "tasks",taskView:params.get("view") === "computer" ? "computer" : "collaboration"};
+  const space = params.get("space") || "";
+  const memory = requested === "knowledge" && params.get("view") === "memory" &&
+    params.getAll("tab").length === 1 && params.getAll("view").length === 1 &&
+    (!params.has("space") || (space.trim() && params.getAll("space").length === 1));
+  return {
+    space,tab:Object.hasOwn(WORKSPACE_TABS,requested) ? requested : "tasks",
+    taskView:params.get("view") === "computer" ? "computer" : "collaboration",
+    knowledgeView:memory ? "memory" : "notes",
+  };
 }
-/** @type {{me:Me|null,space:string,tab:string,taskView:string,epoch:number,pendingInvite:string,invite:InvitePreview|{unavailable:true}|null,taskId:string|null}} */
+/** @type {{me:Me|null,space:string,tab:string,taskView:string,knowledgeView:string,epoch:number,pendingInvite:string,invite:InvitePreview|{unavailable:true}|null,taskId:string|null}} */
 const state = {me:null,...routeFromLocation(),epoch:0,pendingInvite:"",invite:null,taskId:null};
 const $ = (id) => /** @type {HTMLElement} */ (document.getElementById(id));
 const input = (id) => /** @type {HTMLInputElement} */ (document.getElementById(id));
@@ -56,7 +82,8 @@ function hasPrivateVault() {
     (space.owner_id === undefined || space.owner_id === me.principal.id);
 }
 const identity = () => [state.epoch,state.space,state.me?.principal?.id,state.me?.principal?.authz_version,state.me?.role,state.me?.principal?.is_admin].join(":");
-let restoringAccess = false;
+let pageExpired = false;
+let transfer = null;
 const openLogAttempts = new Set();
 let orchestration = null;
 let orchestrationLoading = null;
@@ -64,6 +91,18 @@ let vault = null;
 let vaultLoading = null;
 let obsidian = null;
 let openingObsidian = null;
+let memoryVisit = null;
+let mcpRead = null;
+let privatePending = false;
+let heldRequests = null;
+let windowBlurred = false;
+let suspension = 0;
+let viewGeneration = 0;
+const memorySelected = () => state.tab === "knowledge" && state.knowledgeView === "memory";
+const visibleOnline = () => !document.hidden && globalThis.navigator?.onLine !== false;
+const privateReady = () => !privatePending && visibleOnline();
+const canReadMcp = () => state.tab === "agents" && hasPrivateVault() && canManageMemory(state);
+const privateWriting = () => Boolean(obsidian?.isWriting?.() || memoryVisit?.ui?.isWriting());
 const artifactUrls = new Set();
 
 // Consume the fragment before doing any network work. It never enters storage or an API URL.
@@ -101,12 +140,12 @@ function workButton(text, className = "ghost") {
   return button;
 }
 function ask(detail, action = "继续", destructive = true) {
-  if (pendingDecision) return false;
+  if (pendingDecision || pageExpired || (state.me && !privateReady())) return false;
   const dialog = $("workspace-confirm");
   if (dialog?.tagName !== "DIALOG" || !dialog.showModal) return Boolean(globalThis.confirm?.(detail));
   const where = identity();
   const accept = $("confirm-accept"), cancel = $("confirm-cancel");
-  $("confirm-title").textContent = action + "？";
+  $("confirm-title").textContent = action + (hostLocale === "en" ? "?" : "？");
   $("confirm-detail").textContent = detail;
   accept.textContent = action;
   accept.className = destructive ? "danger" : "primary";
@@ -173,17 +212,6 @@ function run(action) { Promise.resolve().then(action).catch(error => {
   if (error?.name === "AbortError") return;
   notice(readable(error),true);
 }); }
-async function restoreAccess() {
-  if (restoringAccess) return;
-  // Discard the revoked space synchronously, even when a parallel request is cancelled first.
-  // 同步地丢掉被撤销的空间，即使一个并行的请求先被取消了。
-  restoringAccess = true;
-  try { await switchSpace("", {discard:true,historyMode:"replace"}); }
-  catch (error) {
-    if (error?.status === 401) showLogin();
-    else if (error?.name !== "AbortError") notice(readable(error),true);
-  } finally { restoringAccess = false; }
-}
 function date(value) {
   if (!value) return "";
   const result = new Date(Number(value) > 1e12 ? Number(value) : Number(value) * 1000);
@@ -205,6 +233,7 @@ async function openWorkspace() {
 }
 function scopedUrl(path) {
   const url = new URL(path,location.origin);
+  for (const key of ["page_context","chat_generation","switch_to"]) url.searchParams.delete(key);
   if (state.space) url.searchParams.set("space",state.space);
   return url.pathname + url.search + url.hash;
 }
@@ -212,6 +241,7 @@ function workspaceUrl() {
   const url=new URL(scopedUrl("/workspace"),location.origin);
   url.searchParams.set("tab",state.tab);
   if(state.tab==="tasks" && state.taskView==="computer") url.searchParams.set("view","computer");
+  if(memorySelected()) url.searchParams.set("view","memory");
   return url.pathname + url.search;
 }
 function updateRoute(mode="replace") {
@@ -220,7 +250,8 @@ function updateRoute(mode="replace") {
   else history.replaceState(null,"",path);
 }
 function hasDrafts(except=null) {
-  return Boolean(obsidian?.hasDraft() || [...$("workspace").querySelectorAll('form[data-dirty="1"],form[data-busy="1"]')].some(item=>item!==except));
+  return Boolean(privateWriting() || memoryVisit?.ui?.hasDraft() || obsidian?.hasDraft() ||
+    [...$("workspace").querySelectorAll('form[data-dirty="1"],form[data-busy="1"]')].some(item=>item!==except));
 }
 const forms = {
   "space-create": ["space-form", "space-form", "name", "space-cancel"],
@@ -305,12 +336,49 @@ function labelTaskNavigation() {
   group.setAttribute("aria-label",hostLabel("任务类型","任務類型","Task types","タスクの種類"));
   for (const [view,label] of Object.entries(viewLabels)) $("task-view-" + view).textContent = label;
 }
+function labelPrivateViews() {
+  $("confirm-cancel").textContent = hostLabel("取消","取消","Cancel","キャンセル");
+  $("knowledge-title").textContent = WORKSPACE_TABS.knowledge;
+  $("knowledge-new").textContent = newNoteLabel;
+  $("knowledge-switch").setAttribute("aria-label",WORKSPACE_TABS.knowledge);
+  for (const [name,label] of Object.entries(knowledgeLabels)) $("knowledge-view-" + name).textContent = label;
+  for (const id of ["knowledge-title","knowledge-switch","memory-load","knowledge-new","mcp-panel","confirm-cancel"]) $(id).lang = hostLocale;
+  for (const [id,label] of [
+    ["refresh-knowledge",hostLabel("刷新知识库","重新整理知識庫","Refresh knowledge","ナレッジを更新")],
+    ["mcp-refresh",hostLabel("重新读取 MCP 状态","重新讀取 MCP 狀態","Reload MCP status","MCP の状態を再読み込み")],
+  ]) {
+    $(id).lang = hostLocale;
+    $(id).title = label;
+    $(id).setAttribute("aria-label",label);
+  }
+  $("mcp-label").textContent = mcpCopy.label;
+}
+function paintPrivateViews() {
+  const allowed = canManageMemory(state);
+  const selected = memorySelected() && allowed;
+  $("panel-knowledge").dataset.knowledgeView = selected ? "memory" : "notes";
+  $("knowledge-switch").hidden = !allowed;
+  for (const name of Object.keys(knowledgeLabels)) {
+    const tab = $("knowledge-view-" + name);
+    const active = (name === "memory") === selected;
+    tab.setAttribute("aria-selected",String(active));
+    tab.tabIndex = active ? 0 : -1;
+  }
+  $("knowledge-notes").hidden = selected;
+  $("knowledge-memory").hidden = !selected || !privateReady();
+  if (!selected) memoryMessage("");
+  else if (!privateReady()) memoryMessage(memoryCopy.verify);
+  $("open-obsidian").hidden = selected || !hasPrivateVault();
+  $("knowledge-new").hidden = selected || !canWrite() || vault?.state.status?.enabled === false;
+  $("mcp-panel").hidden = !canReadMcp();
+}
 let shownPanel="";
 function showPanel({focus=false}={}) {
   const epoch = state.epoch;
   const apply=()=>{
     if (epoch !== state.epoch) return;
     for(const name of Object.keys(WORKSPACE_TABS)) $("panel-" + name).hidden=name!==state.tab;
+    paintPrivateViews();
     for(const name of ["collaboration","computer"]) {
       const active=state.taskView===name;
       $(name + "-tasks").hidden=!active;
@@ -339,20 +407,281 @@ function showPanel({focus=false}={}) {
   panelReady=transition?.updateCallbackDone?.catch?.(()=>{}) || Promise.resolve();
   for(const name of ["ready","finished","updateCallbackDone"]) transition?.[name]?.catch?.(()=>{});
 }
-const requests = new RequestScope({
-  resolve: scopedUrl,
+// Navigation carries the destination only. API calls belong to the first verified page,
+// including callers in lazy modules and the independent memory request scope.
+// 链接只带目的地。所有接口固定到首次核准的页面，包括按需模块与记忆的独立请求域。
+const signInPaths = new Set(["/api/v3/me","/api/pair","/api/v3/recover","/api/v3/enroll","/api/v3/invites/preview"]);
+const interrupted = () => new DOMException("Inactive workspace","AbortError");
+const switchPath = target => "/api/v3/me?switch_to=" + encodeURIComponent(target);
+function requestUrl(path) {
+  if (pageExpired) throw interrupted();
+  if (transfer) {
+    if (path !== "/api/v3/me") throw interrupted();
+    const {from,target} = transfer;
+    return boundAPI(from.space_id === target ? path : switchPath(target),from.space_id,from.page_context);
+  }
+  if (!state.me) {
+    if (!signInPaths.has(path)) throw interrupted();
+    return scopedUrl(path);
+  }
+  if (state.me.space_id !== state.space || (path !== "/api/v3/me" && !privateReady())) throw interrupted();
+  const url = new URL(path,location.origin);
+  if (url.searchParams.has("chat_generation") ||
+      (url.searchParams.has("switch_to") && url.pathname !== "/api/v3/me")) throw interrupted();
+  return boundAPI(path,state.space,state.me.page_context);
+}
+const requestOptions = {
+  resolve: requestUrl,
   fetcher: (...args) => fetch(...args),
   onAccessLost: status => {
-    if (!state.me) return;
-    if (status === 401) showLogin(); else void restoreAccess();
+    if (!state.me && !transfer) return;
+    if (status === 401) showLogin(); else expirePage();
   },
-});
+};
+const requests = new RequestScope(requestOptions);
+// A POST settling in the old view must not cancel the GET used to verify the visible page.
+// 原视图写请求的收尾不能取消前台核验身份的 GET。
+const identityRequests = new RequestScope(requestOptions);
 async function api(path, options = {}) {
-  return await requests.request(path, {method:options.method, json:options.body, signal:options.signal});
+  if (state.me && !privateReady()) throw interrupted();
+  const epoch = state.epoch;
+  let result, failure;
+  try {
+    result = await requests.request(path, {method:options.method, json:options.body, signal:options.signal});
+  } catch (error) {
+    if (error?.name === "AbortError" || error?.status === 401 || error?.status === 403) throw error;
+    failure = error;
+  }
+  while (heldRequests && epoch === state.epoch) await heldRequests.ready;
+  if (epoch !== state.epoch || options.signal?.aborted) throw interrupted();
+  if (failure) throw failure;
+  return result;
 }
 function cancelRequests() {
   state.epoch += 1;
+  identityRequests.clear();
   requests.clear();
+  memoryVisit?.scope.clear();
+  releaseRequests();
+}
+function memoryMessage(text) {
+  $("memory-load").textContent = text;
+  $("memory-load").hidden = !text;
+}
+function releaseMemory(visit) {
+  if (!visit?.paused) return;
+  if (visit === memoryVisit) $("knowledge-memory").replaceChildren(...visit.content);
+  visit.content = null;
+  visit.paused = null;
+  visit.resume();
+  visit.resume = null;
+}
+function clearMemory() {
+  const visit = memoryVisit;
+  memoryVisit = null;
+  releaseMemory(visit);
+  visit?.scope.dispose();
+  visit?.ui?.clear();
+  const root = $("knowledge-memory");
+  root.replaceChildren();
+  root.hidden = true;
+  root.removeAttribute("aria-busy");
+  memoryMessage("");
+}
+// Each visit owns its requests. Finishing a memory POST cannot cancel a new panel's GET or /me.
+// 每次进入记忆页独立管理请求，记忆查询结束不会取消新页面或身份核验的读取。
+async function loadMemory(force) {
+  if (!memorySelected() || !canManageMemory(state)) return;
+  if (!privateReady()) { memoryMessage(memoryCopy.verify); return; }
+  if (memoryVisit?.loading || memoryVisit?.ui?.isWriting() || (memoryVisit?.ui && !force)) return;
+  if (memoryVisit?.ui?.hasDraft()) { notice(memoryCopy.held); return; }
+  const where = identity();
+  const root = $("knowledge-memory");
+  if (!memoryVisit) {
+    const scope = new RequestScope(requestOptions);
+    scope.setContext(where);
+    memoryVisit = {scope,ui:null,loading:false};
+  }
+  const visit = memoryVisit;
+  const current = () => visit === memoryVisit && where === identity() && memorySelected() &&
+    canManageMemory(state) && privateReady();
+  const getContext = () => current() ? {me:state.me,space:state.space,epoch:state.epoch} : null;
+  // Keep a late result behind the identity check. Never retry a write on reconnect.
+  // 等重新核验身份后再交付晚回执。恢复联网不重发写入。
+  const verified = async work => {
+    try { return await work; }
+    finally { while (visit.paused) await visit.paused; }
+  };
+  const confirm = async (...args) => {
+    if (!current()) return false;
+    const generation = viewGeneration;
+    return await verified(ask(...args)) && generation === viewGeneration && current();
+  };
+  const memoryApi = async (path,{method="GET",body,signal}={}) => {
+    if (!current()) throw new DOMException("Inactive view","AbortError");
+    const query = path === "/api/v3/memory/query" && ["list","open"].includes(body?.action);
+    const write = path === "/api/v3/memory/write" &&
+      ["preference","create","correct","pause","delete"].includes(body?.action) && !Object.hasOwn(body,"source");
+    if (!(method === "GET" && path === "/api/v3/memory" && body === undefined) &&
+        !(method === "POST" && (query || write))) {
+      throw new Error(memoryCopy.failed);
+    }
+    // Another tab can change an entry while a read is pending. Resolve an outstanding
+    // write once, but don't surface an old list or detail after coming back.
+    // 别页可能已改动记忆。写回执只处理一次，恢复时不回填旧列表或详情。
+    const started = suspension;
+    const result = await verified(visit.scope.request(path,{method,json:body,signal}));
+    if (!current() || (!write && started !== suspension)) throw interrupted();
+    return result;
+  };
+  visit.loading = true;
+  root.setAttribute("aria-busy","true");
+  memoryMessage(visit.ui ? "" : memoryCopy.loading);
+  try {
+    if (!visit.ui) {
+      const {createMemoryUI} = await verified(import("./memory.js"));
+      if (!current()) return;
+      visit.ui = createMemoryUI({document,root,api:memoryApi,getContext,confirm});
+    }
+    memoryMessage("");
+    await visit.ui.load();
+  } catch (error) {
+    if (current() && error?.name !== "AbortError") memoryMessage(memoryCopy.failed);
+  } finally {
+    visit.loading = false;
+    if (visit === memoryVisit) root.removeAttribute("aria-busy");
+  }
+}
+const mcpCopy = {
+  label:hostLabel("MCP 连接","MCP 連線","MCP connections","MCP 接続"),
+  loading:hostLabel("读取中…","讀取中…","Loading…","読み込み中…"),
+  unknown:hostLabel("状态未知","狀態未知","Status unknown","状態不明"),
+  retry:hostLabel("暂时无法读取状态，请稍后重试。","暫時無法讀取狀態，請稍後再試。","Couldn’t read the status. Try again later.","状態を取得できません。しばらくしてから再試行してください。"),
+  capabilities:hostLabel("已授权能力","已授權能力","Authorized capabilities","許可済みの機能"),
+  states:{
+    unconfigured:hostLabel("未配置","未設定","Not configured","未設定"),
+    review:hostLabel("待复核","待複核","Review needed","要確認"),
+    login:hostLabel("需登录","需登入","Sign-in needed","ログインが必要"),
+    stale:hostLabel("已过期","已過期","Expired","期限切れ"),
+    unavailable:hostLabel("暂不可用","暫時無法使用","Unavailable","利用不可"),
+    available:hostLabel("可用","可用","Available","利用可能"),
+    unchecked:hostLabel("未检查","未檢查","Not checked","未確認"),
+    disabled:hostLabel("已停用","已停用","Disabled","無効"),
+  },
+  next:{
+    unconfigured:hostLabel("用 pa mcp add 添加连接。","用 pa mcp add 新增連線。","Add a connection with pa mcp add.","pa mcp add で接続を追加してください。"),
+    review:hostLabel("用 pa mcp trust 逐项复核后再授权。","用 pa mcp trust 逐項複核後再授權。","Review each definition with pa mcp trust before granting access.","pa mcp trust で定義を確認してから許可してください。"),
+    login:hostLabel("用 pa mcp login 登录。","用 pa mcp login 登入。","Sign in with pa mcp login.","pa mcp login でログインしてください。"),
+    stale:hostLabel("上次检查已过期。请重新核对连接和授权。","上次檢查已過期。請重新核對連線與授權。","Check the connection and permissions again.","接続と権限を再確認してください。"),
+    unavailable:hostLabel("检查连接配置后再读取。","檢查連線設定後再讀取。","Check the connection settings, then reload.","接続設定を確認して再読み込みしてください。"),
+    unchecked:hostLabel("还没有检查结果。可用 pa mcp info 主动连接检查。","尚無檢查結果。可用 pa mcp info 主動連線檢查。","No check recorded. Use pa mcp info to connect and inspect.","確認結果がありません。pa mcp info で接続して確認できます。"),
+    disabled:hostLabel("请在配置中启用需要的连接。","請在設定中啟用需要的連線。","Enable the connections you need in settings.","設定で必要な接続を有効にしてください。"),
+  },
+  kinds:{
+    tools:hostLabel("工具","工具","Tools","ツール"),
+    resources:hostLabel("资源","資源","Resources","リソース"),
+    templates:hostLabel("资源模板","資源範本","Resource templates","リソーステンプレート"),
+    prompts:hostLabel("提示词","提示詞","Prompts","プロンプト"),
+    completions:hostLabel("参数补全","參數補全","Argument completion","引数補完"),
+    tasks:hostLabel("异步任务","非同步任務","Async tasks","非同期タスク"),
+  },
+};
+const mcpStates = ["review","login","stale","unavailable","available","unchecked","disabled"];
+function validMcp(value) {
+  const exact = (obj,keys) => obj && typeof obj === "object" && !Array.isArray(obj) &&
+    Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj,key));
+  if (!exact(value,["status","counts","capabilities"])) return false;
+  const {status,counts,capabilities} = value;
+  if (!exact(counts,["configured",...mcpStates]) || !exact(capabilities,Object.keys(mcpCopy.kinds)) ||
+      !Object.values(counts).every(n => Number.isInteger(n) && n >= 0 && n <= 999) ||
+      !Object.values(capabilities).every(flag => typeof flag === "boolean")) return false;
+  const total = mcpStates.reduce((n,key) => n + counts[key],0);
+  const granted = Object.values(capabilities).some(Boolean);
+  return counts.configured === Math.min(999,total) &&
+    status === (mcpStates.find(key => counts[key]) || "unconfigured") &&
+    (!counts.available || granted) &&
+    (!granted || counts.available > 0 || counts.review > 0 || counts.unavailable > 0);
+}
+function closeMcp() {
+  mcpRead?.abort();
+  mcpRead = null;
+  $("mcp-toggle").setAttribute("aria-expanded","false");
+  $("mcp-refresh").hidden = $("mcp-overview").hidden = true;
+  $("mcp-refresh").removeAttribute("aria-disabled");
+  $("mcp-overview").removeAttribute("aria-busy");
+  $("mcp-overview").replaceChildren();
+  $("mcp-state").textContent = "";
+  delete $("mcp-panel").dataset.status;
+}
+// Only render static labels for validated aggregates. Neither a connection probe nor a directory.
+// 只展示通过校验的汇总和固定译名，不探测连接，也不读取服务目录。
+function renderMcp(value) {
+  const panel = $("mcp-panel"), overview = $("mcp-overview");
+  overview.replaceChildren();
+  if (!validMcp(value)) {
+    panel.dataset.status = "unknown";
+    $("mcp-state").textContent = mcpCopy.unknown;
+    overview.append(node("p",privateReady() ? mcpCopy.retry : memoryCopy.verify));
+    return;
+  }
+  const {status,counts,capabilities} = value;
+  const label = key => mcpCopy.states[key] + (counts[key] ? " · " + counts[key] + (counts[key] === 999 ? "+" : "") : "");
+  panel.dataset.status = status;
+  $("mcp-state").textContent = label(status);
+  const others = mcpStates.filter(key => key !== status && counts[key]);
+  if (others.length) {
+    const list = node("ul","","mcp-counts");
+    list.append(...others.map(key => node("li",label(key))));
+    overview.append(list);
+  }
+  if (mcpCopy.next[status]) overview.append(node("p",mcpCopy.next[status]));
+  const available = Object.keys(mcpCopy.kinds).filter(key => capabilities[key]);
+  if (available.length) {
+    if (status !== "available") {
+      const label = node("span",mcpCopy.capabilities);
+      label.setAttribute("aria-hidden","true");
+      overview.append(label);
+    }
+    const list = node("ul","","mcp-capabilities");
+    list.setAttribute("aria-label",mcpCopy.capabilities);
+    list.append(...available.map(key => {
+      const item = node("li");
+      item.append(icon("check"),node("span",mcpCopy.kinds[key]));
+      return item;
+    }));
+    overview.append(list);
+  }
+}
+async function readMcp() {
+  if (!canReadMcp() || mcpRead) return false;
+  const overview = $("mcp-overview");
+  $("mcp-toggle").setAttribute("aria-expanded","true");
+  $("mcp-refresh").hidden = overview.hidden = false;
+  const request = new AbortController(), where = identity();
+  const current = () => mcpRead === request && where === identity() && canReadMcp();
+  mcpRead = request;
+  // Keep focus on the button. mcpRead rejects duplicate clicks while this request is pending.
+  // 保留键盘焦点，重复按键由 mcpRead 拦截。
+  $("mcp-refresh").setAttribute("aria-disabled","true");
+  $("mcp-state").textContent = mcpCopy.loading;
+  delete $("mcp-panel").dataset.status;
+  overview.setAttribute("aria-busy","true");
+  overview.replaceChildren();
+  try {
+    if (privatePending && visibleOnline()) await resumeWorkspace({verifyOnly:true});
+    if (!current()) return false;
+    if (!privateReady()) { renderMcp(null); return false; }
+    const data = await api("/api/v3/mcp",{signal:request.signal});
+    if (current()) renderMcp(privateReady() ? data : null);
+  } catch {
+    if (current()) renderMcp(null);
+  } finally {
+    if (mcpRead === request) {
+      mcpRead = null;
+      $("mcp-refresh").removeAttribute("aria-disabled");
+      overview.removeAttribute("aria-busy");
+    }
+  }
 }
 function clearObsidian() {
   openingObsidian = null;
@@ -361,6 +690,11 @@ function clearObsidian() {
   $("open-obsidian").removeAttribute("aria-busy");
 }
 function clearSpace() {
+  viewGeneration++;
+  clearMemory();
+  closeMcp();
+  $("mcp-panel").hidden = $("knowledge-switch").hidden = true;
+  $("knowledge-new").hidden = true;
   taskEdits++;
   document.title = "栖序";
   $("masthead-title").textContent = "";
@@ -401,18 +735,45 @@ function clearSpace() {
   $("task-detail").hidden = true;
   closeSecret();
 }
-function showLogin() {
-  const signedIn = Boolean(state.me);
+function leaveWorkspace() {
+  const signedIn = Boolean(state.me || transfer);
   cancelRequests();
+  transfer = null;
+  privatePending = windowBlurred = false;
   state.me = null;
   state.space = "";
+  state.knowledgeView = "notes";
   clearSpace();
-  if (signedIn) updateRoute();
+  if (signedIn || pageExpired) {
+    form("enroll-form").reset();
+    form("recover-form").reset();
+    updateRoute();
+  }
   $("workspace").hidden = true;
+  $("workspace-loading").hidden = true;
+  productShell?.setEnabled(false);
+  productShell?.setContext({name:"",space:"",role:""});
+}
+function expirePage() {
+  if (pageExpired) return false;
+  pageExpired = true;
+  leaveWorkspace();
+  state.pendingInvite = "";
+  state.invite = null;
+  renderInvite();
+  $("login").hidden = true;
+  $("workspace-error").hidden = false;
+  const title = $("workspace-error-title");
+  title.textContent = hostLabel("登录或空间权限已变化","登入或空間權限已變更","Your sign-in or space access changed","ログイン状態またはスペースの権限が変わりました");
+  $("retry-workspace").textContent = hostLabel("重新打开工作台","重新開啟工作台","Reopen workspace","ワークスペースを開き直す");
+  focusControl(title);
+  return false;
+}
+function showLogin() {
+  leaveWorkspace();
   $("workspace-error").hidden = true;
   $("login").hidden = false;
   document.title = "进入空间 · 栖序";
-  productShell?.setEnabled(false);
   const image = $("login-swifts");
   if (!image.hasAttribute("src")) {
     image.addEventListener("load",() => { image.hidden = false; });
@@ -420,11 +781,6 @@ function showLogin() {
     image.setAttribute("src","/static/pairing-swifts.webp");
   }
   input("enroll-code").value = state.pendingInvite;
-  $("workspace-loading").hidden=true;
-  $("workspace-context").textContent="栖序";
-  $("space-role").textContent="";
-  $("space-select").replaceChildren();
-  productShell?.setContext({name:"",space:"",role:""});
   renderInvite();void loadInvite();
 }
 const spaceLabel = space => space?.kind === "personal" ? "个人空间" : space?.name || "项目空间";
@@ -495,45 +851,61 @@ function enterProject(joined) {
  * 以已登录的这个人的身份，在内存里接受邀请，然后进入项目。
  */
 async function acceptInvite() {
+  if (!state.me || !privateReady()) return;
   const joined = await api("/api/v3/enroll",{method:"POST",body:{code:state.pendingInvite,display_name:state.me?.principal.display_name || "",require_existing_session:true}});
   state.pendingInvite = "";state.invite = null;
   enterProject(joined);
 }
+function matchesPage(me,from,target) {
+  if (typeof me?.page_context !== "string" || !/^[0-9a-f]{32}$/.test(me.page_context) ||
+      typeof me.space_id !== "string" || !me.space_id.trim() || (target && target !== me.space_id) ||
+      !Array.isArray(me.spaces) || me.spaces.filter(item=>item?.id===me.space_id).length !== 1 ||
+      !["owner","member","viewer"].includes(me.role) || typeof me.principal?.id !== "string" || !me.principal.id.trim()) return false;
+  if (!from) return true;
+  if (from.principal.id !== me.principal.id || from.principal.authz_version !== me.principal.authz_version ||
+      from.principal.is_admin !== me.principal.is_admin) return false;
+  return from.space_id === me.space_id
+    ? from.page_context === me.page_context && from.role === me.role
+    : from.page_context !== me.page_context;
+}
 async function loadMe() {
+  if (pageExpired) return false;
+  const check = suspension;
   const previous = state.me;
-  const previousSpace = state.space;
+  const from = transfer?.from || previous;
+  const target = transfer?.target || state.space;
   const ownerAccess = hasPrivateVault();
+  const memoryAccess = canManageMemory(state);
   const epoch = state.epoch;
   let me;
-  try { me = await api("/api/v3/me"); }
+  try { me = await identityRequests.request("/api/v3/me"); }
   catch (error) {
     if (epoch !== state.epoch) return false;
     if (error.status === 401) {showLogin();return false;}
-    if (error.status === 403 && state.space) {
-      cancelRequests();clearSpace();state.space="";
-      me=await api("/api/v3/me");
+    if (error.status === 403 && !from && state.space) {
+      cancelRequests();clearSpace();state.space="";state.knowledgeView="notes";
+      return loadMe();
     } else throw error;
   }
-  if (!me?.principal?.id || !Array.isArray(me.spaces) || !me.spaces.length ||
-      (me.space_id && !me.spaces.some(space => space.id === me.space_id))) {
-    if (previous) {
-      cancelRequests();
-      state.me = null;
-      clearSpace();
-      productShell?.setEnabled(false);
-      $("workspace").hidden = true;
-      $("workspace-error").hidden = false;
-    }
-    throw new Error("账号信息暂时不可用。");
+  if (epoch !== state.epoch || (previous && check !== suspension)) return false;
+  if (!matchesPage(me,from,target)) {
+    expirePage();
+    if (!me?.principal?.id || !Array.isArray(me.spaces) || !me.spaces.length) throw new Error("账号信息暂时不可用。");
+    return false;
   }
-  state.me = me;
-  state.space = me.space_id || me.spaces[0]?.id || "";
-  if (previous && (previous.principal.id !== me.principal.id || previousSpace !== state.space || previous.role !== me.role || ownerAccess !== hasPrivateVault() ||
-      previous.principal.is_admin !== me.principal.is_admin || previous.principal.authz_version !== me.principal.authz_version)) {
+  transfer = null;
+  state.me = Object.freeze({...me,principal:Object.freeze({...me.principal})});
+  state.space = me.space_id;
+  if (previous && (ownerAccess !== hasPrivateVault() || memoryAccess !== canManageMemory(state))) {
     cancelRequests();
     clearSpace();
+    state.knowledgeView = "notes";
     productShell?.setEnabled(false);
   }
+  if (!canManageMemory(state)) state.knowledgeView = "notes";
+  privatePending = check !== suspension || !visibleOnline();
+  if (!privatePending) { releaseRequests();releaseMemory(memoryVisit); }
+  else showPageCheck();
   requests.setContext(`${me.principal.id}:${state.space}:${me.role}:${me.principal.authz_version ?? 0}`);
   const select = /** @type {HTMLSelectElement} */ ($("space-select"));
   select.replaceChildren();
@@ -556,8 +928,6 @@ async function loadMe() {
   $("node-invite-form").hidden = !me.principal.is_admin;
   $("node-invite-details").hidden = !me.principal.is_admin;
   input("knowledge-new").disabled = !canWrite() || !vault?.state.status?.enabled;
-  $("knowledge-new").hidden = !canWrite() || vault?.state.status?.enabled === false;
-  $("open-obsidian").hidden = !hasPrivateVault();
   $("channel-pair-button").hidden = !canWrite();
   $("computer-create").hidden = !canWrite();
   if(!canWrite()) showForm("computer-create",false,false);
@@ -573,58 +943,138 @@ async function loadMe() {
 }
 // A different tab may have signed out or changed accounts while this one was hidden.
 // 页面在后台时，其他标签页可能已退出或切换账号。
-async function resumeWorkspace() {
-  if (!state.me || document.hidden || resuming || restoringAccess) return;
+function releaseRequests() {
+  heldRequests?.release();
+  heldRequests = null;
+  const dialog = $("workspace-check");
+  if (dialog.open) dialog.close();
+}
+function showPageCheck(failed=false) {
+  if (!state.me || !privatePending) return;
+  const dialog = $("workspace-check"), retry = $("verify-workspace");
+  dialog.lang = hostLocale;
+  $("workspace-check-label").textContent = globalThis.navigator?.onLine === false
+    ? hostLabel("联网后将重新核验账号","連線後將重新核對帳號","Your account will be checked when you reconnect.","再接続後にアカウントを確認します")
+    : failed ? hostLabel("暂时无法核验账号","暫時無法核對帳號","Unable to verify your account.","アカウントを確認できません")
+    : hostLabel("正在核验账号…","正在核對帳號…","Verifying your account…","アカウントを確認しています…");
+  retry.hidden = !failed;
+  retry.textContent = hostLabel("重试","重試","Retry","再試行");
+  if (!dialog.open && !document.hidden) dialog.showModal();
+  if (failed) focusControl(retry);
+}
+function suspendPrivateViews() {
+  if (!state.me) return;
+  privatePending = true;
+  suspension++;
+  viewGeneration++;
+  pendingDecision?.(false);
+  maskPrivateFields();
+  if (!heldRequests) {
+    let release;
+    const ready = new Promise(resolve=>{release=resolve;});
+    heldRequests = {ready,release};
+  }
+  showPageCheck();
+  closeMcp();
+  if (memorySelected()) {
+    const visit = memoryVisit;
+    const root = $("knowledge-memory");
+    root.hidden = true;
+    // Keep drafts off the document until the same owner is verified.
+    // 身份核验期间将草稿移出文档，只在同一账号通过后恢复。
+    if (visit && !visit.paused) {
+      visit.content = [...root.childNodes];
+      root.replaceChildren();
+      visit.paused = new Promise(resolve => { visit.resume = resolve; });
+    }
+    memoryMessage(memoryCopy.verify);
+  }
+}
+async function resumeWorkspace({verifyOnly=false}={}) {
+  showPageCheck();
+  if (!state.me || !visibleOnline() || resuming || pageExpired) return;
+  const check = suspension;
+  const where = identity();
   resuming = true;
   try {
-    if (!await loadMe() || document.hidden || pendingDecision || document.querySelector("dialog[open]")) return;
-    await refresh();
-  } finally { resuming = false; }
+    if (!await loadMe() || !privateReady() || pendingDecision || document.querySelector("dialog[open]")) return;
+    if (memorySelected()) {
+      paintPrivateViews();
+      if (memoryVisit?.ui) memoryMessage("");
+      else if (!memoryVisit) memoryMessage(memoryCopy.reload);
+      else if (!memoryVisit.loading) memoryMessage(memoryCopy.failed);
+    } else if (!verifyOnly || where !== identity()) {
+      if (canReadMcp() && $("mcp-panel").dataset.status === "unknown") renderMcp(null);
+      await refresh();
+    }
+  } catch (error) {
+    if (!privatePending) throw error;
+    if (check === suspension) showPageCheck(true);
+    if (memorySelected()) memoryMessage(memoryCopy.verify);
+  } finally {
+    resuming = false;
+    if (check !== suspension && privatePending && visibleOnline()) run(resumeWorkspace);
+  }
 }
-async function switchSpace(space, {discard=false,historyMode="push"}={}) {
+const personalSpace = () => state.me?.spaces.find(s=>s.kind==="personal" && s.owner_id===state.me.principal.id)?.id;
+async function switchSpace(space, {discard=false,historyMode="push",knowledgeView="notes",from=state.me}={}) {
+  if (!state.me || !from || transfer || !privateReady()) return false;
+  if (!space) space = personalSpace();
+  if (!space) return false;
+  const where = identity();
   if(!discard && space===state.space) return true;
-  if (!discard && (pendingDecision || obsidian?.isWriting?.())) {
+  if (!discard && (pendingDecision || privateWriting())) {
     input("space-select").value=state.space;
     return false;
   }
-  if(!discard && hasDrafts() && !await ask("切换空间会清除尚未提交的内容。","切换空间")) {
+  if(!discard && hasDrafts() && !await ask(memoryCopy.switch,memoryCopy.switchAction)) {
     input("space-select").value=state.space;return false;
   }
+  if (where !== identity() || !privateReady()) return false;
   cancelRequests();
+  transfer = {from,target:space};
   state.me = null;
   state.space = space;
+  state.knowledgeView = knowledgeView;
   productShell?.setEnabled(false);
   $("workspace").hidden=true;
   clearSpace();
   notice("");
   updateRoute(historyMode);
   await openWorkspace();
-  return Boolean(state.me);
+  return Boolean(state.me && state.space===space);
 }
 async function leavePanel() {
   if (pendingDecision) return false;
   if (state.tab === "knowledge") {
-    if (obsidian?.isWriting?.()) return false;
+    if (privateWriting()) return false;
     const where = identity();
+    if (memoryVisit?.ui?.hasDraft() && !await ask(memoryCopy.leave,memoryCopy.discard)) return false;
     if (obsidian?.hasDraft() && !await ask("离开将清除 Obsidian 中未保存的草稿。若写入回执不明，请先重读核对。","放弃草稿")) return false;
-    if (where !== identity() || obsidian?.isWriting?.()) return false;
+    if (where !== identity() || privateWriting()) return false;
+    clearMemory();
     clearObsidian();
     vault?.closeHistory();
   }
+  if (state.tab === "agents") closeMcp();
+  viewGeneration++;
   maskPrivateFields();
   return true;
 }
-async function selectTab(tab, {historyMode="push",focus=true}={}) {
+async function selectTab(tab, {historyMode="push",focus=true,knowledgeView="notes"}={}) {
   if(!state.me || !Object.hasOwn(WORKSPACE_TABS,tab)) return false;
+  if (knowledgeView === "memory" && (tab !== "knowledge" || !canManageMemory(state))) return false;
   const where = identity();
-  const changed=state.tab!==tab;
+  const changed=state.tab!==tab || state.knowledgeView!==knowledgeView;
   if(changed && !await leavePanel()) return false;
   if (where !== identity()) return false;
   state.tab=tab;
+  state.knowledgeView=knowledgeView;
   showPanel({focus:focus && changed});
   updateRoute(historyMode);
   if(changed) notice("");
   await Promise.all([refresh(),panelReady]);
+  return true;
 }
 async function followLocation() {
   if (!state.me) {
@@ -634,20 +1084,40 @@ async function followLocation() {
   const where = identity();
   const route=routeFromLocation();
   const changedSpace=route.space!==state.space;
+  if (!changedSpace && route.knowledgeView === "memory" && !canManageMemory(state)) route.knowledgeView = "notes";
   if (changedSpace) {
-    if (pendingDecision || obsidian?.isWriting?.() || (hasDrafts() && !await ask("切换空间会清除尚未提交的内容。","切换空间"))) {
+    if (pendingDecision || privateWriting() || (hasDrafts() && !await ask(memoryCopy.switch,memoryCopy.switchAction))) {
       updateRoute();
       return;
     }
-  } else if (route.tab !== state.tab && !await leavePanel()) {
+  } else if ((route.tab !== state.tab || route.knowledgeView !== state.knowledgeView) && !await leavePanel()) {
     updateRoute();
     return;
   }
   if (where !== identity()) return;
   state.tab=route.tab;
   state.taskView=route.taskView;
-  if(changedSpace) await switchSpace(route.space,{discard:true,historyMode:"replace"});
-  else {showPanel({focus:true});await refresh();}
+  state.knowledgeView=route.knowledgeView;
+  if(changedSpace) await switchSpace(route.space,{discard:true,historyMode:"replace",knowledgeView:route.knowledgeView});
+  else {showPanel({focus:true});updateRoute();await refresh();}
+}
+async function downloadArtifact(path,name) {
+  if (!state.me || !privateReady()) return;
+  const where=identity(),generation=viewGeneration;
+  const blob=await requests.blob(path);
+  if (where!==identity() || generation!==viewGeneration || !privateReady()) return;
+  const url=URL.createObjectURL(blob);
+  artifactUrls.add(url);
+  const link=node("a");
+  link.href=url;
+  link.download=String(name || "result").replace(/[\\/\u0000-\u001f]/g,"_");
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(()=>{if(artifactUrls.delete(url)) URL.revokeObjectURL(url);},1000);
+  }
 }
 async function agentUI() {
   if(!orchestrationLoading) orchestrationLoading=import("./orchestration.js").then(module=>{
@@ -662,23 +1132,16 @@ async function agentUI() {
       onOpenNote:async path=>{
         const where=identity();
         await selectTab("knowledge");
-        if(where===identity() && state.tab==="knowledge" && vault?.state.status?.enabled) await vault.open(path);
+        if(where===identity() && state.tab==="knowledge" && !memorySelected() && vault?.state.status?.enabled) await vault.open(path);
       },
-      downloadArtifact:async(path,name)=>{
-        const epoch=state.epoch,blob=await requests.blob(path);
-        if(epoch!==state.epoch || !state.me) return;
-        const url=URL.createObjectURL(blob);artifactUrls.add(url);
-        const link=node("a");link.href=url;link.download=String(name).replace(/[\\/\u0000-\u001f]/g,"_") || "result";
-        document.body.append(link);link.click();link.remove();
-        setTimeout(()=>{URL.revokeObjectURL(url);artifactUrls.delete(url);},1000);
-      },
+      downloadArtifact,
     });return orchestration;
   }).catch(error=>{orchestrationLoading=null;throw error;});
   return await orchestrationLoading;
 }
 async function vaultUI() {
   if(!vaultLoading) vaultLoading=import("./vault.js").then(module=>{
-    vault=module.createVaultUI({api,getContext:()=>state,notice,describe:readable,document,confirm:ask});
+    vault=module.createVaultUI({api,getContext:()=>memorySelected() ? {...state,tab:"memory"} : state,notice,describe:readable,document,confirm:ask});
     return vault;
   }).catch(error=>{vaultLoading=null;throw error;});
   return await vaultLoading;
@@ -687,10 +1150,10 @@ async function vaultUI() {
 // 主人的双来源面板独立打开。刷新空间知识库不会探测其他来源。
 async function openObsidian() {
   const control = $("open-obsidian");
-  if (openingObsidian || state.tab !== "knowledge" || !hasPrivateVault()) return false;
+  if (openingObsidian || !privateReady() || state.tab !== "knowledge" || memorySelected() || !hasPrivateVault()) return false;
   const where = identity();
   const request = {};
-  const current = () => openingObsidian === request && where === identity() && state.tab === "knowledge" && hasPrivateVault();
+  const current = () => openingObsidian === request && where === identity() && privateReady() && state.tab === "knowledge" && !memorySelected() && hasPrivateVault();
   openingObsidian = request;
   control.disabled = true;
   control.setAttribute("aria-busy","true");
@@ -720,6 +1183,8 @@ async function selectTaskView(view) {
   await Promise.all([refresh(),panelReady]);
 }
 function canFind() {
+  if (memorySelected()) return Boolean(privateReady() && canManageMemory(state) && memoryVisit?.ui && !privateWriting() &&
+    $("knowledge-memory").querySelector('input[type="search"]')?.getClientRects?.().length);
   if (state.tab === "knowledge") {
     return vault?.state.status?.enabled && (!["edit","new"].includes(vault.state.mode) || input("knowledge-search").getClientRects?.().length !== 0);
   }
@@ -733,6 +1198,7 @@ function canFind() {
 }
 function findInPanel() {
   if (!state.me) return false;
+  if (memorySelected()) return privateReady() && canManageMemory(state) && memoryVisit?.ui?.focusSearch();
   if (state.tab === "knowledge") return vault?.focusSearch();
   if (state.tab === "spaces" || (state.tab === "tasks" && state.taskView === "computer")) {
     const search = input(state.tab === "spaces" ? "members-search" : "computer-search");
@@ -747,18 +1213,39 @@ function workspaceCommands() {
   if (!state.me) return [];
   const {tab, taskView} = state;
   const where = identity();
+  const generation = viewGeneration;
   const catalog = [];
   const t = name => taskText(name,taskLocale(document));
   const add = (id,label,icon,action,keywords="") => catalog.push({
-    id,label,icon,keywords,run:() => {
-      if (where !== identity() || state.tab !== tab || state.taskView !== taskView) return false;
-      return action();
+    id,label,icon,keywords,run:opener => {
+      if (generation !== viewGeneration || where !== identity() || state.tab !== tab || state.taskView !== taskView) return false;
+      return action(opener);
     },
   });
   const computer = tab === "tasks" && taskView === "computer";
-  if (tab === "knowledge" && hasPrivateVault()) add("obsidian","打开 Obsidian","knowledge",openObsidian,"笔记 来源 remote");
+  if (canManageMemory(state) && !memorySelected()) {
+    add("memory",knowledgeLabels.memory,"knowledge",() => selectTab("knowledge",{knowledgeView:"memory"}),"记忆 記憶 memory");
+  }
+  if (memorySelected()) {
+    add("notes",knowledgeLabels.notes,"knowledge",() => selectTab("knowledge"),"笔记 筆記 notes");
+    if (canManageMemory(state) && privateReady() && memoryVisit?.ui) {
+      for (const command of memoryVisit.ui.commands()) {
+        add(command.id,command.label,command.icon,opener => {
+          if (!privateReady() || !canManageMemory(state) || !memorySelected()) return false;
+          return command.run(opener);
+        },command.keywords);
+      }
+    }
+  } else if (tab === "knowledge" && hasPrivateVault()) {
+    add("obsidian",hostLabel("打开 Obsidian","開啟 Obsidian","Open Obsidian","Obsidian を開く"),"knowledge",openObsidian,"笔记 来源 remote");
+  }
+  if (canReadMcp()) add("mcp",mcpCopy.label,"agents",() => {
+    if (!canReadMcp()) return false;
+    focusControl($("mcp-toggle"));
+    return $("mcp-overview").hidden ? readMcp() : true;
+  },"mcp");
   if (canFind()) {
-    const label = {knowledge:"搜索笔记",agents:t("findAgents"),tasks:computer ? "查找电脑任务" : t("findTasks"),spaces:"查找成员"}[tab];
+    const label = {knowledge:memorySelected() ? memoryCopy.find : hostLabel("搜索笔记","搜尋筆記","Search notes","ノートを検索"),agents:t("findAgents"),tasks:computer ? "查找电脑任务" : t("findTasks"),spaces:"查找成员"}[tab];
     add("find",label,"search",findInPanel,"查找 搜索 find search /");
   }
   if (tab === "tasks") {
@@ -774,13 +1261,13 @@ function workspaceCommands() {
       }
       add("computer",viewLabels.computer,"terminal",() => selectTaskView("computer"));
     }
-  } else if (tab === "knowledge" && vault?.state.status?.enabled) {
+  } else if (tab === "knowledge" && !memorySelected() && vault?.state.status?.enabled) {
     const {mode, note} = vault.state;
-    if (canWrite() && !["edit","new"].includes(mode)) add("new-note","新建笔记","plus",() => vault.startNew(),"new note");
+    if (canWrite() && !["edit","new"].includes(mode)) add("new-note",newNoteLabel,"plus",() => vault.startNew(),"new note");
     if (mode === "view" && note) {
-      if (canWrite() && note.rev && !note.generated) add("edit-note","编辑笔记","edit",vault.startEdit,"edit");
-      add("note-history","查看笔记历史","history",vault.showHistory,"history");
-      add("note-back","返回笔记列表","back",vault.backToList);
+      if (canWrite() && note.rev && !note.generated) add("edit-note",hostLabel("编辑笔记","編輯筆記","Edit note","ノートを編集"),"edit",vault.startEdit,"edit");
+      add("note-history",hostLabel("查看笔记历史","查看筆記歷史","Note history","ノートの履歴"),"history",vault.showHistory,"history");
+      add("note-back",hostLabel("返回笔记列表","返回筆記清單","Back to notes","ノート一覧に戻る"),"back",vault.backToList);
     }
   } else if (tab === "agents" && canWrite() && !$("agent-create").hidden) {
     add("connect",t("connect"),"agents",() => {
@@ -812,6 +1299,18 @@ function switchTaskTab(event) {
   $("task-view-" + next).focus();
   if(next !== state.taskView) run(() => selectTaskView(next));
 }
+function focusKnowledgeTab(event) {
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.ctrlKey ||
+      event.altKey || event.metaKey || event.shiftKey || !canManageMemory(state)) return;
+  let next;
+  if (event.key === "Home") next = "notes";
+  else if (event.key === "End") next = "memory";
+  else if (["ArrowLeft","ArrowRight"].includes(event.key)) next = event.target === $("knowledge-view-notes") ? "memory" : "notes";
+  if (next) {
+    event.preventDefault();
+    $("knowledge-view-" + next).focus();
+  }
+}
 function workspaceKey(event) {
   if (!state.me || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
       event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.repeat ||
@@ -826,6 +1325,10 @@ function workspaceKey(event) {
 }
 async function refresh(force = false) {
   if (!state.me) return;
+  if (memorySelected() && privatePending && force) {
+    await resumeWorkspace();
+    if (!memorySelected() || !privateReady()) return;
+  }
   const epoch=state.epoch,tab=state.tab,view=state.taskView,serial=++refreshSerial;
   const panel=$("panel-" + tab),button=$("refresh-" + tab);
   panel.setAttribute("aria-busy","true");
@@ -844,9 +1347,10 @@ async function refresh(force = false) {
       }
     } else if(tab==="tasks") await loadTasks(force && !editingTask());
     else if(tab==="spaces") await loadMembers();
+    else if(memorySelected()) await loadMemory(force);
     else if(tab==="knowledge") {
       const ui=await vaultUI();
-      if(epoch!==state.epoch || tab!==state.tab || !state.me) return;
+      if(epoch!==state.epoch || tab!==state.tab || memorySelected() || !state.me) return;
       await ui.load();
     }
     else if(tab==="devices") await loadDevices();
@@ -1348,9 +1852,15 @@ function renderTask(task, jobs) {
       for (const artifact of result.artifacts || []) {
         const id=typeof artifact === "string" ? artifact : artifact.id || artifact.artifact_id;
         if (!id) continue;
-        const link=node("a",artifact.name || artifact.filename || "下载成果","button");
-        link.href=scopedUrl(`/api/artifacts/${encodeURIComponent(id)}`);
-        link.setAttribute("download","");section.append(link);
+        const name=artifact.name || artifact.filename;
+        const download=workButton(name || "下载成果","button");
+        download.addEventListener("click",()=>run(async()=>{
+          if (!download.isConnected || where!==identity() || download.hasAttribute("aria-busy")) return;
+          download.setAttribute("aria-busy","true");
+          try { await downloadArtifact("/api/artifacts/"+encodeURIComponent(id),name); }
+          finally { download.removeAttribute("aria-busy"); }
+        }));
+        section.append(download);
       }
     }
     panel.append(section);
@@ -1422,10 +1932,20 @@ function renderMembers() {
             notice("成员权限已变化，请重新核对。",true);
             return;
           }
+          // Leaving revokes this page's project membership. Verify its personal destination first.
+          // 主动退项后原绑定失效，先用原绑定核准本人的个人空间。
+          let home = null;
+          if (remove && own) {
+            const space = personalSpace();
+            if (!space) return expirePage();
+            home = await identityRequests.request(switchPath(space));
+            if (!valid()) return;
+            if (!matchesPage(home,state.me,space)) return expirePage();
+          }
           const body = remove ? {principal_id:principalId,revoke:true} : {principal_id:principalId,role:target};
           await api("/api/v3/members",{method:"POST",body});
-          if (remove && own) {
-            if (await switchSpace("",{discard:true})) notice("已离开该项目，已切换到可访问的空间。");
+          if (home) {
+            if (await switchSpace(home.space_id,{discard:true,from:home})) notice("已离开该项目，已切换到可访问的空间。");
             return;
           }
           if (await loadMe()) {
@@ -1810,7 +2330,7 @@ bindButton("recovery-button",async () => {
   const data = await api("/api/v3/recovery-code",{method:"POST",body:{}});
   showSecret("保存新的恢复码",data.code,"旧恢复码已失效。请在关闭前保存新码。");
 });
-bindButton("retry-workspace",openWorkspace);
+bindButton("retry-workspace",() => pageExpired ? location.replace("/workspace") : openWorkspace());
 bindButton("logout-button",async () => {
   if (!state.me || !await ask("此设备将退出账号，未提交的内容会被清除。再次登录需要配对链接或恢复码。","退出当前设备")) return;
   await api("/api/logout",{method:"POST",body:{}});
@@ -1819,6 +2339,32 @@ bindButton("logout-button",async () => {
 });
 $("space-select").addEventListener("change",event=>run(()=>switchSpace(event.target.value)));
 $("open-obsidian").addEventListener("click",() => run(openObsidian));
+for (const name of Object.keys(knowledgeLabels)) {
+  const tab = $("knowledge-view-" + name);
+  tab.addEventListener("keydown",focusKnowledgeTab);
+  tab.addEventListener("click",() => run(async () => {
+    if (state.tab !== "knowledge" || !canManageMemory(state) || name === state.knowledgeView) return;
+    if (!await selectTab("knowledge",{knowledgeView:name,focus:false})) {
+      focusControl($("knowledge-view-" + state.knowledgeView));
+    }
+  }));
+}
+// Vault navigation listens on the outer panel. Keep Escape local to the selected memory view.
+// 笔记的返回键监听外层面板，记忆页的 Esc 只交给当前视图处理。
+for (const control of [$("knowledge-memory"),$("knowledge-switch"),$("knowledge-title").parentElement]) control.addEventListener("keydown",event => {
+  if (memorySelected() && event.key === "Escape") event.stopPropagation();
+});
+$("mcp-toggle").addEventListener("click",() => {
+  if ($("mcp-overview").hidden) run(readMcp);
+  else closeMcp();
+});
+$("mcp-refresh").addEventListener("click",() => { if (!$("mcp-overview").hidden) run(readMcp); });
+$("mcp-panel").addEventListener("keydown",event => {
+  if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented || $("mcp-overview").hidden) return;
+  event.preventDefault();
+  closeMcp();
+  focusControl($("mcp-toggle"));
+});
 
 for (const id of Object.keys(forms)) wireForm(id);
 for (const tab of Object.keys(WORKSPACE_TABS)) $("refresh-" + tab).addEventListener("click",() => run(() => refresh(true)));
@@ -1851,14 +2397,30 @@ $("secret-toggle").addEventListener("click",() => showSecretValue(input("secret-
 $("secret-copy").addEventListener("click",() => run(() => copySecret(false)));
 $("secret-copy-command").addEventListener("click",() => run(() => copySecret(true)));
 document.addEventListener("visibilitychange",() => {
-  if (document.hidden) maskPrivateFields();
+  windowBlurred = false;
+  if (document.hidden) suspendPrivateViews();
   else run(resumeWorkspace);
 });
+$("workspace-check").addEventListener("cancel",event=>event.preventDefault());
+$("verify-workspace").addEventListener("click",()=>run(resumeWorkspace));
+window.addEventListener("blur",()=>{
+  windowBlurred = Boolean(state.me && !document.hidden);
+  if (windowBlurred) maskPrivateFields();
+});
+window.addEventListener("focus",()=>{
+  if (!windowBlurred || !state.me || document.hidden) return;
+  windowBlurred = false;
+  if (!privatePending) suspendPrivateViews();
+  run(resumeWorkspace);
+});
+window.addEventListener("offline",suspendPrivateViews);
+window.addEventListener("online",() => run(resumeWorkspace));
+window.addEventListener("pagehide",() => { suspendPrivateViews(); clearMemory(); });
 window.addEventListener("pageshow",event => { if (event.persisted) run(resumeWorkspace); });
 // Avoid replacing a member selector or a pending decision during a background refresh.
 // 后台刷新时保留正在选择的角色和等待确认的操作。
 setInterval(() => {
-  if (!state.me || document.hidden || refreshing || resuming || pendingDecision || document.querySelector("dialog[open]")) return;
+  if (!state.me || !privateReady() || memorySelected() || refreshing || resuming || pendingDecision || document.querySelector("dialog[open]")) return;
   if ($("panel-" + state.tab).getAttribute("aria-busy") === "true") return;
   if (state.tab === "spaces" && $("members-list").contains(document.activeElement)) return;
   if (state.tab === "tasks" && $("tasks-list").querySelector('[aria-busy="true"]')) return;
@@ -1866,6 +2428,7 @@ setInterval(() => {
   run(async () => {try {await refresh();} finally {refreshing = false;}});
 },8000);
 labelTaskNavigation();
+labelPrivateViews();
 for (const element of document.querySelectorAll("[data-work-icon]")) element.prepend(icon(element.dataset.workIcon));
 $("login-mark").prepend(createAgentMark(document,"tile"));
 productShell = createProductShell({

@@ -24,6 +24,9 @@ DT = ["tests/test_db.py", "tests/test_maintenance.py"]
 CT = ["tests/test_retention_config.py", "tests/test_config_template.py"]
 DC = ["tests/test_doctor_database.py"]
 
+APPROVAL_FILTER = "f\"status != 'pending' AND {_settled('approvals.run_id')}\""
+RUN_FILTER = "f\"status IN {TERMINAL} AND {_settled('runs.id')}\""
+
 M = [
     # ---- which rows may go: the state they must be in --------------------------------------
     # ---- 哪些行可以删：它们必须处于什么状态 ----
@@ -79,43 +82,49 @@ M = [
     (
         "rule approvals: pending ones go",
         MA,
-        "f\"status != 'pending' AND {_never_suspended('run_id', 'approvals')}\"",
-        "f\"{_never_suspended('run_id', 'approvals')}\"",
+        APPROVAL_FILTER,
+        '_settled("approvals.run_id")',
         MT,
     ),
     (
         "rule approvals: those of a suspended run go",
         MA,
-        "f\"status != 'pending' AND {_never_suspended('run_id', 'approvals')}\"",
-        "\"status != 'pending'\"",
+        APPROVAL_FILTER,
+        "f\"status != 'pending' AND ({_settled('approvals.run_id')} "
+        'OR EXISTS (SELECT 1 FROM run_states WHERE run_id = approvals.run_id))"',
         MT,
     ),
+    # Both the terminal allowlist and _settled exclude live runs. Admit just the
+    # named state without also dropping the separate protection for saved runs.
     (
         "rule runs: running ones go",
         MA,
-        "f\"status IN ('completed', 'silent', 'failed', 'cancelled') AND {_never_suspended('id', 'runs')}\"",
-        "f\"status != 'zzz' AND {_never_suspended('id', 'runs')}\"",
+        RUN_FILTER,
+        "f\"(status IN {TERMINAL} AND {_settled('runs.id')}) OR "
+        "(status = 'running' AND NOT EXISTS (SELECT 1 FROM run_states WHERE run_id = runs.id))\"",
         MT,
     ),
     (
         "rule runs: paused ones go",
         MA,
-        "f\"status IN ('completed', 'silent', 'failed', 'cancelled') AND {_never_suspended('id', 'runs')}\"",
-        "f\"status IN ('completed', 'silent', 'failed', 'cancelled', 'running', 'waiting') AND {_never_suspended('id', 'runs')}\"",
+        RUN_FILTER,
+        "f\"(status IN {TERMINAL} AND {_settled('runs.id')}) OR "
+        "(status = 'awaiting_approval' AND NOT EXISTS (SELECT 1 FROM run_states WHERE run_id = runs.id))\"",
         MT,
     ),
     (
         "rule runs: a suspended run goes",
         MA,
-        "f\"status IN ('completed', 'silent', 'failed', 'cancelled') AND {_never_suspended('id', 'runs')}\"",
-        "\"status IN ('completed', 'silent', 'failed', 'cancelled')\"",
+        RUN_FILTER,
+        "f\"status IN {TERMINAL} AND ({_settled('runs.id')} "
+        'OR EXISTS (SELECT 1 FROM run_states WHERE run_id = runs.id))"',
         MT,
     ),
     (
         "suspended: the check is turned round",
         MA,
-        'f"NOT EXISTS (SELECT 1 FROM run_states',
-        'f"EXISTS (SELECT 1 FROM run_states',
+        "NOT EXISTS (SELECT 1 FROM run_states WHERE run_id = {run_id})",
+        "EXISTS (SELECT 1 FROM run_states WHERE run_id = {run_id})",
         MT,
     ),
     (
@@ -218,8 +227,8 @@ M = [
     (
         "window audit: runs'",
         MA,
-        'Rule("audit", "audit", "audit", "ts", "1", "tool call records"),',
-        'Rule("audit", "audit", "runs", "ts", "1", "tool call records"),',
+        'Rule("audit", "audit", "audit", "ts",',
+        'Rule("audit", "audit", "runs", "ts",',
         MT,
     ),
     (

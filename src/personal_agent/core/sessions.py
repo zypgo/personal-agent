@@ -14,8 +14,10 @@ audits can read what really happened.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterator
+from copy import deepcopy
+from dataclasses import dataclass, field
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from personal_agent.clock import Clock, SystemClock
@@ -39,6 +41,10 @@ INTERRUPTED_RESULT = (
     "Error: this tool call was interrupted before its result was recorded. It may or may not "
     "have taken effect. Check the current state before repeating it."
 )
+
+
+class SessionChanged(Exception):
+    """An in-flight operation belongs to a conversation the user has since cleared."""
 
 
 def window_floor(total: int, limit: int) -> int:
@@ -82,10 +88,81 @@ class SessionInfo:
     last_activity: float
 
 
+@dataclass(frozen=True, slots=True)
+class SessionRow:
+    id: int
+    run_id: str | None
+    event_id: int | None
+    item: dict[str, Any] = field(repr=False)
+
+
+@dataclass(slots=True, repr=False)
+class SessionHistory:
+    """Row provenance for one SDK run. Never put these handles into a saved RunState."""
+
+    store: SessionStore | None = None
+    session_key: str = ""
+    run_id: str | None = None
+    generation: int | None = None
+    last_id: int = 0
+    rows: list[SessionRow] = field(default_factory=list)
+    # The synthetic summary occupies a user slot but has no event or row id.
+    users: tuple[tuple[int, dict[str, Any]], ...] = ()
+
+    def invalidate(self) -> None:
+        """Drop all content and require a new authorized read before recording more."""
+        self.store = None
+        self.last_id = 0
+        self.users = ()
+        self.rows.clear()
+
+
+def _whole_turn(rows: list[SessionRow], start: int) -> int:
+    """Return the latest intact turn boundary at or before the proposed cut."""
+    boundary = 0
+    pending: set[tuple[str | None, str]] = set()
+    for i, row in enumerate(rows):
+        if i > start:
+            break
+        item = row.item
+        if item.get("role") == "user":
+            # Coalesced inbox events can carry a request followed by a correction.
+            continuation = (
+                i > 0
+                and row.run_id is not None
+                and row.event_id is not None
+                and rows[i - 1].run_id == row.run_id
+                and rows[i - 1].event_id is not None
+            )
+            if not pending and not continuation:
+                boundary = i
+        cid = item.get("call_id")
+        if isinstance(cid, str):
+            if item.get("type") == "function_call":
+                pending.add((row.run_id, cid))
+            elif item.get("type") == "function_call_output":
+                pending.discard((row.run_id, cid))
+    return boundary
+
+
 class SessionStore:
     def __init__(self, db: Database, clock: Clock | None = None) -> None:
         self.db = db
         self.clock = clock or SystemClock()
+
+    def generation(self, key: str) -> int:
+        """A reset is a new conversation. Compaction only changes its visible prefix."""
+        return int(
+            self.db.scalar(
+                "SELECT MAX(id) FROM session_events WHERE session_key = ? AND kind = 'clear'",
+                (key,),
+                default=0,
+            )
+        )
+
+    def require_generation(self, key: str, generation: int) -> None:
+        if type(generation) is not int or self.generation(key) != generation:
+            raise SessionChanged("The conversation was reset.")
 
     # ---- writing ----------------------------------------------------------------------
     # ---- 写入 ----
@@ -96,6 +173,7 @@ class SessionStore:
         *,
         run_id: str | None = None,
         event_id: int | None = None,
+        generation: int | None = None,
     ) -> list[int]:
         """Append items; returns their row ids. With `event_id`, a repeat is ignored.
 
@@ -104,6 +182,8 @@ class SessionStore:
         now = self.clock.now()
         ids: list[int] = []
         with self.db.tx():
+            if generation is not None:
+                self.require_generation(key, generation)
             for item in items:
                 new_id = self.db.insert(
                     """INSERT OR IGNORE INTO session_events
@@ -124,16 +204,27 @@ class SessionStore:
             is not None
         )
 
-    def pop(self, key: str) -> dict[str, Any] | None:
+    def has_item(self, key: str, row_id: int) -> bool:
+        return (
+            self.db.one(
+                "SELECT 1 FROM session_events WHERE id=? AND session_key=? AND kind='item'",
+                (row_id, key),
+            )
+            is not None
+        )
+
+    def pop(self, key: str, *, generation: int | None = None) -> dict[str, Any] | None:
         """Hide the newest visible item (a tombstone is appended; nothing is deleted).
 
         隐藏最新的一条可见条目（追加一个墓碑标记；什么都不删除）。
         """
-        rows = self._visible_rows(key)
-        if not rows:
-            return None
-        last = rows[-1]
         with self.db.tx():
+            if generation is not None:
+                self.require_generation(key, generation)
+            rows = self._visible_rows(key)
+            if not rows:
+                return None
+            last = rows[-1]
             self.db.execute(
                 "INSERT INTO session_events(session_key, kind, item, created_at) VALUES (?, 'tombstone', ?, ?)",
                 (key, dumps({"target_id": last["id"]}), self.clock.now()),
@@ -141,8 +232,10 @@ class SessionStore:
         item: dict[str, Any] | None = loads(last["item"])
         return item
 
-    def clear(self, key: str) -> None:
+    def clear(self, key: str, *, generation: int | None = None) -> None:
         with self.db.tx():
+            if generation is not None:
+                self.require_generation(key, generation)
             self.db.execute(
                 "INSERT INTO session_events(session_key, kind, item, created_at) VALUES (?, 'clear', '{}', ?)",
                 (key, self.clock.now()),
@@ -170,31 +263,48 @@ class SessionStore:
 
         （小于或等于这个值的 id 都被隐藏了，如果压缩过，还有被隐藏部分的摘要。）
         """
-        clear_id = int(
-            self.db.scalar(
-                "SELECT MAX(id) FROM session_events WHERE session_key = ? AND kind = 'clear'",
-                (key,),
-                default=0,
+        clear_id = self.generation(key)
+        # A legacy writer could finish after /new. Its marker is recent but the
+        # item it covered is not. Ignore it and keep looking for a valid prefix.
+        before = 2**63 - 1
+        while before > clear_id:
+            marker = self.db.one(
+                """SELECT id, item FROM session_events
+                   WHERE session_key = ? AND kind = 'compaction' AND id > ? AND id <= ?
+                   ORDER BY id DESC LIMIT 1""",
+                (key, clear_id, before),
             )
-        )
-        comp = self.db.one(
-            """SELECT item FROM session_events
-               WHERE session_key = ? AND kind = 'compaction' AND id > ? ORDER BY id DESC LIMIT 1""",
-            (key, clear_id),
-        )
-        if comp is None:
-            return clear_id, None
-        data = loads(comp["item"], {})
-        return max(clear_id, int(data.get("covers_up_to_id", 0))), data.get("summary")
+            if marker is None:
+                break
+            before = marker["id"] - 1
+            data = loads(marker["item"])
+            if not isinstance(data, dict):
+                continue
+            end, summary = data.get("covers_up_to_id"), data.get("summary")
+            if (
+                type(end) is int
+                and clear_id < end <= before
+                and isinstance(summary, str)
+                and summary.strip()
+                and self.has_item(key, end)
+            ):
+                return end, summary
+        return clear_id, None
 
-    def _visible_rows(self, key: str) -> list[sqlite3.Row]:
-        start, _ = self._bounds(key)
+    def _visible_rows(
+        self, key: str, start: int | None = None, *, sources: bool = True
+    ) -> list[sqlite3.Row]:
+        if start is None:
+            start, _ = self._bounds(key)
+        columns = "id, kind, item, run_id, event_id" if sources else "id, kind, item"
         rows = self.db.query(
-            """SELECT id, kind, item FROM session_events
+            f"""SELECT {columns} FROM session_events
                WHERE session_key = ? AND id > ? AND kind IN ('item','tombstone') ORDER BY id""",
             (key, start),
         )
         hidden = {loads(r["item"], {}).get("target_id") for r in rows if r["kind"] == "tombstone"}
+        if not hidden:
+            return rows
         return [r for r in rows if r["kind"] == "item" and r["id"] not in hidden]
 
     def items(self, key: str, limit: int | None = None) -> list[dict[str, Any]]:
@@ -211,8 +321,78 @@ class SessionStore:
         用户消息。如果仅最新的一次交互就超过了限制，就从它前面的那条用户消息开始，整个保留下来。
         开头是一步一步挪的（见 `window_floor`），两步之间保持不动。
         """
-        _, summary = self._bounds(key)
-        items = [loads(r["item"], {}) for r in self._visible_rows(key)]
+        if limit is not None and limit > 0:
+            return self._window(key, limit)[0]
+        # Plain history reads don't need the SDK's per-row provenance.
+        start, summary = self._bounds(key)
+        items = [loads(r["item"], {}) for r in self._visible_rows(key, start, sources=False)]
+        return self._with_summary(items, summary)
+
+    def projection(self, key: str) -> tuple[int, str | None, list[SessionRow]]:
+        """Read one visible prefix and its original row identities."""
+        start, summary = self._bounds(key)
+        rows = [
+            SessionRow(r["id"], r["run_id"], r["event_id"], loads(r["item"], {}))
+            for r in self._visible_rows(key, start)
+        ]
+        return start, summary, rows
+
+    def turn_start(self, key: str, rows: list[SessionRow], start: int) -> int:
+        """Keep recent user requests and corrections in their actual rows.
+
+        Only inbox identities in this visible generation count. A timer, an
+        untrusted forward or a tool claiming success cannot replace the goal.
+        """
+        if start <= 0:
+            return 0
+
+        # A resume item has no inbox id. A burst of timers can be arbitrarily
+        # long. Neither should prevent us looking back to the real correction.
+        def references() -> Iterator[tuple[int, int]]:
+            for i in range(len(rows) - 1, -1, -1):
+                row = rows[i]
+                if row.item.get("role") != "user":
+                    continue
+                if row.event_id is not None:
+                    yield i, row.event_id
+                elif not row.run_id:
+                    # An unbound legacy transcript has no continuity evidence.
+                    return
+
+        refs = references()
+        kept = 0
+        size = 32
+        while candidates := list(islice(refs, size)):
+            size = 512
+            placeholders = ",".join("?" for _ in candidates)
+            sources = self.db.query(
+                f"""SELECT id, kind, trust,
+                    CASE WHEN json_valid(payload) THEN json_type(payload, '$.forwarded')
+                         ELSE 'unknown' END AS forwarded
+                    FROM events WHERE session_key = ? AND id IN ({placeholders})""",
+                (key, *(event_id for _, event_id in candidates)),
+            )
+            events = {e["id"]: e for e in sources}
+            for index, event_id in candidates:
+                event = events.get(event_id)
+                if event is None:
+                    # Unverifiable references stay verbatim. Never invent a goal.
+                    start = min(start, index)
+                    continue
+                if (
+                    event["kind"] == "message"
+                    and event["trust"] == "owner"
+                    and not event["forwarded"]
+                ):
+                    start = min(start, index)
+                    kept += 1
+                    if kept == 2:
+                        return _whole_turn(rows, start)
+        return _whole_turn(rows, start)
+
+    def _window(self, key: str, limit: int | None) -> tuple[list[dict[str, Any]], list[SessionRow]]:
+        _, summary, rows = self.projection(key)
+        items = [row.item for row in rows]
         if limit is not None and limit > 0 and len(items) > limit:
             floor = window_floor(len(items), limit)
             start = next(
@@ -222,7 +402,13 @@ class SessionStore:
                 start = next(
                     (i for i in range(floor - 1, -1, -1) if items[i].get("role") == "user"), 0
                 )
+            start = self.turn_start(key, rows, start)
             items = items[start:]
+            rows = rows[start:]
+        return self._with_summary(items, summary), rows
+
+    @staticmethod
+    def _with_summary(items: list[dict[str, Any]], summary: str | None) -> list[dict[str, Any]]:
         if summary:
             items.insert(
                 0,
@@ -313,7 +499,12 @@ class SessionStore:
     # ---- crash recovery ---------------------------------------------------------------
     # ---- 崩溃恢复 ----
     def repair_dangling_calls(
-        self, key: str, *, run_id: str | None = None, skip: Collection[str] = ()
+        self,
+        key: str,
+        *,
+        run_id: str | None = None,
+        skip: Collection[str] = (),
+        generation: int | None = None,
     ) -> int:
         """Give every tool call without a recorded result an explicit "interrupted" result.
 
@@ -327,29 +518,39 @@ class SessionStore:
         SDK 会悄悄把这样的调用从模型的输入里丢掉，于是模型永远不会知道一个操作可能已经发生了。`skip`
         里的调用（等待主人批准的那次运行的调用）不动：它们的真实结果正在路上。返回修复了多少个调用。
         """
-        items = self.items(key)
-        answered = {i.get("call_id") for i in items if i.get("type") == "function_call_output"}
-        missing = [
-            i["call_id"]
-            for i in items
-            if i.get("type") == "function_call"
-            and i.get("call_id") not in answered
-            and i.get("call_id") not in skip
-        ]
-        if missing:
-            self.append(
-                key,
-                [
-                    {
-                        "type": "function_call_output",
-                        "call_id": call_id,
-                        "output": INTERRUPTED_RESULT,
-                    }
-                    for call_id in missing
-                ],
-                run_id=run_id,
-            )
-        return len(missing)
+        with self.db.tx():
+            if generation is not None:
+                self.require_generation(key, generation)
+            pending: dict[tuple[str | None, str], None] = {}
+            for row in self._visible_rows(key):
+                item = loads(row["item"], {})
+                cid = item.get("call_id")
+                if not isinstance(cid, str) or not cid or cid in skip:
+                    continue
+                pair = row["run_id"], cid
+                if item.get("type") == "function_call":
+                    pending[pair] = None
+                elif item.get("type") == "function_call_output":
+                    if pair in pending:
+                        del pending[pair]
+                    elif item.get("output") == INTERRUPTED_RESULT:
+                        # Older repairs used the repairing run's id.
+                        candidates = [p for p in pending if p[1] == cid]
+                        if len(candidates) == 1:
+                            del pending[candidates[0]]
+            for source, cid in pending:
+                self.append(
+                    key,
+                    [
+                        {
+                            "type": "function_call_output",
+                            "call_id": cid,
+                            "output": INTERRUPTED_RESULT,
+                        }
+                    ],
+                    run_id=source or run_id,
+                )
+            return len(pending)
 
 
 class SdkSession:
@@ -369,10 +570,18 @@ class SdkSession:
         window: int | None = None,
         media: MediaStore | None = None,
         keep_images: int = 2,
+        generation: int | None = None,
+        authorize: Callable[[], None] | None = None,
+        history: SessionHistory | None = None,
+        replay_results: dict[str, int] | None = None,
     ) -> None:
         self.store = store
         self.session_id = key
         self.run_id = run_id
+        self.generation = generation
+        self.authorize = authorize
+        self.history = history
+        self._replay = dict(replay_results or {})
         self.window = window
         """Newest items to show the model when the caller does not ask for a specific limit."""
         self.media = media
@@ -380,19 +589,131 @@ class SdkSession:
         """The owner's newest pictures are sent inline: this many, and up to twice as many between
         two batches of old ones turning into notes (see core/media.py)."""
 
+    def _check(self) -> None:
+        try:
+            if self.authorize is not None:
+                self.authorize()
+            if self.generation is not None:
+                self.store.require_generation(self.session_id, self.generation)
+        except BaseException:
+            if self.history is not None:
+                self.history.invalidate()
+            raise
+
     async def get_items(self, limit: int | None = None) -> list[Any]:
-        items = self.store.items(self.session_id, limit if limit is not None else self.window)
+        with self.store.db.tx():
+            self._check()
+            items, rows = self.store._window(
+                self.session_id, limit if limit is not None else self.window
+            )
+            snapshot = self.store.last_id(self.session_id) if self.history is not None else 0
         if self.media is not None:
             items = expand_media(
                 items, self.media.data_url, self.keep_images, slack=self.keep_images
             )
+            self._check()
+        if self.history is not None:
+            self.history.store = self.store
+            self.history.session_key = self.session_id
+            self.history.run_id = self.run_id
+            self.history.generation = self.generation
+            self.history.last_id = snapshot
+            # Keep the original visible identity independent of any SDK edits.
+            # Immutable text and image strings are shared, never serialized again.
+            users = {i: deepcopy(v) for i, v in enumerate(items) if v.get("role") == "user"}
+            self.history.users = tuple(users.items())
+            self.history.rows = []
+            for i, r in enumerate(rows, start=len(items) - len(rows)):
+                if i in users:
+                    item = users[i]
+                elif items[i].get("type") in ("function_call", "function_call_output"):
+                    item = deepcopy(items[i])
+                else:
+                    continue
+                self.history.rows.append(SessionRow(r.id, r.run_id, r.event_id, item))
         return items
 
     async def add_items(self, items: list[Any]) -> None:
-        self.store.append(self.session_id, items, run_id=self.run_id)
+        with self.store.db.tx():
+            self._check()
+            if self._replay:
+                items = self._unrecorded(items)
+                if not items:
+                    return
+            if self.history is not None and self.history.last_id != self.store.last_id(
+                self.session_id
+            ):
+                self.history.invalidate()
+            ids = self.store.append(self.session_id, items, run_id=self.run_id)
+        if self.history is not None and self.history.store is self.store:
+            if ids:
+                self.history.last_id = ids[-1]
+            self.history.rows.extend(
+                SessionRow(row_id, self.run_id, None, deepcopy(_plain(item)))
+                for row_id, item in zip(ids, items, strict=True)
+            )
+
+    def _unrecorded(self, items: list[Any]) -> list[Any]:
+        """An approved tool may have committed before a later model call failed.
+
+        Only an exact persisted pair in this generation may stand in for a
+        replayed output. Transfers, tombstones and changed redaction all fail closed.
+        """
+        from personal_agent.harness.errors import ToolVerificationRequired
+
+        fresh: list[Any] = []
+        repeated: dict[str, dict[str, Any]] = {}
+        for item in items:
+            data = _plain(item)
+            cid = data.get("call_id")
+            if not isinstance(cid, str) or cid not in self._replay:
+                fresh.append(item)
+                continue
+            if (
+                data.get("type") != "function_call_output"
+                or not cid
+                or cid in repeated
+                or self.generation is None
+                or not self.run_id
+                or type(self._replay[cid]) is not int
+                or not isinstance(data.get("output"), str)
+            ):
+                raise ToolVerificationRequired
+            repeated[cid] = data
+        if not repeated:
+            return fresh
+
+        pairs: dict[str, list[tuple[int, dict[str, Any]]]] = {cid: [] for cid in repeated}
+        for row in self.store._visible_rows(self.session_id):
+            if row["run_id"] != self.run_id:
+                continue
+            saved = loads(row["item"], {})
+            cid = saved.get("call_id")
+            if isinstance(cid, str) and cid in pairs:
+                pairs[cid].append((row["id"], saved))
+        for cid, result in repeated.items():
+            pair = pairs[cid]
+            if (
+                len(pair) != 2
+                or pair[0][1].get("type") != "function_call"
+                or pair[1][0] != self._replay[cid]
+                or pair[1][1].get("type") != "function_call_output"
+                or pair[1][1].get("output") != result["output"]
+            ):
+                raise ToolVerificationRequired
+        return fresh
 
     async def pop_item(self) -> Any | None:
-        return self.store.pop(self.session_id)
+        with self.store.db.tx():
+            self._check()
+            item = self.store.pop(self.session_id)
+        if self.history is not None:
+            self.history.invalidate()
+        return item
 
     async def clear_session(self) -> None:
-        self.store.clear(self.session_id)
+        with self.store.db.tx():
+            self._check()
+            self.store.clear(self.session_id)
+        if self.history is not None:
+            self.history.invalidate()

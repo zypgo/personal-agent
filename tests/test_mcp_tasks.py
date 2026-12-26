@@ -209,15 +209,16 @@ async def test_the_time_spent_on_the_owner_is_not_counted_against_the_wait():
     assert isinstance(await follow_it(quiet, wait_s=0.05), ProductResult)
 
 
-async def test_a_task_that_asks_for_something_that_is_refused_is_cancelled():
+async def test_direct_client_can_request_cancellation_but_the_ack_is_not_a_stop():
     refused = types.ErrorData(code=-32601, message="no")
     session = FakeSession([task("input_required", input_requests=question())], reply=refused)
     result = await follow_it(session)
-    assert result.is_error and "was not given, so it was cancelled" in text_of(result)
+    assert result.is_error and "Cancellation was requested" in text_of(result)
+    assert "was cancelled" not in text_of(result)
     assert session.methods() == ["tasks/get", "tasks/cancel"]
 
 
-async def test_a_task_that_cannot_be_cancelled_is_still_reported_as_cancelled(monkeypatch):
+async def test_missing_cancel_receipt_leaves_the_outcome_unknown(monkeypatch):
     async def broken(*_args):
         raise TimeoutError
 
@@ -227,7 +228,8 @@ async def test_a_task_that_cannot_be_cancelled_is_still_reported_as_cancelled(mo
     )
     monkeypatch.setattr(mcp_tasks, "cancel_task", broken)
     result = await follow_it(session)
-    assert result.is_error and "cancelled" in text_of(result)
+    assert result.is_error and "unknown" in text_of(result)
+    assert "was cancelled" not in text_of(result)
 
 
 # ---- ids and delays ---------------------------------------------------------------------------
@@ -257,7 +259,7 @@ async def test_a_task_id_that_cannot_be_used_is_not_sent_to_the_server():
 
 
 def test_the_pause_between_questions_is_what_the_server_suggests_within_sane_bounds(monkeypatch):
-    monkeypatch.setattr(mcp_tasks, "MIN_POLL_S", 0.05)  # the real floor, not the quick one
+    monkeypatch.setattr(mcp_tasks, "MIN_POLL_S", 0.05)  # an explicit test floor
 
     def after(hint: int | None) -> float:
         return poll_delay(GetTaskResult(task_id="t", status="working", poll_interval_ms=hint))

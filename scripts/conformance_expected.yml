@@ -1,12 +1,4 @@
-# What the client is known not to pass in the official MCP conformance run, and why. The run fails if
-# something that is not listed here fails, and also if something listed here starts to pass (then
-# the entry has to go). Used by scripts/conformance.sh.
-# 官方 MCP 一致性测试里，客户端已知过不了的场景，以及原因。列表以外的东西失败，运行就失败；这里列出的
-# 东西开始通过了，运行也失败（那一条就该去掉）。由 scripts/conformance.sh 使用。
-#
-# Nothing is listed: the client ID document scenario (the agent's web page serves one when
-# `[mcp] client_metadata_url` is set) and the pre-registered client with a secret (bound to the
-# authorization server named in `oauth_issuer`) both pass since 0.15.0.
-# 没有列出任何东西：客户端 ID 文档的场景（设了 `[mcp] client_metadata_url`，agent 的网页就会提供一份），
-# 和带密钥的预先注册客户端（绑定在 `oauth_issuer` 所写的授权服务器上），0.15.0 起都通过了。
+# Keep this baseline empty. The supervisor reports every failed check and does
+# not pass an expected-failures override to the official CLI.
+# 保留空基线，所有失败项均按实记录。
 client: []

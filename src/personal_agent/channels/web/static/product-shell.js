@@ -11,6 +11,20 @@ export const PRODUCT_PAGES = Object.freeze([
   { id: "devices", label: "设备与账号", path: "/workspace?tab=devices", icon: "devices" },
 ]);
 
+const validPageMarker = value => typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+
+// Both hosts check the same selected personal space before loading the private UI.
+// 对话与工作台都先核对当前个人空间的本人身份。服务端仍会逐次复查权限。
+export function canManageMemory(context) {
+  const { me, space } = context || {};
+  const owner = me?.principal?.id;
+  if (typeof owner !== "string" || !owner.trim() || typeof space !== "string" || !space.trim() ||
+      me.space_id !== space || me.role !== "owner" || !Array.isArray(me.spaces) ||
+      !validPageMarker(me.page_context) || !validPageMarker(me.chat_generation)) return false;
+  const matches = me.spaces.filter(item => item?.id === space);
+  return matches.length === 1 && matches[0].kind === "personal" && matches[0].owner_id === owner;
+}
+
 const APPEARANCE = ["auto", "light", "dark"];
 
 export function applyProductTheme(doc, value) {

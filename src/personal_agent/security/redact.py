@@ -101,6 +101,38 @@ class SecretMatch:
     end: int
 
 
+# A negative shortcut for long notes. These keys deliberately pin the *entire* reviewed
+# expression and its flags, independently of the active list. New rules, edited rules
+# (even with the same name), and case-insensitive patterns take the regular search path.
+# A marker can only rule a match OUT. The original pattern still decides every match.
+# 仅给核准过的完整正则和标志做否定预筛。新规则、改动和大小写折叠仍执行原正则。
+_REQUIRED_LITERALS: dict[re.Pattern[str], tuple[str, ...]] = {
+    re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}"): ("sk-ant-",),
+    re.compile(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}"): ("sk-",),
+    re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})"): (
+        "gh",
+        "github_pat_",
+    ),
+    re.compile(r"\bxox[abprso]-[A-Za-z0-9-]{10,}"): ("xox",),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"): ("AKIA", "ASIA"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"): ("AIza",),
+    re.compile(r"\b[rs]k_live_[0-9a-zA-Z]{20,}"): ("k_live_",),
+    re.compile(r"(?<!\d)\d{8,10}:[A-Za-z0-9_-]{30,}"): (":",),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"): ("eyJ",),
+}
+
+
+def contains_secret(text: str) -> bool:
+    """Equivalent to bool(find_secrets(text)), without collecting or sorting spans."""
+    for _, pattern in _SECRET_PATTERNS:
+        literals = _REQUIRED_LITERALS.get(pattern)
+        if literals and not any(part in text for part in literals):
+            continue
+        if pattern.search(text):
+            return True
+    return False
+
+
 def find_secrets(text: str) -> list[SecretMatch]:
     """Non-overlapping matches of credential-looking strings.
 

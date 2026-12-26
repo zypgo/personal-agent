@@ -13,6 +13,7 @@ There is no protocol session capable of retaining another agent's credentials or
 from __future__ import annotations
 
 import base64
+import json
 from collections.abc import Callable
 from functools import wraps
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
@@ -20,10 +21,21 @@ from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.inbound import (
+    MCP_METHOD_HEADER,
+    MCP_NAME_HEADER,
+    MCP_PROTOCOL_VERSION_HEADER,
+    decode_header_value,
+    find_duplicated_routing_header,
+)
+from mcp_types import CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY, PROTOCOL_VERSION_META_KEY
+from mcp_types.jsonrpc import HEADER_MISMATCH, INVALID_PARAMS, INVALID_REQUEST, PARSE_ERROR
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
-from starlette.requests import Request
-from starlette.types import Receive, Scope, Send
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, Response
+from starlette.types import Message, Receive, Scope, Send
 
 from personal_agent.channels.web import agent_contracts as dto
 from personal_agent.channels.web.agents import store_for
@@ -37,6 +49,87 @@ P = ParamSpec("P")
 T = TypeVar("T")
 
 
+def _protocol_error(request: Request, body: bytes) -> Response | None:
+    """Keep a per-request envelope out of the SDK's header-selected handshake path.
+
+    SDK 先按版本头选择传输，带有现代协议声明的请求不能由旧握手路径执行。
+    """
+    request_id: str | int | None = None
+    duplicate = False
+
+    def unique(entries: list[tuple[str, Any]]) -> dict[str, Any]:
+        nonlocal duplicate
+        obj = dict(entries)
+        duplicate |= len(obj) != len(entries)
+        return obj
+
+    def reject(code: int, message: str) -> Response:
+        return JSONResponse(
+            {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}},
+            status_code=400,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    try:
+        obj = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        return reject(PARSE_ERROR, "Parse error")
+    if duplicate:
+        return reject(INVALID_REQUEST, "Ambiguous JSON-RPC request.")
+    if not isinstance(obj, dict) or not isinstance(obj.get("method"), str):
+        return None  # Let the SDK handle an invalid JSON-RPC message. / 由 SDK 处理无效消息。
+    key = obj.get("id")
+    if type(key) is int or (isinstance(key, str) and key.isprintable()):
+        request_id = key
+    headers = request.headers
+    params = obj.get("params")
+    params = params if isinstance(params, dict) else {}
+    version = headers.get(MCP_PROTOCOL_VERSION_HEADER)
+    metadata = params.get("_meta")
+    meta = metadata if isinstance(metadata, dict) else {}
+    # A regular legacy _meta with a progress token is legal, as is a headerless initialize.
+    # 旧式 _meta 可单独带进度令牌，initialize 也可以没有协议头。
+    envelope = any(
+        field in meta
+        for field in (PROTOCOL_VERSION_META_KEY, CLIENT_CAPABILITIES_META_KEY, CLIENT_INFO_META_KEY)
+    )
+    if (
+        find_duplicated_routing_header(headers.items()) is not None
+        or (MCP_METHOD_HEADER in headers and headers[MCP_METHOD_HEADER] != obj["method"])
+        or (
+            MCP_NAME_HEADER in headers
+            and decode_header_value(headers[MCP_NAME_HEADER]) != params.get("name")
+        )
+        or (
+            envelope
+            and (
+                not version
+                or version in HANDSHAKE_PROTOCOL_VERSIONS
+                or version != meta.get(PROTOCOL_VERSION_META_KEY)
+            )
+        )
+    ):
+        return reject(HEADER_MISMATCH, "MCP routing headers do not match the message.")
+    if envelope and not isinstance(meta.get(CLIENT_CAPABILITIES_META_KEY), dict):
+        return reject(INVALID_PARAMS, "Invalid MCP client capabilities.")
+    # Matched unknown versions must still reach SDK negotiation, including supportedVersions.
+    # 一致但未知的版本仍交给 SDK 协商，保留所支持的版本列表。
+    return None
+
+
+def _once(body: bytes, receive: Receive) -> Receive:
+    pending = True
+
+    async def read() -> Message:
+        nonlocal pending
+        if pending:
+            pending = False
+            return {"type": "http.request", "body": body, "more_body": False}
+        return await receive()
+
+    return read
+
+
 class WorkerMCP:
     def __init__(self, api: AgentApi) -> None:
         self.api = api
@@ -47,6 +140,19 @@ class WorkerMCP:
         store = store_for(app)
         token = request.headers["authorization"][7:]
         revalidate = request.state.v3_revalidate
+        if request.method == "POST":
+            # Guard bounds the original stream even without Content-Length. Hand the SDK
+            # those exact bytes once, retaining the underlying disconnect channel.
+            # 外层 Guard 也限制无长度声明的请求。原字节只向 SDK 交付一次，断开信号仍可传递。
+            try:
+                body = await request.body()
+            except ClientDisconnect:
+                await Response(status_code=400)(scope, receive, send)
+                return
+            if (error := _protocol_error(request, body)) is not None:
+                await error(scope, receive, send)
+                return
+            receive = _once(body, receive)
         server = MCPServer(
             "Qixu task connector",
             instructions=(

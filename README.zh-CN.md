@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img alt="版本 0.19.0" src="https://img.shields.io/badge/version-0.19.0-4549da">
+  <img alt="版本 0.20.0" src="https://img.shields.io/badge/version-0.20.0-4549da">
   <img alt="Python 3.11 及以上" src="https://img.shields.io/badge/python-3.11%2B-4549da">
   <img alt="MIT 许可" src="https://img.shields.io/badge/license-MIT-4549da">
   <img alt="自己部署" src="https://img.shields.io/badge/self--hosted-yes-4549da">
@@ -47,7 +47,7 @@
 
 ## 它是什么
 
-栖序是一个自己部署的个人 AI 助理，命令行叫 `pa`。你跟它说想做成什么，它会去翻你的记忆和知识库，选合适的工具去办，也可以叫你接入的其他 AI（Grok、Muse、Codex、Cursor，或者你自己的）一起干活，再把结果带回同一个对话里。
+栖序是一个自己部署的个人 AI 助理，命令行叫 `pa`。你跟它说想做成什么，它会选合适的工具去办，也能查阅你授权的资料，还可以叫你接入的其他 AI（Grok、Muse、Codex、Cursor，或者你自己的）一起干活，再把结果带回同一个对话里。
 
 需要你决定的事，会在对话里变成一张卡片，等你点头。事情做到哪了、卡在哪、结果是什么，都回到同一个对话里。
 
@@ -90,7 +90,7 @@
 
 你把想做成的事说一遍，栖序记下来，之后在聊天里一点点补全，到该做的时候去做，做完用一句话告诉你。
 
-- **说一次就够。** 目标会写进记忆。后来聊到，更新的是同一条，不用从头解释。
+- **自己选哪些记忆带入对话。** 在「知识库 → 记忆」保存或更正[个人记忆](docs/memory-and-context-recovery.md)。自动查找默认关闭。开启后，匹配的片段会随消息发给对话模型。你可以单次跳过，也可以查看本次带入了哪些记忆。
 - **该出现时才出现。** 要你决定的事才变成卡片。到点的提醒就是那件事本身，一两句话，带上当时用得上的细节。
 - **做完只说一句。** 电脑上的任务结束了，会告诉你结果和去哪里看，不会贴一屏日志。
 - **像人一样说话。** 一条消息一个要点，先给答案；能直接做的先做完再说；要问就只问一个。Telegram 和钉钉上，几句话的回复会分成几条，隔一会儿发出（`[chat] bubbles`）。
@@ -169,7 +169,7 @@ uv run pa web connect --via tailscale   # 配好私有 HTTPS，并打印一次�
 - [命令行常用功能](docs/CLI.md)：后台运行、技能和 MCP、Telegram、网页、Webhook、记忆和做梦、知识库、launchd、评测、数据库大小。
 - [知识库：和 Obsidian 一起用](docs/KNOWLEDGE_BASE.md)：多个助手共用一个文件夹的笔记。
 - [在 Railway 或桌面使用 Obsidian](docs/OBSIDIAN.md)。Railway 可直接使用持久卷上的 Markdown 笔记，也能按需访问远端授权的共享子目录。远端默认未配置，接入后默认只读。两个来源不会自动同步。桌面仍可使用官方 CLI。
-- [连接 MCP 服务器](docs/MCP.md)：跟上 2026-07-28 版协议，支持什么、OAuth 登录（在浏览器里、在没有浏览器的机器上把地址贴回来、或者 agent 以自己的身份），以及服务器在运行当中问你的问题。
+- [连接 MCP 服务器](docs/MCP.md)，按 2026-07-28 版协议分别审阅工具和目录权限，使用 OAuth 登录，在命令行请求参数补全或按需预览技能。
 - [手机和浏览器连接](docs/MOBILE.md)：局域网、Tailscale、配对和排错。
 - [钉钉](docs/DINGTALK.md) · [模型、语音和搜索服务](docs/PROVIDERS.md) · [把文件发给你](docs/ARTIFACTS.md)
 

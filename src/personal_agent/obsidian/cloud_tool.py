@@ -200,6 +200,7 @@ def register_remote(app: App) -> None:
     tool = ToolDef(
         name=NAME,
         category=Category.READ,
+        effect="read_only",
         tool=FunctionTool(
             name=NAME,
             description=(

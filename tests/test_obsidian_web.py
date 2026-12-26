@@ -641,8 +641,10 @@ def test_schema_exposes_only_the_owner_space_and_explicit_operation_bodies():
         operation = schema["paths"][path][method]
         assert operation["security"] == [{"browserSession": []}]
         query = [p for p in operation["parameters"] if p["in"] == "query"]
-        assert [p["name"] for p in query] == ["space"]
+        assert [p["name"] for p in query] == ["space", "page_context"]
         assert query[0]["schema"]["const"] == OWNER_SPACE
+        assert query[1]["required"] is False
+        assert query[1]["schema"] == {"type": "string", "pattern": "^[a-f0-9]{32}$"}
         assert {"401", "403", "500", "502", "504"} <= operation["responses"].keys()
         if method == "post":
             assert any(p["name"] == "X-PA" and p["required"] for p in operation["parameters"])

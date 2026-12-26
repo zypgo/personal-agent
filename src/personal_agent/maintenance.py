@@ -37,6 +37,7 @@ from typing import Any, Protocol
 
 from personal_agent.clock import Clock
 from personal_agent.config import RetentionConfig, Window
+from personal_agent.core.runs import TERMINAL
 from personal_agent.db import Database, dumps, loads
 
 log = logging.getLogger(__name__)
@@ -73,15 +74,35 @@ class Rule:
     """A few words, for `pa db`."""
 
 
-def _never_suspended(column: str, table: str) -> str:
-    """Unfinished approval execution or dream review keeps its run and decision records.
+def _settled(run_id: str) -> str:
+    """Keep earlier attempts while any original event is unacknowledged or awaiting approval.
 
-    没做完的审批执行或做梦复查，会保留它们的运行记录和决定记录。
+    A split batch can settle one leased event while its siblings are still running.
+    Approval responses have their own event IDs, so use the saved run's original IDs.
     """
-    return (
-        f"NOT EXISTS (SELECT 1 FROM run_states WHERE run_states.run_id = {table}.{column})"
-        f" AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'dream:pending:' || {table}.{column})"
-    )
+    return f"""
+        NOT EXISTS (SELECT 1 FROM run_states WHERE run_id = {run_id})
+        AND NOT EXISTS (SELECT 1 FROM kv WHERE key = 'dream:pending:' || {run_id})
+        AND NOT EXISTS (
+            SELECT 1 FROM runs AS r WHERE r.id = {run_id} AND (
+                r.status IN ('running', 'awaiting_approval')
+                OR EXISTS (
+                    SELECT 1 FROM json_each(CASE WHEN json_valid(r.event_ids) THEN r.event_ids END) AS original
+                    WHERE typeof(original.key) = 'integer' AND original.type = 'integer' AND (
+                        EXISTS (SELECT 1 FROM events AS e WHERE e.id = original.value
+                                AND e.session_key = r.session_key AND e.done_at IS NULL
+                                AND e.status IN ('pending', 'leased'))
+                        OR (r.session_key, original.value) IN (
+                            SELECT s.session_key, item.value
+                            FROM run_states AS s JOIN runs AS saved ON saved.id = s.run_id
+                            JOIN json_each(CASE WHEN json_valid(saved.event_ids) THEN saved.event_ids END) AS item
+                            WHERE s.session_key = saved.session_key
+                              AND typeof(item.key) = 'integer' AND item.type = 'integer'
+                        )
+                    )
+                )
+            )
+        )"""
 
 
 RULES: tuple[Rule, ...] = (
@@ -115,7 +136,7 @@ RULES: tuple[Rule, ...] = (
         "approvals",
         "records",
         "COALESCE(decided_at, expires_at)",
-        f"status != 'pending' AND {_never_suspended('run_id', 'approvals')}",
+        f"status != 'pending' AND {_settled('approvals.run_id')}",
         "approval requests that were answered",
     ),
     Rule(
@@ -147,11 +168,18 @@ RULES: tuple[Rule, ...] = (
         "runs",
         "runs",
         "COALESCE(finished_at, started_at)",
-        f"status IN ('completed', 'silent', 'failed', 'cancelled') AND {_never_suspended('id', 'runs')}",
+        f"status IN {TERMINAL} AND {_settled('runs.id')}",
         "runs that finished",
     ),
     Rule("spend", "spend", "runs", "at", "1", "speech-to-text charges"),
-    Rule("usage_events", "usage_events", "runs", "at", "1", "model usage at the time it happened"),
+    Rule(
+        "usage_events",
+        "usage_events",
+        "runs",
+        "at",
+        _settled("usage_events.run_id"),
+        "model usage at the time it happened",
+    ),
     Rule(
         "ingress_receipts",
         "ingress_receipts",
@@ -160,7 +188,7 @@ RULES: tuple[Rule, ...] = (
         "state IN ('done', 'rejected', 'uncertain')",
         "completed voice-message receipts",
     ),
-    Rule("audit", "audit", "audit", "ts", "1", "tool call records"),
+    Rule("audit", "audit", "audit", "ts", _settled("audit.run_id"), "tool call records"),
     Rule(
         "memory_history",
         "memory_versions",
@@ -307,6 +335,10 @@ class Janitor:
                         f"DELETE FROM {rule.table} WHERE rowid IN ({marks}) AND {where}",
                         (*batch, cutoff),
                     )
+                    if rule.table == "audit" and cur.rowcount:
+                        from personal_agent.security.audit import remove_detached_bindings
+
+                        remove_detached_bindings(self.db, batch)
                 removed[rule.name] += cur.rowcount
                 time.sleep(PAUSE_S)
             if len(picked) < PASS_ROWS:

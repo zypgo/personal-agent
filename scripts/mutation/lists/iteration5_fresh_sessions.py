@@ -78,8 +78,8 @@ M = [
     (
         "ru new: retry wipes its own work",
         RU,
-        "        if (\n            len(fresh) == len(batch.events)\n            and self.starts_new_session(batch)",
-        "        if (\n            self.starts_new_session(batch)",
+        "len(fresh) == len(batch.events)\n            and self.starts_new_session(ctx.lease or batch)",
+        "self.starts_new_session(ctx.lease or batch)",
         TF,
     ),
     (
@@ -92,15 +92,15 @@ M = [
     (
         "ru new: blank still marked",
         RU,
-        "            and not app.sessions.is_blank(key)\n        ):\n            app.sessions.clear(key)",
-        "        ):\n            app.sessions.clear(key)",
+        "and not app.sessions.is_blank(key)",
+        "and True",
         TF,
     ),
     (
         "ru new: never cleared",
         RU,
-        "            app.sessions.clear(key)\n            app.cache_watch.forget(key)\n        elif len(fresh) == len(batch.events):",
-        "            pass\n            app.cache_watch.forget(key)\n        elif len(fresh) == len(batch.events):",
+        "app.sessions.clear(key, generation=ctx.session_generation)",
+        "pass",
         TF,
     ),
     (

@@ -21,10 +21,12 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from personal_agent.config import Config
+from personal_agent.harness.runctx import Origin, RunContext
 
 SCRIPT = str(Path(__file__).parent / "mcp_fixture_server.py")
 
@@ -71,7 +73,9 @@ async def real(make_app, monkeypatch):
 
 
 async def call(app, tool: str, **args) -> str:
-    return await app.mcp._call(None, "fixture", tool, json.dumps(args))
+    rc = RunContext(app, "test-run", "test-chat", "full", Origin("web"))
+    ctx = SimpleNamespace(context=rc, tool_call_id="test-call")
+    return await app.mcp._call(ctx, "fixture", tool, json.dumps(args))
 
 
 def names(app) -> list[str]:
@@ -192,24 +196,48 @@ async def test_what_the_program_writes_to_stderr_goes_to_a_private_log(real):
 
 # ---- a server that changes after the owner reviewed it ---------------------------------------------------
 # ---- 一个在主人审阅之后发生变化的服务器 ----
-async def test_a_server_that_changes_its_tools_after_review_is_caught(real):
+async def test_a_server_that_changes_its_tools_after_review_is_caught(real, tmp_path):
     marker = uuid.uuid4().hex
-    first = real(config(entry(marker)))
-    await first.mcp.prepare()
-    assert "mcp__fixture__echo" in names(first)
-    await first.stop_services()
+    # Keep the exact same command, arguments and environment across a server update.
+    script = tmp_path / "fixture.py"
+    original = await asyncio.to_thread(Path(SCRIPT).read_text, encoding="utf-8")
+    variant = 'os.environ.get("FIXTURE_VARIANT", "1")'
+    assert original.count(variant) == 1
+    await asyncio.to_thread(script.write_text, original.replace(variant, '"1"'), encoding="utf-8")
+    app = real(config(entry(marker, args=[str(script), "--marker", marker])))
+    await app.mcp.prepare()
+    assert "mcp__fixture__echo" in names(app)
+    old_add = app.tools.get("mcp__fixture__add").tool.on_invoke_tool
+    await app.mcp.stop()
 
     # The same program, "updated": a changed description for echo, and a new tool.
     # 同一个程序，“更新”过了：echo 的描述变了，还多了一个新工具。
-    second = real(config(entry(marker, env={"FIXTURE_VARIANT": "2"})))
-    await second.mcp.prepare()
-    # 变了：在审阅之前被扣下
-    assert "mcp__fixture__echo" not in names(second)  # changed: withheld until reviewed
-    # 新的：在审阅之前被扣下
-    assert "mcp__fixture__extra" not in names(second)  # new: withheld until reviewed
-    assert "mcp__fixture__add" in names(second)  # unchanged tools keep working / 没变的工具继续工作
-    [note] = second.mcp.notes()
+    await asyncio.to_thread(script.write_text, original.replace(variant, '"2"'), encoding="utf-8")
+    await app.mcp.prepare()
+    assert "mcp__fixture__echo" not in names(app)
+    assert "mcp__fixture__extra" not in names(app)
+    assert "mcp__fixture__add" in names(app)
+    rc = RunContext(app, "test-run", "test-chat", "full", Origin("web"))
+    ctx = SimpleNamespace(context=rc, tool_call_id="old-add")
+    assert (await old_add(ctx, '{"a":2,"b":3}')).effect_state == "not_started"
+    assert "5" in await call(app, "add", a=2, b=3)
+    [note] = app.mcp.notes()
     assert "new or changed" in note
+
+
+async def test_changed_stdio_environment_requires_review_before_starting(real):
+    marker = uuid.uuid4().hex
+    first = real(config(entry(marker)))
+    await first.mcp.prepare()
+    assert "mcp__fixture__add" in names(first)
+    await first.stop_services()
+
+    changed = real(config(entry(marker, env={"FIXTURE_VARIANT": "2"})))
+    await changed.mcp.prepare()
+    assert not names(changed)
+    state = changed.mcp.state_of("fixture")
+    assert state.status == "review" and state.conn is None
+    assert changed.mcp.summaries()[0].reviewed_tools == 0
 
 
 # ---- streamable HTTP --------------------------------------------------------------------------------------

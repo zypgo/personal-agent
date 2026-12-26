@@ -25,16 +25,19 @@ import dataclasses
 import logging
 import os
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from agents import FunctionTool, RunContextWrapper
 from agents.tool_context import ToolContext
 
+from personal_agent.collaboration.models import AccessDenied
 from personal_agent.core.budget import BudgetExceeded
 from personal_agent.core.sessions import INTERRUPTED_RESULT
+from personal_agent.db import loads
 from personal_agent.harness.runctx import RunContext
 from personal_agent.parsing import loads_json
-from personal_agent.security.audit import safe_args
+from personal_agent.security.audit import ToolRecovery, bind_call, safe_args
 from personal_agent.security.policy import Decision, ToolCall, Verdict
 from personal_agent.security.redact import known_secret_values, redact
 from personal_agent.security.sanitize import clipped, one_line, scrub_surrogates, strip_invisible
@@ -53,18 +56,22 @@ SUMMARY_CHARS = 1200
 """The most of one request the owner is shown. A call that is longer says so, in its last words."""
 
 
-def parse_args(raw: Any) -> dict[str, Any]:
-    """Tool arguments as a dict; anything unparseable becomes {} (the tool reports the error).
-
-    工具的参数，转成 dict；任何解析不了的都变成 {}（由工具来报告这个错误）。
-    """
+def _argument_object(raw: Any) -> dict[str, Any] | None:
     if isinstance(raw, dict):
         return raw
     try:
-        data = loads_json(raw or "{}")
+        data = loads_json(raw)
     except (TypeError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def parse_args(raw: Any) -> dict[str, Any]:
+    """Best-effort display arguments. Execution requires an actual JSON object.
+
+    展示时解析失败可退回空字典。执行必须取得真实的 JSON 对象。
+    """
+    return _argument_object(raw) or {}
 
 
 def summarize(tool: ToolDef | None, args: dict[str, Any]) -> str:
@@ -93,6 +100,11 @@ class ToolGuard:
     def __init__(self, app: App) -> None:
         self.app = app
 
+    def _authorize(self, rc: RunContext) -> None:
+        if rc.app is not self.app:
+            raise AccessDenied("Tool access is unavailable.")
+        rc.require_authorized()
+
     # ---- what the model is offered -------------------------------------------------------
     # ---- 提供给模型什么 ----
     def offered(self, tool: ToolDef, profile: str) -> bool:
@@ -114,9 +126,17 @@ class ToolGuard:
             wrapper: RunContextWrapper[RunContext], args: dict[str, Any], call_id: str
         ) -> bool:
             rc = wrapper.context
+            guard._authorize(rc)
+            if rc.tool_verify_reason or not isinstance(args, dict):
+                return False
             if guard.app.approvals.is_approved(rc.run_id, call_id):
                 return False
-            decision = await guard.decide(tool, args or {}, rc, call_id)
+            if tool.may_write(rc, args) and guard.app.audit.before_call(
+                rc, call_id, tool.name, bind_call(rc, tool, args)
+            ):
+                # Invocation handles reuse/verification. Do not open a second approval.
+                return False
+            decision = await guard.decide(tool, args, rc, call_id)
             return decision.verdict is Verdict.ASK
 
         async def invoke(tool_context: ToolContext[RunContext], raw_args: str) -> Any:
@@ -143,12 +163,13 @@ class ToolGuard:
 
         策略对一次调用的决定（每个调用 id 只做一次，并且会审计）。
         """
-        rc.require_authorized()
+        self._authorize(rc)
         cached = rc.decisions.get(call_id)
         if cached is not None:
             return cached
         app = self.app
         call = self._call(tool, args, rc)
+        binding = bind_call(rc, tool, args)
         problem = tool.problem_with(rc, args)
         if floor := tool.floor_of(rc, args):
             decision = Decision(Verdict.DENY, "floor", floor)
@@ -180,6 +201,7 @@ class ToolGuard:
                 else None
             ),
             tainted=rc.tainted,
+            binding=binding,
         )
         return decision
 
@@ -219,39 +241,140 @@ class ToolGuard:
         原因。决定、拒绝或运行；这里不会发生别的事。
         """
         rc: RunContext = tool_context.context
-        rc.require_authorized()
+        self._authorize(rc)
         call_id = tool_context.tool_call_id
-        args = parse_args(raw_args)
-
-        if self.app.approvals.is_approved(rc.run_id, call_id):
-            # An approved action runs at most once. If a crash interrupted an earlier attempt to
-            # resume this run, its effect is unknown: say so instead of doing it a second time.
-            # 一个被批准的操作最多运行一次。如果一次崩溃打断了更早的那次尝试，让这次运行得以恢复，那
-            # 么它的效果是未知的：要说明这一点，而不是再做一遍。
-            if self.app.audit.outcome_of(rc.run_id, call_id) not in (None, "pending"):
-                return INTERRUPTED_RESULT
-            decision = self._after_approval(tool, args, rc)
-        else:
+        if not call_id or tool_context.tool_name != tool.name:
+            rc.latch_verification("binding_changed")
+            return INTERRUPTED_RESULT
+        if rc.tool_verify_reason:
+            return INTERRUPTED_RESULT
+        args = _argument_object(raw_args)
+        if args is None:
+            # A corrupt approval snapshot must not acquire the authority of a
+            # previously approved call with empty arguments.
+            with self.app.db.tx():
+                self.app.audit.record(
+                    run_id=rc.run_id,
+                    session_key=rc.session_key,
+                    call_id=call_id,
+                    tool=tool.name,
+                    category=tool.category.value,
+                    verdict="deny",
+                    layer="invalid",
+                    reason="invalid arguments",
+                    args={},
+                    outcome="invalid",
+                    tainted=rc.tainted,
+                )
+                self.app.audit.set_outcome(rc.run_id, call_id, "invalid")
+            return "Error: tool arguments must be a JSON object."
+        binding = bind_call(rc, tool, args)
+        approved = self.app.approvals.is_approved(rc.run_id, call_id)
+        if binding["write"] or approved:
+            existing = self.app.audit.before_call(
+                rc, call_id, tool.name, binding, approved=approved
+            )
+            if existing and existing.state != "not_started":
+                return self._recovered(tool, args, rc, call_id, existing)
+        if not approved:
             decision = await self.decide(tool, args, rc, call_id)
-
-        if decision.verdict is not Verdict.ALLOW:
-            return self._refusal(decision, rc, call_id)
+            if decision.verdict is not Verdict.ALLOW:
+                return self._refusal(decision, rc, call_id)
         # 远程的策略审阅，可能比执行者的授权存在得更久。
         rc.require_authorized()  # A remote policy review may have outlived the actor's grant.
-        return await self._run(tool, original, tool_context, raw_args, args)
+        decision = self._recheck(tool, args, rc, call_id, approved=approved)
+        if decision.verdict is not Verdict.ALLOW:
+            return self._refusal(decision, rc, call_id)
+        try:
+            return await self._run(tool, original, tool_context, raw_args, args, approved=approved)
+        except (Exception, asyncio.CancelledError):
+            # A failure while cleaning or persisting a successful result is just
+            # as ambiguous as a transport failure. Keep the first cause.
+            if binding["write"] and not rc.tool_verify_reason:
+                try:
+                    rc.latch_verification("effect_unknown")
+                except Exception:
+                    # Keep the original exception, especially cancellation or lease loss.
+                    # The committed claim remains evidence if storage failed.
+                    log.warning("Unable to record the tool verification stop.")
+            raise
 
-    def _after_approval(self, tool: ToolDef, args: dict[str, Any], rc: RunContext) -> Decision:
-        """The owner said yes. Hard rules still win: neither a safety floor nor a deny rule added
-        since the question was asked can be bypassed.
+    def _recovered(
+        self, tool: ToolDef, args: dict[str, Any], rc: RunContext, call_id: str, found: ToolRecovery
+    ) -> str:
+        rc.require_authorized()
+        if found.state == "verify":
+            rc.latch_verification(found.reason_code)
+            return INTERRUPTED_RESULT
+        if found.state == "not_started":
+            return NOT_APPROVED_TEXT
+        if (
+            not self.offered(tool, rc.profile)
+            or self._recheck(tool, args, rc, call_id, approved=True).verdict is Verdict.DENY
+        ):
+            return NOT_APPROVED_TEXT
+        if found.tainted:
+            rc.taint("recovered untrusted tool output")
+        proposal = None
+        if tool.name == "delegate_agents" and found.receipt_ref:
+            from personal_agent.tools.agents import delegate_receipt
 
-        主人说了可以。硬性规则仍然优先：不管是安全底线，还是提问之后新增的 deny 规则，都不能被绕过。
-        """
+            proposal = delegate_receipt(rc, found.receipt_ref)
+            if proposal is None:
+                rc.latch_verification("receipt_lost")
+                return INTERRUPTED_RESULT
+        if (found.run_id, found.call_id) != (rc.run_id, call_id):
+            # A new model call may point back to an earlier operation. Keep the
+            # original output in its own exchange and report only a reference.
+            self.app.audit.record(
+                run_id=rc.run_id,
+                session_key=rc.session_key,
+                call_id=call_id,
+                tool=tool.name,
+                category=tool.category_of(rc, args).value,
+                verdict="allow",
+                layer="recovery",
+                reason="existing receipt",
+                args={},
+                outcome="reused",
+                tainted=rc.tainted,
+                binding=bind_call(rc, tool, args),
+            )
+        elif found.result_id is not None:
+            item = self.app.db.scalar(
+                """SELECT item FROM session_events
+                   WHERE id = ? AND session_key = ? AND run_id = ? AND kind = 'item'""",
+                (found.result_id, rc.session_key, rc.run_id),
+            )
+            original = loads(item, {})
+            if isinstance(original.get("output"), str) and original.get("call_id") == call_id:
+                rc.require_authorized()
+                return self._clean(original["output"])
+        if proposal is not None:
+            rc.require_authorized()
+            return self._clean(proposal)
+        where = ""
+        if found.result_id is not None and self.app.audit.can_read_result(rc, found.result_id):
+            where = f" (result_id={found.result_id})"
+        return f"An earlier call has a recorded receipt{where}. Nothing was sent again. Check its status before assuming completion."
+
+    def _recheck(
+        self, tool: ToolDef, args: dict[str, Any], rc: RunContext, call_id: str, *, approved: bool
+    ) -> Decision:
+        """A prior review cannot bypass a changed definition, floor, policy or trust level."""
+        if self.app.tools.get(tool.name) is not tool:
+            return Decision(Verdict.DENY, "definition", "the tool definition changed")
         base = self.app.policy.evaluate(self._call(tool, args, rc))
         if floor := tool.floor_of(rc, args):
             return Decision(Verdict.DENY, "floor", floor)
         if base.verdict is Verdict.DENY:
             return base
-        return Decision(Verdict.ALLOW, "approval", "approved by the owner")
+        if approved:
+            return Decision(Verdict.ALLOW, "approval", "approved by the owner")
+        cached = rc.decisions.get(call_id)
+        if base.verdict is Verdict.REVIEW and cached and cached.layer == "guardian":
+            return cached
+        return base
 
     def _refusal(self, decision: Decision, rc: RunContext, call_id: str) -> str:
         """The text for a call that is not going to run, with that recorded.
@@ -274,20 +397,60 @@ class ToolGuard:
         tool_context: ToolContext[RunContext],
         raw_args: str,
         args: dict[str, Any],
+        *,
+        approved: bool,
     ) -> Any:
         app = self.app
         rc: RunContext = tool_context.context
         call_id = tool_context.tool_call_id
         started = time.monotonic()
         outcome = "ok"
-        # 持久的标记：它可能已经开始了
-        app.audit.set_outcome(rc.run_id, call_id, "running")  # durable marker: it may have started
+        binding = bind_call(rc, tool, args)
+        claim = uuid.uuid4().hex
+        committed = False
+
+        def claimed() -> None:
+            nonlocal committed
+            committed = True
+
+        with app.db.tx():
+            rc.require_authorized()
+            if rc.tool_verify_reason:
+                return INTERRUPTED_RESULT
+            existing = app.audit.before_call(
+                rc, call_id, tool.name, binding, claim=claim, approved=approved
+            )
+            if existing is not None:
+                return self._recovered(tool, args, rc, call_id, existing)
+            app.db.after_commit(claimed)
+        if not committed:
+            # A surrounding transaction would allow the durable marker to roll back.
+            raise RuntimeError("A tool cannot run inside a transaction.")
         limit = tool.timeout_of(app, args) or app.config.runtime.tool_timeout_s
 
         async def authorized_call() -> Any:
             # wait_for schedules a separate task. Recheck when that task actually starts.
             # wait_for 会另外安排一个任务。在那个任务真正开始时，再检查一遍。
             rc.require_authorized()
+            if rc.tool_verify_reason:
+                return ToolResult(INTERRUPTED_RESULT, error=True, effect_state="not_started")
+            decision = self._recheck(tool, args, rc, call_id, approved=approved)
+            if decision.verdict is not Verdict.ALLOW:
+                return ToolResult(
+                    DENIED_TEXT.format(reason=decision.reason),
+                    error=True,
+                    effect_state="not_started",
+                )
+            if reason := tool.unavailable(app):
+                return ToolResult(f"Error: {reason}", error=True, effect_state="not_started")
+            if tool.write_intent is not None and bind_call(rc, tool, args) != binding:
+                rc.latch_verification("binding_changed")
+                return ToolResult(INTERRUPTED_RESULT, error=True, effect_state="not_started")
+            if problem := app.audit.start_problem(rc, call_id, tool.name, claim, approved=approved):
+                if problem == "expired":
+                    return ToolResult(NOT_APPROVED_TEXT, error=True, effect_state="not_started")
+                rc.latch_verification(problem)
+                return ToolResult(INTERRUPTED_RESULT, error=True, effect_state="not_started")
             return await original.on_invoke_tool(tool_context, raw_args)
 
         try:
@@ -298,35 +461,72 @@ class ToolGuard:
                 f"Error: {tool.name} did not finish within {limit:.0f} seconds. It may have partly "
                 "run; check the current state before trying again."
             )
-        except Exception:
-            app.audit.set_outcome(
-                rc.run_id, call_id, "error", int((time.monotonic() - started) * 1000)
-            )
+        except (Exception, asyncio.CancelledError) as exc:
+            try:
+                app.audit.finish_call(
+                    rc.run_id,
+                    call_id,
+                    "interrupted" if isinstance(exc, asyncio.CancelledError) else "error",
+                    int((time.monotonic() - started) * 1000),
+                    claim=claim,
+                    effect_state="unknown",
+                )
+            except Exception:
+                # Leave the durable running marker for recovery. Never replace a
+                # cancellation with a storage exception or log private arguments.
+                log.warning("Unable to record the interrupted tool outcome.")
             raise
 
-        if isinstance(result, ToolResult):
+        info = result if isinstance(result, ToolResult) else None
+        clipped_output = False
+        if info is not None:
             # Outcome and provenance are independent: a remote protocol error may contain just
             # as much outside text as a successful response, and must not bypass the taint gate.
             # 结果和来源是互相独立的：一个远程的协议错误，可能含有和一次成功的响应同样多的外部文本，
             # 不能绕过污点关卡。
-            untrusted = result.untrusted
-            if result.error and outcome == "ok":
+            untrusted = info.untrusted
+            if info.error and outcome == "ok":
                 outcome = "error"
-            result = self._clean(result)
         else:
-            if isinstance(result, str):
-                result = self._clean(result)
-                if result.startswith("Error") and outcome == "ok":
-                    outcome = "error"
-            untrusted = tool.taints and outcome == "ok"
+            untrusted = tool.taints
+        if isinstance(result, str):
+            result, clipped_output = self._clean_with_limit(result)
+            if info is None and result.startswith("Error") and outcome == "ok":
+                outcome = "error"
+        effect = info.effect_state if info is not None else None
+        if binding["write"] and outcome == "error" and effect is None:
+            effect = "unknown"
+        settled = app.audit.finish_call(
+            rc.run_id,
+            call_id,
+            outcome,
+            int((time.monotonic() - started) * 1000),
+            claim=claim,
+            output=result,
+            untrusted=untrusted,
+            effect_state=effect,
+            receipt_ref=info.receipt_ref if info is not None else None,
+            source_state=info.source_state if info is not None else "unknown",
+            clipped_output=clipped_output,
+            exit_code=info.exit_code if info is not None else None,
+        )
+        rc.require_authorized()
+        if not settled:
+            rc.latch_verification("receipt_lost")
+            return INTERRUPTED_RESULT
+        if binding["write"] and (outcome == "timeout" or effect == "unknown"):
+            rc.latch_verification("effect_unknown")
         if untrusted:
             rc.taint(f"tool:{tool.name}")
-        app.audit.set_outcome(rc.run_id, call_id, outcome, int((time.monotonic() - started) * 1000))
         return result
 
     def _clean(self, text: str) -> str:
+        return self._clean_with_limit(text)[0]
+
+    def _clean_with_limit(self, text: str) -> tuple[str, bool]:
         text = redact(scrub_surrogates(text), known_secret_values(os.environ))
         cap = self.app.config.runtime.tool_output_chars
         if len(text) > cap:
-            text = f"{text[:cap]}\n[... {len(text) - cap} more characters omitted]"
-        return text
+            keep = max(0, cap - len(f"\n[... {len(text)} more characters omitted]"))
+            return f"{text[:keep]}\n[... {len(text) - keep} more characters omitted]", True
+        return text, False

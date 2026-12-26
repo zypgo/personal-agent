@@ -211,6 +211,13 @@ async def vault_write_tool(
     rev: str = "",
 ) -> str:
     rc = ctx.context
+    saving = False
+
+    def before_save(_old: str | None, _new: str) -> None:
+        nonlocal saving
+        rc.require_authorized()
+        saving = True
+
     try:
         vault = _vault(rc)
         if rc.profile == DREAM and mode == "create":
@@ -227,12 +234,15 @@ async def vault_write_tool(
             run_id=rc.run_id,
             rev=rev.strip() or None,
             heading=heading.strip(),
+            before_save=before_save,
             # A run that has read outside words writes notes that say so.
             # 读过外部的话的运行，写出的笔记会说明这一点。
             origin="tainted" if rc.tainted else None,
         )
     except (VaultError, OSError) as exc:
-        return _failure(exc)
+        return ToolResult(
+            _failure(exc), error=True, effect_state="unknown" if saving else "not_started"
+        )
     rc.app.live.publish({"type": "vault_changed", "path": written.path})
     said = [
         "Saved "
@@ -269,6 +279,7 @@ def register_vault(registry: ToolRegistry) -> None:
                 name=name,
                 tool=tool,
                 category=category,
+                effect="read_only",
                 profiles=PROFILES,
                 available=_available,
                 detail=lambda a: str(a.get("path") or a.get("query") or ""),

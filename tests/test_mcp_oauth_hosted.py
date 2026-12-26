@@ -31,7 +31,8 @@ from pydantic import AnyHttpUrl, AnyUrl
 from oauth_flow import cloud, config, restart, say_it_ran_out, sign_in, stored
 from oauth_server import MachineAuthority, free_port, made_up, serving, serving_machine
 from personal_agent.plugins import mcp_auth
-from personal_agent.plugins.mcp_conn import McpStartError, describe_error
+from personal_agent.plugins.mcp_conn import McpOperationError, McpStartError, describe_error
+from test_v4_remote_auth import reviewed_whoami
 
 UNIQUE_SECRET = made_up("unique", "secret", "5d2c")
 BOUND_SECRET = made_up("unique", "secret", "9b7e")
@@ -194,7 +195,8 @@ async def test_a_server_that_leads_elsewhere_than_the_named_authorization_server
             )
 
         said = describe_error(caught.value, 30)
-        assert f"does not list {elsewhere}" in said and "nothing was sent" in said
+        assert said == "configured authorization server not advertised"
+        assert elsewhere not in said and served.issuer not in said
         # Not even a registration reached the server the MCP server pointed to.
         # 连一次注册都没有发到 MCP 服务器所指的那个服务器。
         assert shown == [] and served.authority.registrations == 0
@@ -225,7 +227,9 @@ async def test_a_sign_in_that_names_its_server_stops_where_there_is_nothing_to_c
             url=mcp,
             storage=mcp_auth.FileTokenStorage(tmp_path / "cloud.json"),
             port=33418,
-            interactive=mcp_auth.Interactive(show=shown.append, callback=Browser()),
+            interactive=mcp_auth.Interactive(
+                show=shown.append, callback=Browser(), open_browser=False
+            ),
         )
         # A client already registered, and no metadata found for the authorization server: the
         # place the SDK falls back to is the MCP server's own origin.
@@ -302,7 +306,7 @@ def test_a_secret_is_only_ever_sent_to_metadata_that_belongs_to_the_named_server
     mcp_auth._require_pinned(context(metadata("https://other.example.com")), None)  # no name
 
     other = context(metadata("https://auth.attacker.example"))
-    with pytest.raises(OAuthFlowError, match=r"not https://auth\.example\.com; nothing was sent"):
+    with pytest.raises(OAuthFlowError, match=r"^authorization server issuer mismatch$"):
         mcp_auth._require_pinned(other, pinned)
     assert other.oauth_metadata is None  # what the wrong server said is not kept
 
@@ -648,7 +652,7 @@ async def test_a_person_pasting_back_may_take_much_longer_than_a_connection_is_g
         (lambda a: a.replace("state=", "state=x"), "State parameter mismatch"),
         (
             lambda a: a.split("?")[0] + "?error=access_denied&error_description=No",
-            "provider refused: No",
+            "the provider refused authorization",
         ),
         (lambda a: a.split("?")[0], "no `code=`"),
         (lambda a: "", "nothing was pasted"),
@@ -716,8 +720,11 @@ def test_the_answer_of_a_browser_is_read_from_the_address_or_from_its_query(text
             "https://auth.example.com/authorize?client_id=c&state=s",
             "no `code=`",
         ),  # the wrong address
-        ("http://127.0.0.1:33418/callback?error=access_denied", "provider refused: access_denied"),
-        ("error=server_error&error_description=Try+later", "provider refused: Try later"),
+        (
+            "http://127.0.0.1:33418/callback?error=access_denied",
+            "^the provider refused authorization$",
+        ),
+        ("error=server_error&error_description=Try+later", "^the provider refused authorization$"),
     ],
 )
 def test_a_paste_that_is_not_an_answer_says_what_is_missing(text, why):
@@ -725,10 +732,10 @@ def test_a_paste_that_is_not_an_answer_says_what_is_missing(text, why):
         mcp_auth.parse_callback_text(text)
 
 
-def test_what_the_provider_wrote_is_cut_down_in_a_pasted_refusal_too():
+def test_a_pasted_refusal_hides_the_remote_description():
     with pytest.raises(OAuthFlowError) as caught:
         mcp_auth.parse_callback_text(f"?error=x&error_description={'z' * 2000}")
-    assert len(str(caught.value)) < 300
+    assert str(caught.value) == "the provider refused authorization"
 
 
 async def test_a_paste_nobody_makes_gives_up_and_lets_the_thread_end():
@@ -878,7 +885,7 @@ async def test_an_agent_that_signs_in_as_itself_connects_with_no_one_there(apps,
         assert machine.proofs == ["client_secret_basic"]
         conn = state.conn
         assert conn is not None
-        result = await conn.call_tool("whoami", {}, limit_s=10)
+        result = await reviewed_whoami(app)
         assert result.content[0].text == "agent-1|mcp"  # type: ignore[union-attr]
 
 
@@ -974,9 +981,7 @@ async def test_an_agent_keeps_its_token_across_a_restart_and_asks_for_a_new_one_
         assert stored(app)["tokens"]["access_token"] in machine.tokens
 
 
-async def test_a_token_the_server_revoked_in_the_middle_of_a_run_is_replaced_by_the_agent_itself(
-    apps, monkeypatch
-):
+async def test_replacing_a_revoked_token_still_requires_a_new_tool_call(apps, monkeypatch):
     machine = MachineAuthority()
     monkeypatch.setenv("AGENT_SECRET", machine.secret)
     async with serving_machine(machine) as served:
@@ -986,7 +991,10 @@ async def test_a_token_the_server_revoked_in_the_middle_of_a_run_is_replaced_by_
 
         conn = app.mcp.state_of("cloud").conn
         assert conn is not None
-        result = await conn.call_tool("whoami", {}, limit_s=10)
+        with pytest.raises(McpOperationError, match=r"^unavailable$"):
+            await reviewed_whoami(app)
+        assert len(machine.proofs) == 2
+        result = await reviewed_whoami(app)
 
         assert result.content[0].text == "agent-1|mcp"  # type: ignore[union-attr]
         assert len(machine.proofs) == 2  # a second token, with no one asked
@@ -1007,7 +1015,7 @@ async def test_an_agent_is_not_sent_to_another_authorization_server_than_the_one
         state = app.mcp.state_of("cloud")
         assert state.status == "failed"
         assert machine.proofs == [] and machine.rejected == 0  # the secret never left
-        assert "nothing was sent" in state.error or "elsewhere" in state.error
+        assert state.error == "configured authorization server not advertised"
 
 
 @pytest.mark.parametrize(
@@ -1217,7 +1225,7 @@ async def test_a_provider_that_reads_client_documents_is_not_asked_to_register_t
         await app.mcp.prepare()
         conn = app.mcp.state_of("cloud").conn
         assert conn is not None
-        result = await conn.call_tool("whoami", {}, limit_s=10)
+        result = await reviewed_whoami(app)
         assert result.content[0].text == f"{DOCUMENT}|mcp"  # type: ignore[union-attr]
 
 
@@ -1248,5 +1256,5 @@ async def test_a_client_the_owner_named_is_used_even_when_a_document_is_configur
         assert served.authority.registrations == 0
         conn = app.mcp.state_of("cloud").conn
         assert conn is not None
-        result = await conn.call_tool("whoami", {}, limit_s=10)
+        result = await reviewed_whoami(app)
         assert result.content[0].text == "owner-app|mcp"  # type: ignore[union-attr]

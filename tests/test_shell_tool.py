@@ -108,7 +108,7 @@ async def test_the_command_runs_in_the_sandbox_and_the_model_sees_exit_code_and_
 
 
 async def test_a_timeout_is_clamped_to_the_configured_maximum(make_app):
-    box = FakeSandbox()
+    box = FakeSandbox(ExecResult(0), ExecResult(0), ExecResult(0))
     config = Config(
         policy=PolicyConfig(allow=["shell"]),
         sandbox=SandboxConfig(default_timeout_s=30, max_timeout_s=100),
@@ -220,7 +220,7 @@ async def test_a_deny_rule_for_a_command_stops_it_wherever_in_the_line_it_stands
 
 
 async def test_a_deny_rule_does_not_stop_commands_that_only_look_a_little_like_it(make_app):
-    box = FakeSandbox()
+    box = FakeSandbox(ExecResult(0), ExecResult(0))
     model = ScriptedModel([[sh("ls build"), sh("echo hello", "c2")], [assistant_message("ok")]])
     app = make_app(
         model,
@@ -350,7 +350,15 @@ async def test_shell_and_file_tools_share_the_sandboxed_workspace(make_app, tmp_
     )
     app = make_app(model, config=policy(allow=["shell", "read_file"]))
     app.sandbox = SandboxProvider(app.paths, app.config.sandbox)
-    [result] = await run(app)
+    [first] = await run(app)
+    assert first.outcome.status == "awaiting_approval"
+    assert set(outputs(app)) == {"c1", "c2"} and not exists(escape)
+    reviews = app.approvals.pending()
+    assert {p.call_id for p in reviews} == {"c3", "c4"}
+    assert {r.call_id for r in app.audit.recent() if r.layer == "taint"} == {"c3", "c4"}
+    for review in reviews:
+        app.approvals.decide(review.id, True, by="owner")
+    [result] = await drain(app)
 
     got = outputs(app)
     assert result.outcome.status == "completed"

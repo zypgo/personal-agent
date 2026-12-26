@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -49,15 +49,23 @@ from personal_agent.core.approvals import (
     SUPERSEDED_MESSAGE,
     UNAVAILABLE_MESSAGE,
     PendingCall,
+    SavedRun,
     request_text,
 )
 from personal_agent.core.budget import BudgetExceeded
 from personal_agent.core.events import Batch, Event, Kind, Trust
-from personal_agent.core.sessions import SdkSession
+from personal_agent.core.sessions import SdkSession, SessionChanged
 from personal_agent.harness.cachewatch import SUMMARY
 from personal_agent.harness.compaction import Compactor
 from personal_agent.harness.dreaming import Dreamer
-from personal_agent.harness.errors import PreferencesProblem, RunTimedOut, classify
+from personal_agent.harness.errors import (
+    PreferencesProblem,
+    RunFailure,
+    RunTimedOut,
+    ToolVerificationRequired,
+    VerificationPending,
+    classify,
+)
 from personal_agent.harness.instructions import (
     Prompt,
     context_block,
@@ -68,6 +76,8 @@ from personal_agent.harness.instructions import (
 )
 from personal_agent.harness.layers import (
     CLASSIC,
+    ContextTooLarge,
+    Recall,
     RunLayout,
     choose_layout,
     rejected_breakpoints,
@@ -76,10 +86,12 @@ from personal_agent.harness.memoryview import View
 from personal_agent.harness.models import (
     cache_key_for,
     model_settings,
+    recall_model,
     shares_prompt_cache,
     wire_service_tier,
 )
 from personal_agent.harness.pricing import cost_usd
+from personal_agent.harness.recall import recall_for
 from personal_agent.harness.runctx import Origin, RunContext
 from personal_agent.harness.streaming import consume_stream
 from personal_agent.memory.store import PreferencesUnavailable
@@ -91,6 +103,7 @@ from personal_agent.tools.web import hosted_tools, record_hosted_search
 
 if TYPE_CHECKING:
     from personal_agent.app import App
+    from personal_agent.security.audit import ToolRecovery
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +123,18 @@ class RunOutcome:
     final_text: str = ""
     queued_message_ids: list[int] = field(default_factory=list)
     error: str | None = None
+
+
+def _require_progress(ctx: RunContext) -> None:
+    """A separate context may have stopped this run while a tool was returning."""
+    if ctx.tool_verify_reason is None:
+        # verification_stop checks the lease and authority before the indexed read.
+        # Only cache a stop. A previous negative lookup cannot authorize a later step.
+        ctx.tool_verify_reason = ctx.app.audit.verification_stop(ctx)
+    else:
+        ctx.require_authorized()
+    if ctx.tool_verify_reason is not None:
+        raise ToolVerificationRequired
 
 
 class RunAccounting(RunHooks[RunContext]):
@@ -143,9 +168,11 @@ class RunAccounting(RunHooks[RunContext]):
         input_items: list[TResponseInputItem],
     ) -> None:
         ctx = context.context
-        ctx.require_authorized()
+        _require_progress(ctx)
         # 会抛出 BudgetExceeded
         self.app.budget.check_run(ctx.run_id, ctx.cost_cap_usd)  # raises BudgetExceeded
+        if self.layout is not None:
+            self.layout.confirm_input(input_items)
 
     async def on_llm_end(
         self,
@@ -163,6 +190,13 @@ class RunAccounting(RunHooks[RunContext]):
         )
         run_id = context.context.run_id
         record_hosted_search(self.app, context.context, response)
+        try:
+            context.context.require_authorized()
+        except (AccessDenied, SessionChanged, asyncio.CancelledError):
+            # Bill the response against the old run without observing the new context.
+            authorized = False
+        else:
+            authorized = True
         note = (
             self.layout.note(
                 input_tokens=usage.input_tokens,
@@ -170,7 +204,7 @@ class RunAccounting(RunHooks[RunContext]):
                 written=written,
                 written_12h=written_12h,
             )
-            if self.layout is not None
+            if self.layout is not None and authorized
             else None
         )
         self.app.runs.add_usage(
@@ -194,12 +228,22 @@ class RunAccounting(RunHooks[RunContext]):
             cache=note,
             tier=self.tier,
         )
+        context.context.require_authorized()
+        if authorized and self.layout is not None:
+            self.layout.request_succeeded()
 
     async def on_tool_start(
         self, context: RunContextWrapper[RunContext], agent: Agent[RunContext], tool: Tool
     ) -> None:
+        context.context.require_authorized()
         self.app.runs.add_tool_call(context.context.run_id)
-        self.app.live.tool_started(str(getattr(tool, "name", "")))
+        name = str(getattr(tool, "name", ""))
+        definition = self.app.tools.get(name)
+        if definition is not None:
+            source = definition.source
+            self.app.live.tool_started(
+                "mcp" if source == "mcp" or source.startswith("mcp:") else name
+            )
 
 
 def _tier_of(agent: Agent[RunContext]) -> str:
@@ -349,13 +393,15 @@ class Harness:
     # ---- entry point -------------------------------------------------------------------
     # ---- 入口 ----
     async def run(self, batch: Batch) -> RunOutcome:
+        # Capture the generation even before waiting for a shared model slot.
+        generation = self.app.sessions.generation(batch.session_key)
         manager = self.app.collaboration
         if manager is None:
-            return await self._run_batch(batch)
+            return await self._run_batch(batch, generation)
         async with manager.run_slots:
-            return await self._run_batch(batch)
+            return await self._run_batch(batch, generation)
 
-    def _event_authorized(self, event: Event) -> bool:
+    def event_authorized(self, event: Event) -> bool:
         try:
             actor = str(
                 event.payload.get("principal_id")
@@ -371,7 +417,7 @@ class Harness:
         except AccessDenied:
             return False
 
-    async def _run_batch(self, batch: Batch) -> RunOutcome:
+    async def _run_batch(self, batch: Batch, generation: int) -> RunOutcome:
         """Handle one batch of events. Returns an outcome for every ordinary ending (including a
         run that hit its step limit or is waiting for approval); raises for failures that the
         inbox should schedule a retry for.
@@ -386,45 +432,103 @@ class Harness:
             # 所有权可能在守护进程两次滴答之间改变；不要把缓存里的前一个所有者，当作系统或旧版后台事
             # 件的默认授权者。
             app.space_owner_id = app.identities.space(app.space_id).owner_id
-        active = [event for event in batch.events if self._event_authorized(event)]
+        # Direct system work can be run without an inbox row. An existing row always
+        # requires its own valid lease, including after an environmental failure.
+        standalone = bool(batch.events) and all(
+            e.attempts == 0 and e.kind == Kind.SYSTEM and app.inbox.get(e.id) is None
+            for e in batch.events
+        )
+        lease = None if standalone else batch
+        if lease is not None:
+            settled, pinned, fresh = app.inbox.claim_inputs(lease)
+        else:
+            settled, pinned, fresh = set(), {}, False
+        active = [
+            event
+            for event in batch.events
+            if event.id not in settled
+            and self.event_authorized(event)
+            and self._in_generation(event, generation, pinned, lease)
+        ]
+        if lease is not None:
+            rejected = set(batch.ids).difference(settled, (e.id for e in active))
+            if rejected:
+                app.inbox.settle(lease, rejected)
         if not active:
-            return RunOutcome("-", "silent", error="authorization changed")
-        batch = Batch(batch.session_key, batch.owner, active, batch.lease_expires_at)
-        app.budget.check_day()  # deferred events stay exactly as they were / 被推迟的事件保持原样
-
-        resumes = [e for e in batch.events if e.kind == Kind.APPROVAL_RESPONSE]
-        done = app.runs.handled(
-            batch.session_key, batch.ids, since=min(e.created_at for e in batch.events)
+            return RunOutcome("-", "silent")
+        since = min(e.created_at for e in active)
+        resumes = [e for e in active if e.kind == Kind.APPROVAL_RESPONSE]
+        done, previous = app.runs.attempts_for(
+            batch.session_key,
+            [e.id for e in active if e.kind != Kind.APPROVAL_RESPONSE],
+            since=since,
         )
         if done:
             log.info("events %s were already handled by an earlier attempt", sorted(done))
-        rest = [e for e in batch.events if e.kind != Kind.APPROVAL_RESPONSE and e.id not in done]
+            if lease is not None:
+                app.inbox.settle(lease, done)
+        rest = [e for e in active if e.kind != Kind.APPROVAL_RESPONSE and e.id not in done]
+        previous = {e.id: previous[e.id] for e in rest if e.id in previous}
+        if not previous and not resumes and rest:
+            # A reset while waiting for a model slot supersedes even a budget notice.
+            if app.sessions.generation(batch.session_key) != generation:
+                if lease is not None:
+                    app.inbox.settle(lease, [e.id for e in rest])
+                return RunOutcome("-", "silent")
+            app.budget.check_day()
         outcomes: list[RunOutcome] = []
         for event in resumes:
-            outcomes.append(await self._resume(event))
+            outcomes.append(await self._resume(event, lease=lease))
         # Shared conversations may contain several people. Never grant the newest person's
         # authority or return address to somebody else's event in the same inbox claim.
         # 共享的对话里可能有好几个人。绝不要把最新那个人的授权或回复地址，给同一次收件箱领取里别人的
         # 事件。
         from itertools import groupby
 
+        # A timer for "here" shares a single owner's unambiguous reply address.
+        # Keep independent destinations, people and recovery histories apart.
+        messages = [e for e in rest if e.kind == Kind.MESSAGE and e.trust is Trust.OWNER]
+        target = messages[0] if messages else None
+        if target and any(
+            (e.source, e.payload.get("recipient"))
+            != (target.source, target.payload.get("recipient"))
+            for e in messages[1:]
+        ):
+            target = None
+
         def actor_key(event: Event) -> tuple[Any, ...]:
-            if "principal_id" not in event.payload and "actor_id" not in event.payload:
-                return (app.space_owner_id, "legacy")
+            route = event
+            if (
+                target is not None
+                and event.kind == Kind.TIMER
+                and not event.payload.get("origin")
+                and not event.payload.get("recipient")
+            ):
+                route = target
             return (
                 event.payload.get("principal_id")
                 or event.payload.get("actor_id")
                 or app.space_owner_id,
                 event.payload.get("membership_version"),
                 event.payload.get("principal_version"),
-                event.source,
-                event.payload.get("recipient"),
-                str(event.payload.get("origin", "")),
+                route.source,
+                route.payload.get("recipient"),
+                str(route.payload.get("origin", "")),
+                previous.get(event.id, ()),
             )
 
         for _, events in groupby(rest, key=actor_key):
             sub = Batch(batch.session_key, batch.owner, list(events), batch.lease_expires_at)
-            outcomes.append(await self._run_events(sub))
+            priors = previous.get(sub.ids[0], ())
+            outcomes.append(
+                await self._run_events(
+                    sub,
+                    generation=generation,
+                    lease=lease,
+                    previous=priors,
+                    original=batch if fresh and sub.ids == batch.ids and not priors else None,
+                )
+            )
         if not outcomes:
             return RunOutcome("-", "silent")
         last = outcomes[-1]
@@ -433,10 +537,76 @@ class Harness:
 
     # ---- a run triggered by new events ---------------------------------------------------
     # ---- 由新事件触发的一次运行 ----
-    async def _run_events(self, batch: Batch) -> RunOutcome:
+    def _in_generation(
+        self, event: Event, generation: int, pinned: dict[int, int], lease: Batch | None
+    ) -> bool:
+        if lease is None or event.kind == Kind.APPROVAL_RESPONSE:
+            return True
+        if event.kind == Kind.MESSAGE:
+            accepted = event.payload.get("session_generation", generation)
+            if type(accepted) is not int or accepted != generation:
+                return False
+        # A payload alone cannot promote a queued message into a later conversation.
+        # Legacy retries may have no pin but still have a matching, persisted input.
+        if (
+            event.id not in pinned
+            and generation
+            and (
+                event.kind == Kind.MESSAGE
+                or self.app.sessions.has_event(event.session_key, event.id)
+            )
+        ):
+            return self.app.runs.current_events(event.session_key, [event.id], generation)
+        return pinned.get(event.id, generation) == generation
+
+    def _context(
+        self,
+        batch: Batch,
+        run_id: str,
+        profile: str,
+        generation: int,
+        lease: Batch | None,
+    ) -> RunContext:
+        app = self.app
+        last = batch.events[-1]
+        return RunContext(
+            app=app,
+            run_id=run_id,
+            session_key=batch.session_key,
+            profile=profile,
+            origin=self.origin_for(batch),
+            trust=Trust.OWNER if batch.trusted else Trust.UNTRUSTED,
+            tainted=not batch.trusted
+            or any(event.payload.get("untrusted_inputs") is True for event in batch.events),
+            work_id=f"events:{min(batch.ids)}",
+            owner_request=self.owner_request_for(batch),
+            principal_id=str(
+                last.payload.get("principal_id")
+                or last.payload.get("actor_id")
+                or app.space_owner_id
+            ),
+            membership_version=last.payload.get("membership_version"),
+            principal_version=last.payload.get("principal_version"),
+            session_generation=generation,
+            event_ids=tuple(batch.ids),
+            lease=lease,
+            leased_ids=tuple(batch.ids),
+        )
+
+    async def _run_events(
+        self,
+        batch: Batch,
+        *,
+        generation: int,
+        lease: Batch | None,
+        previous: tuple[str, ...],
+        original: Batch | None,
+    ) -> RunOutcome:
         app = self.app
         profile = self.profile_for(batch)
         model_name = app.config.model.main
+        if lease is not None:
+            app.inbox.require_lease(lease)
         initial_taint = not batch.trusted or any(
             event.payload.get("untrusted_inputs") is True for event in batch.events
         )
@@ -448,24 +618,8 @@ class Harness:
             event_ids=batch.ids,
             tainted=initial_taint,
         )
-        ctx = RunContext(
-            app=app,
-            run_id=run_id,
-            session_key=batch.session_key,
-            profile=profile,
-            origin=self.origin_for(batch),
-            trust=Trust.OWNER if batch.trusted else Trust.UNTRUSTED,
-            tainted=initial_taint,
-            work_id=f"events:{min(batch.ids)}",
-            owner_request=self.owner_request_for(batch),
-            principal_id=str(
-                batch.events[-1].payload.get("principal_id")
-                or batch.events[-1].payload.get("actor_id")
-                or app.space_owner_id
-            ),
-            membership_version=batch.events[-1].payload.get("membership_version"),
-            principal_version=batch.events[-1].payload.get("principal_version"),
-        )
+        ctx = self._context(batch, run_id, profile, generation, lease)
+        ctx.recovery_run_ids = previous
         ctx.know_urls(self.owner_urls_for(batch))
         dreamer = Dreamer(app) if profile == "dream" else None
         if profile == "dream":
@@ -473,7 +627,7 @@ class Harness:
         if dreamer is not None:
             dreamer.begin(run_id, batch)
         try:
-            outcome = await self._settle(ctx, self._execute(batch, ctx, model_name))
+            outcome = await self._settle(ctx, self._execute(batch, ctx, model_name, original))
         except BaseException:
             if dreamer is not None:
                 dreamer.abort(run_id)
@@ -482,7 +636,7 @@ class Harness:
             dreamer.finished(batch, outcome)
         return outcome
 
-    async def _with_deadline(self, work: Awaitable[RunOutcome]) -> RunOutcome:
+    async def _with_deadline(self, ctx: RunContext, work: Awaitable[RunOutcome]) -> RunOutcome:
         """One deadline includes plugin preparation and compaction, not only model turns.
 
         一个截止时间，同时包括插件的准备和压缩，而不只是模型的回合。
@@ -492,54 +646,173 @@ class Harness:
         try:
             async with deadline:
                 return await work
+        except asyncio.CancelledError:
+            # A child can cancel itself even while the worker remains healthy.
+            # Use the ordinary error path so audit recovery precedes a bounded retry.
+            if ctx.lease and not ctx.lease.lost and self.app.inbox.worker_active(ctx.lease):
+                ctx.require_authorized()
+                raise RuntimeError("model or tool interrupted its own request") from None
+            raise
         except TimeoutError as exc:
             if deadline.expired():
                 raise RunTimedOut(f"the run exceeded {seconds:.0f}s") from exc
             raise
 
+    def _check_recovery(
+        self, ctx: RunContext, *, include_current: bool = False
+    ) -> tuple[ToolRecovery, ...]:
+        """Return verified receipts for this work. An uncertain write bars all replay."""
+        ctx.require_authorized()
+        if ctx.tool_verify_reason is not None:
+            raise ToolVerificationRequired
+        ids = ctx.recovery_run_ids
+        if include_current and ctx.run_id not in ids:
+            ids = (*ids, ctx.run_id)
+        if not ids:
+            return ()
+        # Keep the evidence and the decision in the same snapshot. Raising
+        # inside this transaction would roll the safety decision back.
+        with self.app.db.tx():
+            receipts = self.app.audit.recovery_for(ctx, ids)
+            if any(r.tainted for r in receipts):
+                ctx.taint("recovered untrusted content")
+            for record in receipts:
+                if record.state == "verify":
+                    ctx.latch_verification(record.reason_code)
+                    break
+        if ctx.tool_verify_reason is not None:
+            raise ToolVerificationRequired
+        return tuple(r for r in receipts if r.state == "recorded")
+
+    def _stop_unverified(self, ctx: RunContext) -> RunOutcome:
+        with self.app.db.tx():
+            ctx.require_authorized()
+            outcome = self._stop(
+                ctx,
+                key="verify-tool",
+                error="tool outcome needs verification",
+                text="有一步操作可能已经生效，但没有可靠回执。我已停止，请先核实实际结果。",
+            )
+            self.app.sessions.repair_dangling_calls(
+                ctx.session_key,
+                run_id=ctx.run_id,
+                generation=ctx.session_generation,
+                skip=self.app.approvals.suspended_call_ids(ctx.session_key),
+            )
+            return outcome
+
+    def _stop_recorded(self, ctx: RunContext) -> RunOutcome:
+        return self._stop(
+            ctx,
+            key="recorded",
+            error="stopped after tool receipt",
+            text="部分操作已有回执，后续步骤未完成。请先核实结果。",
+        )
+
+    def _cancel_stale(self, ctx: RunContext, error: str) -> RunOutcome:
+        app = self.app
+        with app.db.tx():
+            ctx.settle_events()
+            if ctx.approval_generation is not None:
+                saved = app.approvals.load_run(ctx.run_id)
+                if saved is None or saved.generation != ctx.approval_generation:
+                    return RunOutcome(ctx.run_id, "silent", error="stale approval response")
+            app.approvals.drop_run(ctx.run_id)
+            app.runs.finish(ctx.run_id, "cancelled", error=error)
+        return RunOutcome(ctx.run_id, "cancelled", error=error)
+
     async def _settle(
         self, ctx: RunContext, work: Awaitable[RunOutcome], *, resuming: bool = False
     ) -> RunOutcome:
-        """Await `work` and make sure the run record ends up truthful whatever happens.
-
-        等待 `work`，并保证无论发生什么，运行记录最后都是真实的。
-        """
+        """A terminal outcome and its acknowledgement must describe the same claim."""
         app = self.app
         try:
-            return await self._with_deadline(work)
-        except asyncio.CancelledError:
-            if resuming and ctx.profile != "dream":
-                # 仍然可以恢复
-                app.runs.set_status(ctx.run_id, "awaiting_approval")  # still resumable
-            else:
+            try:
+                return await self._with_deadline(ctx, work)
+            except Exception as exc:
+                if ctx.committed is not None:
+                    log.warning(
+                        "Private transport cleanup failed after run %s committed", ctx.run_id
+                    )
+                    return ctx.committed
+                if isinstance(exc, (AccessDenied, SessionChanged)):
+                    raise
+                if isinstance(exc, ToolVerificationRequired):
+                    if ctx.tool_verify_reason is None:
+                        # A conflict while pairing a replayed SDK result must survive
+                        # a subsequent crash in final settlement, too.
+                        ctx.latch_verification("result_conflict")
+                    return self._stop_unverified(ctx)
+                try:
+                    recorded = self._check_recovery(ctx, include_current=True)
+                except ToolVerificationRequired:
+                    return self._stop_unverified(ctx)
                 with app.db.tx():
+                    # Recovery deliberately commits its evidence separately. Close
+                    # the gap before deciding whether this failure can be retried.
+                    try:
+                        _require_progress(ctx)
+                    except ToolVerificationRequired:
+                        return self._stop_unverified(ctx)
+                    failure = classify(exc)
+                    if (
+                        recorded
+                        and not resuming
+                        and not failure.environmental
+                        and ctx.lease
+                        and any(
+                            e.id in ctx.leased_ids and e.attempts >= app.inbox.max_attempts
+                            for e in ctx.lease.events
+                        )
+                    ):
+                        return self._stop_recorded(ctx)
+                    if resuming and ctx.profile != "dream":
+                        app.runs.set_status(ctx.run_id, "awaiting_approval")
+                    else:
+                        if resuming:
+                            app.approvals.drop_run(ctx.run_id)
+                        status = (
+                            "paused_budget"
+                            if isinstance(exc, BudgetExceeded) and exc.scope == "daily"
+                            else "failed"
+                        )
+                        app.runs.finish(ctx.run_id, status, error=failure.summary)
+                log.warning("run %s failed: %s", ctx.run_id, failure.summary)
+                if ctx.lease and ctx.leased_ids != tuple(ctx.lease.ids):
+                    raise RunFailure(failure, ctx.leased_ids) from None
+                raise
+        except (AccessDenied, SessionChanged) as exc:
+            reason = "authorization changed" if isinstance(exc, AccessDenied) else "session changed"
+            return self._cancel_stale(ctx, reason)
+        except asyncio.CancelledError:
+            if ctx.committed is not None:
+                raise
+            with app.db.tx():
+                if ctx.lease is not None and not app.inbox.owns(ctx.lease):
+                    # A verifier can finish the original run while its last tool
+                    # is still returning. A late cancellation must not undo that.
+                    original = app.runs.get(ctx.run_id)
+                    if resuming or original is None or original.status != "running":
+                        raise
+                if resuming and ctx.profile != "dream":
+                    app.runs.set_status(ctx.run_id, "awaiting_approval")
+                else:
                     if resuming:
                         app.approvals.drop_run(ctx.run_id)
                     app.runs.finish(ctx.run_id, "cancelled", error="cancelled")
             raise
-        except AccessDenied:
+        except Exception:
+            if ctx.tool_verify_reason is None or ctx.lease is None:
+                raise
+            # A recoverable database failure during finalization must not consume
+            # the last attempt or report that an uncertain action was abandoned.
             with app.db.tx():
-                app.approvals.drop_run(ctx.run_id)
-                app.runs.finish(ctx.run_id, "cancelled", error="authorization changed")
-            return RunOutcome(ctx.run_id, "cancelled", error="authorization changed")
-        except Exception as exc:
-            failure = classify(exc)
-            if resuming and ctx.profile != "dream":
-                app.runs.set_status(ctx.run_id, "awaiting_approval")
-            else:
-                with app.db.tx():
-                    if resuming:
-                        app.approvals.drop_run(ctx.run_id)
-                    status = (
-                        "paused_budget"
-                        if isinstance(exc, BudgetExceeded) and exc.scope == "daily"
-                        else "failed"
-                    )
-                    app.runs.finish(ctx.run_id, status, error=failure.summary)
-            log.warning("run %s failed: %s", ctx.run_id, failure.summary)
-            raise
+                ctx.require_authorized()
+                ctx.latch_verification(ctx.tool_verify_reason)
+                app.runs.finish(ctx.run_id, "failed", error="tool outcome needs verification")
+            raise VerificationPending(ctx.leased_ids or ctx.event_ids) from None
         finally:
-            if resuming and ctx.profile == "dream":
+            if resuming and ctx.profile == "dream" and (not ctx.lease or not ctx.lease.lost):
                 Dreamer(app).finish_run(ctx.run_id, notify_interrupted=True)
 
     def _static(self, profile: str) -> str:
@@ -580,7 +853,15 @@ class Harness:
             freeze=app.config.memory.freeze_view,
         )
 
-    def _layout(self, ctx: RunContext, prompt: Prompt, model: Model, model_name: str) -> RunLayout:
+    def _layout(
+        self,
+        ctx: RunContext,
+        prompt: Prompt,
+        model: Model,
+        model_name: str,
+        *,
+        recall: Recall | None = None,
+    ) -> RunLayout:
         """How this run lays out the start of its requests (see `layers.py`).
 
         这次运行怎么排布请求的开头（见 `layers.py`）。
@@ -602,17 +883,21 @@ class Harness:
             profile=ctx.profile,
             model=model_name,
             tier=self._service_tier(ctx, model) or "",
+            authorize=ctx.require_authorized,
+            recall=recall,
+            context_window=cfg.capabilities.context_window if model_name == cfg.main else None,
+            soft_limit=app.config.context.compact_at_tokens,
         )
 
-    async def _prepare_plugins(self) -> None:
+    async def _prepare_plugins(self, profile: str) -> None:
         """Bring the MCP tools up to date. A server that is down costs its own tools, not the run.
 
         让 MCP 工具保持最新。一个挂掉的服务器，损失的是它自己的工具，不是整次运行。
         """
         try:
-            await self.app.mcp.prepare()
+            await self.app.mcp.prepare(profile=profile)
         except Exception:
-            log.warning("could not prepare the MCP servers", exc_info=True)
+            log.warning("could not prepare MCP servers for this profile")
 
     def _offers(self, name: str, profile: str) -> bool:
         tool = self.app.tools.get(name)
@@ -698,7 +983,13 @@ class Harness:
         return wire_service_tier(self.app.config.model.service_tier)
 
     def _agent(
-        self, ctx: RunContext, prompt: Prompt, model: Model, *, layered: bool = False
+        self,
+        ctx: RunContext,
+        prompt: Prompt,
+        model: Model,
+        *,
+        layered: bool = False,
+        recall: bool = False,
     ) -> Agent[RunContext]:
         app, cfg = self.app, self.app.config
         hosted = hosted_tools(app, ctx.profile)
@@ -716,6 +1007,7 @@ class Harness:
                 hosted_search=bool(hosted),
                 cache_key=cache_key,
                 layered=layered,
+                recall=recall,
                 service_tier=self._service_tier(ctx, model),
             ),
             tools=[
@@ -733,18 +1025,76 @@ class Harness:
             ],
         )
 
-    async def _execute(self, batch: Batch, ctx: RunContext, model_name: str) -> RunOutcome:
-        app = self.app
-        key, run_id = batch.session_key, ctx.run_id
+    def _inherit_work(self, ctx: RunContext) -> RunOutcome | None:
+        """A crash may create a new run ID, but cannot buy another spending allowance."""
+        if not ctx.recovery_run_ids:
+            return None
+        spent, tainted = self.app.runs.prior_usage(ctx.session_key, ctx.recovery_run_ids)
+        if tainted:
+            ctx.taint("untrusted content in a previous attempt")
+        if spent:
+            cap = self.app.config.budget.per_run_usd
+            if ctx.profile == "dream":
+                cap = min(cap, self.app.config.dreaming.max_cost_usd)
+            if spent >= cap:
+                return self._finish_run_budget(ctx, BudgetExceeded("run", spent, cap))
+            ctx.prior_cost_usd = spent
+            remaining = cap - spent
+            if ctx.cost_cap_usd is not None:
+                remaining = min(remaining, ctx.cost_cap_usd)
+            ctx.cost_cap_usd = remaining
+        return None
 
-        await self._prepare_plugins()
+    async def _execute(
+        self, batch: Batch, ctx: RunContext, model_name: str, original: Batch | None
+    ) -> RunOutcome:
+        app = self.app
+        ctx.require_authorized()
+        if ctx.recovery_run_ids:
+            self._check_recovery(ctx)
+            stopped = self._inherit_work(ctx)
+            if stopped is not None:
+                return stopped
+        if original is None:
+            # An earlier sibling may have spent the remaining daily allowance.
+            app.budget.check_day()
+
+        await self._prepare_plugins(ctx.profile)
         ctx.require_authorized()
         static = self._static(ctx.profile)
         # Build the model before touching any state: with no API key this raises, and a later
         # retry must find the session exactly as it was.
         # 在碰任何状态之前先构建模型：没有 API 密钥时这里会抛出异常，而之后的重试必须发现会话和原来
         # 一模一样。
-        model = app.model_factory(model_name)
+        recall = (
+            recall_for(ctx, original)
+            if original is not None and ctx.origin.channel == "web" and ctx.profile == "full"
+            else None
+        )
+        if recall is not None:
+            async with recall_model(app.model_factory, model_name) as safe:
+                if safe is not None:
+                    ctx.committed = await self._start_model(
+                        batch, ctx, model_name, static, safe, recall
+                    )
+                    return ctx.committed
+            log.info("personal recall omitted: retry_control_unverified")
+        return await self._start_model(
+            batch, ctx, model_name, static, app.model_factory(model_name)
+        )
+
+    async def _start_model(
+        self,
+        batch: Batch,
+        ctx: RunContext,
+        model_name: str,
+        static: str,
+        model: Model,
+        recall: Recall | None = None,
+    ) -> RunOutcome:
+        app = self.app
+        key, run_id = batch.session_key, ctx.run_id
+        ctx.require_authorized()
         # Read before anything is appended below: how long the conversation has been quiet decides
         # whether the memory it was shown can still be kept (see `memoryview.py`).
         # 在下面追加任何东西之前读取：对话安静了多久，决定它看到的记忆还能不能保持不变（见
@@ -756,16 +1106,21 @@ class Harness:
         # 主人发了新消息，说明他已经转向别处：仍在等待回答的请求会被关闭（绝不执行），这样日志里就没
         # 有未回答的工具调用。
         if any(e.kind == Kind.MESSAGE and e.trust is Trust.OWNER for e in batch.events):
-            self._supersede(key, run_id)
+            self._supersede(ctx)
 
         # Tool calls left without a result by a crash get an explicit "interrupted" result.
         # This must happen before new items are appended so each result follows its call.
         # Calls that belong to a run waiting for approval are not crashes; leave them alone.
         # 崩溃后没有结果的工具调用，会得到一个明确的“被中断”结果。这必须发生在追加新条目之前，让每个
         # 结果都紧跟在它的调用后面。属于一次在等审批的运行的调用，不算崩溃；不要动它们。
-        app.sessions.repair_dangling_calls(
-            key, run_id=run_id, skip=app.approvals.suspended_call_ids(key)
-        )
+        with app.db.tx():
+            ctx.require_authorized()
+            app.sessions.repair_dangling_calls(
+                key,
+                run_id=run_id,
+                skip=app.approvals.suspended_call_ids(key),
+                generation=ctx.session_generation,
+            )
 
         # A wake-up that stands on its own starts a new conversation. Only on the first attempt:
         # a retry after a crash finds some of its events already in the log and must resume that
@@ -775,21 +1130,28 @@ class Harness:
         fresh = [e for e in batch.events if not app.sessions.has_event(key, e.id)]
         if (
             len(fresh) == len(batch.events)
-            and self.starts_new_session(batch)
+            and self.starts_new_session(ctx.lease or batch)
             and not app.approvals.suspended_call_ids(key)
             and not app.sessions.is_blank(key)
         ):
-            app.sessions.clear(key)
+            with app.db.tx():
+                ctx.require_authorized()
+                app.sessions.clear(key, generation=ctx.session_generation)
+                ctx.session_generation = app.sessions.generation(key)
+                if ctx.lease:
+                    app.inbox.bind_generation(batch.ids, ctx.session_generation)
             app.cache_watch.forget(key)
         elif len(fresh) == len(batch.events):
             # A conversation that carries on and has grown long is summarised before the new
             # words are added, so that the summary never covers them.
             # 一个继续进行、且已经变得很长的对话，在加入新的话之前先做总结，这样摘要就不会把新的话也
             # 包括进去。
-            done = await Compactor(app).compact(key, run_id, authorize=ctx.require_authorized)
+            done = await Compactor(app).compact(
+                key, run_id, authorize=ctx.require_authorized, generation=ctx.session_generation
+            )
+            ctx.require_authorized()
             if done is not None:
                 app.cache_watch.rewrote(key, SUMMARY)
-            ctx.require_authorized()
 
         # The agent's own notes, as this conversation is to be shown them: the copy it began with
         # while that is still cheap to keep, and a line about what changed since.
@@ -809,7 +1171,7 @@ class Harness:
             tz=app.tz,
             trigger=describe_trigger(batch.events),
             session_key=key,
-            notes=[*self._outbox_notes(), *app.mcp.notes(), *view.notice],
+            notes=[*self._outbox_notes(), *app.mcp.notes(profile=ctx.profile), *view.notice],
             recent=[*self._recently_sent(batch), *self._threads_block(ctx)],
         )
         items = [
@@ -824,14 +1186,22 @@ class Harness:
             for position, event in enumerate(fresh)
         ]
         with app.db.tx():
+            ctx.require_authorized()
             if items:
                 for event, item in items:
-                    app.sessions.append(key, [item], event_id=event.id, run_id=run_id)
+                    app.sessions.append(
+                        key,
+                        [item],
+                        event_id=event.id,
+                        run_id=run_id,
+                        generation=ctx.session_generation,
+                    )
             else:
                 app.sessions.append(
                     key,
                     [{"role": "user", "content": f"{context}\n\n{RESUME_NOTE}"}],
                     run_id=run_id,
+                    generation=ctx.session_generation,
                 )
             app.memory_views.told(key, view.token)
 
@@ -840,8 +1210,8 @@ class Harness:
 
             static += "\n\n" + LAYOUT_INSTRUCTIONS
         prompt = Prompt(static, view.memory)
-        layout = self._layout(ctx, prompt, model, model_name)
-        agent = self._agent(ctx, prompt, model, layered=layout.layered)
+        layout = self._layout(ctx, prompt, model, model_name, recall=recall)
+        agent = self._agent(ctx, prompt, model, layered=layout.layered, recall=recall is not None)
         return await self._drive(agent, [], ctx, model_name, layout)
 
     # ---- driving the SDK loop ----------------------------------------------------------------
@@ -853,6 +1223,8 @@ class Harness:
         ctx: RunContext,
         model_name: str,
         layout: RunLayout | None = None,
+        *,
+        replay_results: dict[str, int] | None = None,
     ) -> RunOutcome:
         app, cfg = self.app, self.app.config
         resuming = isinstance(run_input, RunState)
@@ -877,6 +1249,10 @@ class Harness:
                     window=cfg.agent.history_items,
                     media=app.media,
                     keep_images=cfg.media.images_in_context,
+                    generation=ctx.session_generation,
+                    authorize=ctx.require_authorized,
+                    history=layout.history if layout else None,
+                    replay_results=replay_results,
                 ),
                 context=None if resuming else ctx,
                 hooks=RunAccounting(app, model_name, layout, _tier_of(agent)),
@@ -892,14 +1268,31 @@ class Harness:
             result: RunResult | RunResultStreaming
             if stream:
                 result = Runner.run_streamed(agent, run_input, **options)
-                await consume_stream(result, app.live, ctx.run_id, channel=ctx.origin.channel)
+                await consume_stream(
+                    result,
+                    app.live,
+                    ctx.run_id,
+                    channel=ctx.origin.channel,
+                    authorize=ctx.require_authorized,
+                    check_preview=ctx.require_preview,
+                )
             else:
                 result = await Runner.run(agent, run_input, **options)
         except MaxTurnsExceeded:
             return self._finish_step_limit(ctx)
+        except ContextTooLarge:
+            self._check_recovery(ctx, include_current=True)
+            return self._stop(
+                ctx,
+                key="context-limit",
+                error="model context window exceeded",
+                text="这次内容超过模型的上下文上限，已停止。请缩短输入或开一个新对话。",
+            )
         except BudgetExceeded as exc:
             if exc.scope == "run":
                 return self._finish_run_budget(ctx, exc)
+            raise
+        except (SessionChanged, AccessDenied, ToolVerificationRequired):
             raise
         except Exception as exc:
             # A model that was guessed to take cache breakpoints (by its name) and does not: say so
@@ -917,16 +1310,28 @@ class Harness:
                 or not isinstance(model, Model)
                 or not rejected_breakpoints(exc)
             ):
+                if layout is not None and layout.recall is not None:
+                    raise RunFailure.private(exc) from None
                 raise
             log.warning(
                 "%s does not take cache breakpoints; sending one block of instructions instead",
                 model_name,
             )
+            self._check_recovery(ctx, include_current=True)
             app.cache_watch.refused.add(model_name)
+            layout.discard_pending()
             layout.mode = CLASSIC
-            plain = self._agent(ctx, layout.prompt, model, layered=False)
+            plain = self._agent(
+                ctx, layout.prompt, model, layered=False, recall=layout.recall is not None
+            )
             return await self._drive(plain, run_input, ctx, model_name, layout)
+        finally:
+            if layout is not None:
+                layout.discard_pending()
 
+        ctx.require_authorized()
+        if ctx.tool_verify_reason is not None:
+            raise ToolVerificationRequired
         if result.interruptions:
             return self._suspend(ctx, result)
         return self._finish(ctx, str(result.final_output or "").strip())
@@ -950,6 +1355,8 @@ class Harness:
             args = parse_args(raw)
             calls.append(PendingCall(call_id, name, summarize(tool, args)))
         with app.db.tx():
+            _require_progress(ctx)
+            ctx.settle_if_split()
             approvals = app.approvals.create(ctx.run_id, ctx.session_key, calls)
             app.approvals.save_run(ctx.run_id, ctx.session_key, state, ctx.to_meta())
             message_id = app.outbox.enqueue(
@@ -970,35 +1377,114 @@ class Harness:
         queued = list(ctx.queued_messages) + ([message_id] if message_id else [])
         return RunOutcome(ctx.run_id, "awaiting_approval", "", queued)
 
-    async def _resume(self, event: Event) -> RunOutcome:
+    def _resume_context(self, event: Event, saved: SavedRun, lease: Batch) -> RunContext:
+        ctx = RunContext.from_meta(self.app, saved.run_id, saved.session_key, saved.meta)
+        ctx.lease = lease
+        ctx.leased_ids = (event.id,)
+        ctx.approval_generation = saved.generation
+        ctx.require_authorized()
+        _, prior = self.app.runs.attempts_for(ctx.session_key, ctx.event_ids)
+        ctx.recovery_run_ids = tuple(
+            dict.fromkeys(rid for group in prior.values() for rid in group if rid != ctx.run_id)
+        )
+        return ctx
+
+    def review_exhausted(self, lease: Batch) -> bool | Callable[[], None]:
+        """Review an expired last attempt while Inbox holds an exclusive recovery lease."""
+        app = self.app
+        [event] = lease.events
+        app.inbox.require_lease(lease)
+        if not self.event_authorized(event):
+            return True
+        key = event.session_key
+        generation = app.sessions.generation(key)
+        if not self._in_generation(event, generation, app.inbox.generations(lease.ids), lease):
+            return True
+        saved = None
+        try:
+            if event.kind == Kind.APPROVAL_RESPONSE:
+                saved = app.approvals.load_run(str(event.payload.get("run_id") or ""))
+                if saved is None or not saved.accepts(event):
+                    return True
+                if any(a.status == "pending" for a in app.approvals.for_run(saved.run_id)):
+                    return True
+                ctx = self._resume_context(event, saved, lease)
+            else:
+                done, history = app.runs.attempts_for(key, lease.ids, since=event.created_at)
+                if done:
+                    return True
+                attempts = history.get(event.id, ())
+                if not attempts:
+                    return False
+                run = app.runs.get(attempts[-1])
+                if run is None:
+                    return False
+                ctx = self._context(lease, run.id, run.profile, generation, lease)
+                ctx.event_ids = tuple(run.event_ids)
+                ctx.recovery_run_ids = attempts[:-1]
+            recorded = self._check_recovery(ctx, include_current=True)
+        except (AccessDenied, SessionChanged):
+            if saved is not None:
+                app.approvals.drop_run(saved.run_id)
+                app.runs.finish(saved.run_id, "cancelled", error="stale approval")
+            return True
+        except ToolVerificationRequired:
+
+            def settle() -> None:
+                try:
+                    self._stop_unverified(ctx)
+                except (AccessDenied, SessionChanged):
+                    self._cancel_stale(ctx, "stale verification")
+
+            return settle
+        if recorded:
+            self._stop_recorded(ctx)
+            return True
+        return False
+
+    async def _resume(self, event: Event, *, lease: Batch | None = None) -> RunOutcome:
         app = self.app
         run_id = str(event.payload.get("run_id") or "")
-        saved = app.approvals.load_run(run_id)
-        if saved is None:
-            # Already resumed, or the owner moved on and the request was closed. Nothing to do.
-            # 已经恢复了，或者主人已经转向别处、请求已被关闭。没有什么要做的。
-            return RunOutcome(run_id or "-", "silent", error="nothing to resume")
-        if not saved.accepts(event):
-            return RunOutcome(run_id, "silent", error="stale approval response")
-        if any(a.status == "pending" for a in app.approvals.for_run(run_id)):
-            # A retry may find the next approval round already saved. Pending is never a refusal.
-            # 一次重试可能会发现下一轮审批已经保存了。待定，绝不等于拒绝。
-            return RunOutcome(run_id, "awaiting_approval", error="approval still pending")
-        run = app.runs.get(run_id)
-        model_name = (run.model if run else None) or app.config.model.main
-        ctx = RunContext.from_meta(app, run_id, saved.session_key, saved.meta)
-        try:
-            ctx.require_authorized()
-        except AccessDenied:
-            app.approvals.drop_run(run_id)
-            app.runs.finish(run_id, "cancelled", error="authorization changed")
-            return RunOutcome(run_id, "cancelled", error="authorization changed")
-        app.runs.set_status(run_id, "running")
+        if lease is None or event not in lease.events:
+            return RunOutcome(run_id or "-", "silent", error="unleased approval response")
+        with app.db.tx():
+            app.inbox.require_lease(lease)
+            saved = app.approvals.load_run(run_id)
+            if saved is None:
+                return RunOutcome(run_id or "-", "silent", error="nothing to resume")
+            if not saved.accepts(event):
+                return RunOutcome(run_id, "silent", error="stale approval response")
+            if any(a.status == "pending" for a in app.approvals.for_run(run_id)):
+                return RunOutcome(run_id, "awaiting_approval", error="approval still pending")
+            try:
+                ctx = self._resume_context(event, saved, lease)
+            except (AccessDenied, SessionChanged) as exc:
+                reason = (
+                    "authorization changed" if isinstance(exc, AccessDenied) else "session changed"
+                )
+                app.inbox.settle(lease, [event.id])
+                app.approvals.drop_run(run_id)
+                app.runs.finish(run_id, "cancelled", error=reason)
+                return RunOutcome(run_id, "cancelled", error=reason)
+            run = app.runs.get(run_id)
+            model_name = (run.model if run else None) or app.config.model.main
+            app.runs.set_status(run_id, "running")
         return await self._settle(ctx, self._continue(ctx, saved.state, model_name), resuming=True)
 
     async def _continue(self, ctx: RunContext, state_text: str, model_name: str) -> RunOutcome:
         app = self.app
-        await self._prepare_plugins()
+        receipts = self._check_recovery(ctx, include_current=True)
+        ctx.prior_call_ids = frozenset(r.call_id for r in receipts if r.run_id == ctx.run_id)
+        stopped = self._inherit_work(ctx)
+        if stopped is not None:
+            return stopped
+        replay_results = {
+            r.call_id: r.result_id
+            for r in receipts
+            if r.run_id == ctx.run_id and r.result_id is not None
+        }
+        app.budget.check_day()
+        await self._prepare_plugins(ctx.profile)
         ctx.require_authorized()
         static = self._static(ctx.profile)
         model = app.model_factory(model_name)
@@ -1019,6 +1505,7 @@ class Harness:
             agent, state_text, context_override=RunContextWrapper(context=ctx)
         )
 
+        ctx.require_authorized()
         by_call = {a.call_id: a for a in app.approvals.for_run(ctx.run_id)}
         offered = {getattr(t, "name", None) for t in agent.tools}
         for item in state.get_interruptions():
@@ -1041,24 +1528,39 @@ class Harness:
             app.audit.set_outcome(
                 ctx.run_id, call_id, "expired" if status == EXPIRED else "rejected"
             )
-        return await self._drive(agent, state, ctx, model_name, layout)
+        return await self._drive(
+            agent, state, ctx, model_name, layout, replay_results=replay_results
+        )
 
-    def _supersede(self, key: str, run_id: str) -> None:
+    def _supersede(self, ctx: RunContext) -> None:
         """The owner sent a new message while a request was waiting: close it, never run it.
 
         请求在等的时候，主人发了新消息：关闭它，绝不运行它。
         """
         app = self.app
         with app.db.tx():
+            ctx.require_authorized()
+            key = ctx.session_key
             closed = app.approvals.supersede_session(key)
+            if not closed:
+                return
             answered = {
-                item.get("call_id")
-                for item in app.sessions.items(key)
-                if item.get("type") == "function_call_output"
+                (row.run_id, row.item.get("call_id"))
+                for row in app.sessions.projection(key)[2]
+                if row.item.get("type") == "function_call_output"
             }
             for run in {a.run_id for a in closed}:
+                saved = app.approvals.load_run(run)
+                common = False
+                if saved is not None:
+                    try:
+                        old = RunContext.from_meta(app, run, key, saved.meta)
+                        old.require_authorized()
+                        common = True
+                    except (AccessDenied, SessionChanged):
+                        pass
                 for approval in app.approvals.for_run(run):
-                    if approval.call_id in answered:
+                    if not common or (run, approval.call_id) in answered:
                         # 前一轮已经运行过了；不要重复它的结果
                         continue  # an earlier round already ran; do not duplicate its result
                     app.sessions.append(
@@ -1070,7 +1572,8 @@ class Harness:
                                 "output": SUPERSEDED_MESSAGE,
                             }
                         ],
-                        run_id=run_id,
+                        run_id=run,
+                        generation=ctx.session_generation,
                     )
                     app.audit.set_outcome(run, approval.call_id, "superseded")
                 app.approvals.drop_run(run)
@@ -1093,6 +1596,8 @@ class Harness:
         ctx.require_authorized()
         queued = list(ctx.queued_messages)
         with app.db.tx():
+            _require_progress(ctx)
+            ctx.settle_if_split()
             app.approvals.drop_run(ctx.run_id)
             if ctx.origin.interactive and ctx.profile == "full":
                 reply = final_text or "（这次我没有给出回复。想要答复的话，请再问一次。）"
@@ -1124,6 +1629,11 @@ class Harness:
         """
         app = self.app
         with app.db.tx():
+            if key == "verify-tool":
+                ctx.require_authorized()
+            else:
+                _require_progress(ctx)
+            ctx.settle_events()
             app.approvals.drop_run(ctx.run_id)
             message_id = (
                 None
@@ -1149,6 +1659,7 @@ class Harness:
         )
 
     def _finish_step_limit(self, ctx: RunContext) -> RunOutcome:
+        self._check_recovery(ctx, include_current=True)
         limit = self.app.config.agent.max_turns
         return self._stop(
             ctx,
@@ -1161,14 +1672,17 @@ class Harness:
         )
 
     def _finish_run_budget(self, ctx: RunContext, exc: BudgetExceeded) -> RunOutcome:
+        self._check_recovery(ctx, include_current=True)
+        total = exc.spent + ctx.prior_cost_usd
+        limit = exc.limit + ctx.prior_cost_usd
         return self._stop(
             ctx,
             text=(
-                f"这件事花到了费用上限（${exc.limit:.2f}，已用 ${exc.spent:.2f}），先停下了。"
+                f"这件事花到了费用上限（${limit:.2f}，已用 ${total:.2f}），先停下了。"
                 "已经做的都保存着，想继续就告诉我。"
             ),
             key="run-budget",
-            error=f"run budget reached (${exc.spent:.2f} of ${exc.limit:.2f})",
+            error=f"run budget reached (${total:.2f} of ${limit:.2f})",
         )
 
     def _recently_sent(self, batch: Batch) -> list[str]:

@@ -25,7 +25,6 @@ uv run pytest                 # 测试（不需要 API key，模型由脚本化�
 HYPOTHESIS_PROFILE=ci uv run pytest tests -n 4          # 属性测试用固定的随机用例，红了能重现（scripts/check.sh 用的就是这个）
 HYPOTHESIS_PROFILE=thorough uv run pytest tests -n 4    # 同样的属性，多跑很多组随机用例
 node --test tests/js/*.test.mjs   # 网页前端的纯逻辑测试
-scripts/conformance.sh        # 对着官方的 MCP 一致性测试跑连接层（要 Node 和网上的 npm 包，不在 pytest 里），通过的场景再单独跑一遍，看客户端是不是干净退出；结果和没通过的原因见 MCP.md
 uv run pa eval run            # 内置行为场景的“判分自检”（不联网）；加 --live 才用真实模型
 PA_LIVE=1 uv run pytest tests/live   # 用真实 OPENAI_API_KEY 做端到端验证（会花钱；key 只从环境读）
 uv run python scripts/mutation/run.py scripts/mutation/lists/iteration7_data.py   # 变异验证：故意把保护代码改坏，测试必须失败
@@ -35,6 +34,8 @@ scripts/fetch_references.sh   # 重新拉取只读的参考项目到 references/
 .venv/bin/python scripts/pr_watch.py watch            # 在本机监测 GitHub 新 PR，来一个就打印一行事件；在 Cursor 里把它当后台任务盯着，处理办法见 PR_PLAYBOOK.md
 .venv/bin/python scripts/github_export.py --dry-run   # 推送到 GitHub 之前的检查（去掉 workflow 文件，查隐私和密钥）；去掉 --dry-run 才真的推送
 ```
+
+可选的 [MCP 一致性复验](MCP.md#对照官方一致性测试) 仅在指定的 arm64 macOS 环境中运行。预置锁定的依赖和只读套件树、设置 `CONFORMANCE_DIR` 后，用 `scripts/conformance.sh --check` 离线预检，无需监听。常规 CI 无需下载套件。
 
 ## 网页前端
 

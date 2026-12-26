@@ -28,6 +28,7 @@ from oauth_server import free_port, serving
 from personal_agent.config import Config, McpServerConfig
 from personal_agent.plugins import mcp_auth
 from personal_agent.plugins.mcp_conn import McpStartError, NeedsLogin, describe_error
+from test_v4_remote_auth import reviewed_whoami
 from tooling import drain, outputs
 
 
@@ -211,24 +212,24 @@ async def test_only_a_real_answer_to_the_sign_in_is_taken_for_one(target, method
     assert got == status
 
 
-async def test_a_provider_that_refuses_is_reported_in_its_own_words():
+async def test_a_provider_refusal_keeps_the_providers_words_private():
     port = free_port()
     async with mcp_auth.LoopbackCallback(port, wait_s=5) as callback:
         status, page = await browse(
             port, "/callback?error=access_denied&error_description=Not%20today"
         )
-        with pytest.raises(OAuthFlowError, match="the provider refused: Not today"):
+        with pytest.raises(OAuthFlowError, match=r"^the provider refused authorization$"):
             await callback.wait()
     assert status == 400 and "The provider refused" in page
 
 
-async def test_what_the_provider_wrote_is_cut_down_before_it_is_shown():
+async def test_the_provider_description_is_not_shown():
     port = free_port()
     async with mcp_auth.LoopbackCallback(port, wait_s=5) as callback:
         await browse(port, f"/callback?error=x&error_description={'z' * 2000}")
         with pytest.raises(OAuthFlowError) as caught:
             await callback.wait()
-    assert len(str(caught.value)) < 300
+    assert str(caught.value) == "the provider refused authorization"
 
 
 async def test_the_first_answer_wins_and_a_later_one_changes_nothing():
@@ -283,7 +284,8 @@ def test_a_sign_in_the_product_declines_to_start_is_not_logged_as_an_error_with_
         for r in caplog.records
         if r.name == sdk.name
     ]
-    assert kept == [("OAuth flow error", "RuntimeError"), ("no exception at all", None)]
+    assert kept == [("MCP OAuth failure", None), ("MCP OAuth event", None)]
+    assert "something else went wrong" not in caplog.text
 
 
 async def test_a_port_that_is_taken_is_said_in_words_with_the_way_out():
@@ -431,7 +433,7 @@ async def test_a_client_the_owner_registered_is_used_and_nothing_is_registered(a
         assert served.authority.registrations == 0
         conn = app.mcp.state_of("cloud").conn
         assert conn is not None
-        result = await conn.call_tool("whoami", {}, limit_s=10)
+        result = await reviewed_whoami(app)
         assert result.content[0].text == "owner-app|mcp"  # type: ignore[union-attr]
 
 

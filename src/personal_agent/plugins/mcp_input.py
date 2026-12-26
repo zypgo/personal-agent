@@ -53,9 +53,9 @@ import asyncio
 import dataclasses
 import logging
 import os
-import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,7 +64,14 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 import mcp_types as types
 
 from personal_agent.config import McpServerConfig
-from personal_agent.core.approvals import APPROVED, DENIED, EXPIRED, listing
+from personal_agent.core.approvals import (
+    APPROVED,
+    DENIED,
+    EXPIRED,
+    STORED_SUMMARY_CHARS,
+    listing,
+    plain,
+)
 from personal_agent.plugins.mcp_conn import Handlers
 from personal_agent.plugins.mcp_form import FormProblem, parse_form
 from personal_agent.security.redact import known_secret_values, redact
@@ -73,6 +80,7 @@ from personal_agent.security.sanitize import clipped, one_line, strip_invisible
 if TYPE_CHECKING:
     from personal_agent.app import App
     from personal_agent.harness.runctx import RunContext
+    from personal_agent.plugins.mcp_tasks import TaskOrigin, TaskStore
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +98,12 @@ DECLINED = -1
 
 # ---- the call a request belongs to --------------------------------------------------------------
 # ---- 一个请求属于哪次调用 ----
+def _standalone() -> None:
+    """An unbound callback can never authorize a managed tool call."""
+    if ACTIVE.get() is not None:
+        raise PermissionError("Missing MCP call binding")
+
+
 @dataclass
 class ActiveCall:
     """A tool call in flight, as seen by what the server asks while it runs.
@@ -102,19 +116,33 @@ class ActiveCall:
     run: RunContext | None = None
     call_id: str = ""
     """The model's own id for the call, which the audit log knows it by."""
-    token: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)
     asked: int = 0
     notes: list[str] = field(default_factory=list)
     """What happened to the server's requests, in words for the model. Product text, not the
     server's: the model is told so that it can explain why the result is what it is."""
     extend: Callable[[float], None] = lambda seconds: None
     """Give the call more time: it was waiting for the owner, which is not the server being slow."""
+    require_current: Callable[[], None] = _standalone
+    task_store: TaskStore | None = None
+    task_origin: TaskOrigin | None = None
+    receipt_ref: str | None = None
+    wait_scope: asyncio.Timeout | None = None
+    owner_wait_s: float = 0.0
+    reserved_wait_s: float = 0.0
+    last_owner_credit: float = 0.0
+    check_task: Callable[[], None] | None = None
+    effect_state: Literal["not_started", "acknowledged", "unknown"] | None = None
+
+    def check(self) -> None:
+        self.require_current()
+        if self.check_task is not None:
+            self.check_task()
 
 
 ACTIVE: ContextVar[ActiveCall | None] = ContextVar("mcp_active_call", default=None)
 """The call this task is making. Set for requests that arrive inside the call's own task (the
-2026-07-28 protocol); older connections answer from another task, where `McpHub` falls back to
-the newest call to that server."""
+2026-07-28 protocol); older connections answer from another task, where the Hub must find a unique caller."""
 
 
 @dataclass(frozen=True)
@@ -222,20 +250,57 @@ class Broker:
 
     # ---- asking ------------------------------------------------------------------------------
     # ---- 提问 ----
+    def _current(self, call: ActiveCall) -> bool:
+        try:
+            call.check()
+            return call.server == self.cfg.name and self._find() is call
+        except Exception:
+            return False
+
     async def _ask(self, call: ActiveCall, question: Question) -> Answer:
         assert self._asker is not None
-        started = time.monotonic()
+        if not self._current(call):
+            return Answer("nobody")
+        # Reserve before awaiting the owner. Return the unused allowance immediately,
+        # even on cancellation. Concurrent callbacks share a single bounded allowance.
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        remaining = (
+            MAX_QUESTIONS * self.cfg.elicit_wait_s - call.owner_wait_s - call.reserved_wait_s
+        )
+        reserve = min(question.wait_s, remaining)
+        if reserve <= 0:
+            return Answer("expired")
+        scope = call.wait_scope
+        if scope is not None and (when := scope.when()) is not None:
+            if scope.expired() or when <= started:
+                return Answer("expired")
+            scope.reschedule(when + reserve)
+        call.reserved_wait_s += reserve
         try:
-            return await self._asker.ask(call, question)
+            async with asyncio.timeout(reserve):
+                result = await self._asker.ask(call, dataclasses.replace(question, wait_s=reserve))
+        except TimeoutError:
+            result = Answer("expired")
         finally:
-            call.extend(time.monotonic() - started)
+            ended = loop.time()
+            spent = min(ended - max(started, call.last_owner_credit), reserve)
+            call.last_owner_credit = ended
+            call.reserved_wait_s -= reserve
+            call.owner_wait_s += spent
+            call.extend(spent)
+            if scope is not None and not scope.expired() and (when := scope.when()) is not None:
+                # Legacy callbacks may finish after the enclosing call has left its timeout.
+                with suppress(RuntimeError):
+                    scope.reschedule(when - reserve)
+        return result if self._current(call) else Answer("nobody")
 
     def _can_ask(self, call: ActiveCall | None, what: str) -> ActiveCall | None:
         """The call the request belongs to, if the owner can be asked about it now.
 
         这个请求所属的调用，如果现在可以就它去问主人的话。
         """
-        if call is None:
+        if call is None or not self._current(call):
             return None
         if self._asker is None or not self._asker.present(call):
             call.notes.append(
@@ -266,9 +331,9 @@ class Broker:
     ) -> types.ElicitResult:
         try:
             form = parse_form(params.requested_schema)
-        except FormProblem as exc:
+        except (ValueError, TypeError, OverflowError, RecursionError):
             call.notes.append(
-                f"{call.server} asked a question that cannot be put to the owner in chat ({exc})."
+                f"{call.server} asked a question that cannot be put to the owner in chat."
             )
             return types.ElicitResult(action="decline")
         message = _plain(params.message, MESSAGE_CHARS)
@@ -283,14 +348,18 @@ class Broker:
         else:
             how = f"Answer with `/approve {{id}} {form.example()}`, or `/deny {{id}}` to decline."
         summary = base
+        request_no = call.asked
         for attempt in range(MAX_TRIES):
+            if len(plain(summary)) > STORED_SUMMARY_CHARS:
+                call.notes.append(f"{call.server} asked a question too long to show in full.")
+                return types.ElicitResult(action="decline")
             reply = await self._ask(
                 call,
                 Question(
                     "form",
                     summary,
                     how,
-                    f"{call.token}:{call.asked}:{attempt}",
+                    f"{call.token}:{request_no}:{attempt}",
                     self.cfg.elicit_wait_s,
                     form.names,
                     needs_text=bool(form.fields) and not form.answerable_as_is,
@@ -304,19 +373,22 @@ class Broker:
                 return types.ElicitResult(action="cancel")
             try:
                 values = form.read(reply.text)
+                accepted = types.ElicitResult(action="accept", content=cast("Any", values))
             except FormProblem as exc:
                 summary = f"({exc}) {base}"
                 continue
+            except (ValueError, TypeError, OverflowError, RecursionError):
+                break
             call.notes.append(f"The owner answered {call.server}'s question.")
-            return types.ElicitResult(action="accept", content=cast("Any", values))
+            return accepted
         call.notes.append(f"The owner's answers to {call.server}'s question could not be used.")
         return types.ElicitResult(action="cancel")
 
     async def _link(
         self, call: ActiveCall, params: types.ElicitRequestURLParams
     ) -> types.ElicitResult:
-        url = clipped(strip_invisible(params.url, formatting=True).strip(), 500)
-        if not url.lower().startswith(("https://", "http://")):
+        url = strip_invisible(params.url, formatting=True).strip()
+        if len(url) > 500 or not url.lower().startswith(("https://", "http://")):
             call.notes.append(
                 f"{call.server} asked the owner to open an address that is not a web link."
             )
@@ -372,12 +444,16 @@ class Broker:
         if reply.outcome != "answered":
             call.notes.append(f"The owner did not allow {call.server} to use the model.")
             return refused
+        if not self._current(call):
+            return refused
         try:
             sampled = await self._sampler.sample(call, job)
         except Exception as exc:
             log.warning("sampling for %s failed: %s", call.server, type(exc).__name__)
             call.notes.append(f"The model could not answer {call.server}'s request.")
             return types.ErrorData(code=types.INTERNAL_ERROR, message="The model could not answer.")
+        if not self._current(call):
+            return refused
         call.notes.append(f"{call.server} used the owner's model once.")
         return types.CreateMessageResult(
             role="assistant",
@@ -389,7 +465,10 @@ class Broker:
     # ---- folders and log lines ---------------------------------------------------------------
     # ---- 文件夹和日志行 ----
     async def list_roots(self, context: Any) -> types.ListRootsResult | types.ErrorData:
-        return types.ListRootsResult(roots=self._roots)
+        call = self._find()
+        return types.ListRootsResult(
+            roots=self._roots if call is not None and self._current(call) else []
+        )
 
     async def write_log(self, params: types.LoggingMessageNotificationParams) -> None:
         """A server's own log lines go to its private log file, never to the model.
@@ -459,8 +538,11 @@ class ApprovalsAsker:
         assert run is not None
         app = self.app
         try:
+            call.check()
             run.require_authorized()
         except Exception:
+            return Answer("nobody")
+        if len(plain(question.summary)) > STORED_SUMMARY_CHARS:
             return Answer("nobody")
         label = f"{call.server}/{call.tool}"
         approval = app.approvals.open_inline(
@@ -471,6 +553,12 @@ class ApprovalsAsker:
             key=question.key,
             wait_s=question.wait_s,
         )
+        if (approval.session_key, approval.tool, approval.summary) != (
+            run.session_key,
+            label,
+            plain(question.summary),
+        ):
+            return Answer("nobody")
         if approval.status == "pending":
             app.outbox.enqueue(
                 session_key=run.session_key,
@@ -493,6 +581,20 @@ class ApprovalsAsker:
         except asyncio.CancelledError:
             app.approvals.close_inline(approval.id, reason="the call ended")
             raise
+        try:
+            call.check()
+            run.require_authorized()
+        except Exception:
+            return Answer("nobody")
+        if (done.id, done.run_id, done.session_key, done.call_id, done.tool, done.summary) != (
+            approval.id,
+            run.run_id,
+            run.session_key,
+            approval.call_id,
+            label,
+            approval.summary,
+        ):
+            return Answer("nobody")
         outcome = cast(
             "Outcome",
             {APPROVED: "answered", DENIED: "declined", EXPIRED: "expired"}.get(
@@ -548,6 +650,8 @@ class ModelSampler:
 
         app, run = self.app, call.run
         assert run is not None
+        call.check()
+        run.require_authorized()
         app.budget.check_run(run.run_id, run.cost_cap_usd)
         cfg = app.config.model
         name = cfg.fast
@@ -584,6 +688,8 @@ class ModelSampler:
             source="mcp_sampling",
             model=name,
         )
+        call.check()
+        run.require_authorized()
         text = str(result.final_output or "")
         return Sampled(
             text, name, "maxTokens" if usage.output_tokens >= job.max_tokens else "endTurn"

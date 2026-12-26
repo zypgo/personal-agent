@@ -119,6 +119,10 @@ body {
 }
 
 .who .state:empty { display: none; }
+.who .state:has(.progress-amount) { display: flex; }
+.who .progress-action,
+.who .progress-amount { overflow: hidden; text-overflow: ellipsis; }
+.who .progress-amount { flex: none; max-width: 100%; white-space: pre; }
 .bar:has(.chat-tabs:not([hidden])) { padding-bottom: 0; }
 
 .tasks-toggle,
@@ -595,7 +599,53 @@ body {
 .meta .time { white-space: nowrap; }
 .turn-actions,
 .pending-actions { display: inline-flex; align-items: center; flex-wrap: wrap; }
+.pending .meta .tag,
+.pending-actions,
+.pending-actions .link { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pending-actions { justify-content: flex-end; }
+.pending-actions .link { min-width: var(--control-h); }
 .turn-actions .icon-button .product-icon { width: 1rem; height: 1rem; }
+
+/* The count belongs to the reply. It stays visible without hovering. */
+/* 数量常显在回复下方，只有展开后才有逐项状态。 */
+.memory-receipt,
+.memory-match {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--control-h);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--r-m);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.5;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.memory-receipt .product-icon,
+.memory-open .product-icon { flex: none; width: 1rem; height: 1rem; }
+.memory-receipt[aria-expanded="true"] { color: var(--accent-strong); }
+.memory-receipt[aria-expanded="true"] .product-icon { transform: rotate(180deg); }
+.memory-receipt:hover, .memory-open:hover { background: var(--hover); }
+.memory-matches {
+  flex-basis: 100%;
+  min-width: 0;
+  max-width: 31rem;
+  margin-block-end: var(--space-2);
+  padding: var(--space-1);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-l);
+  background: var(--surface-2);
+}
+.memory-match { width: 100%; }
+.memory-match > :first-child { flex: 1; }
+.memory-match > :nth-child(2) { max-width: 50%; }
+.memory-open { color: var(--accent-strong); font-weight: var(--w-medium); }
+.memory-notice { padding: var(--space-2); font-size: var(--fs-footnote); overflow-wrap: anywhere; }
 
 @media (hover: hover) and (pointer: fine) {
   .turn-actions { opacity: 0; transition: opacity var(--t-fast); }
@@ -604,9 +654,11 @@ body {
   .turn-actions .icon-button { width: 2.125rem; min-height: 2.125rem; }
   .meta { min-height: 2.25rem; }
 }
+.chat[data-memory-held] :is(.memory-receipt, .memory-matches, .save-memory) { display: none; }
 
 .turn.pending:is(.failed, .rejected) .body { box-shadow: inset 0 0 0 1px var(--danger); }
 .meta.error { color: var(--danger); font-size: var(--fs-footnote); }
+.turn.pending > .meta.error > .tag { text-wrap: balance; }
 .chat[data-readonly="true"] :is(.write-action, .pending-actions .retry) { display: none; }
 
 @container conversation (max-width: 34rem) {
@@ -888,6 +940,23 @@ body {
   object-fit: cover;
 }
 
+.turn.pending .pictures:not(.n1) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.turn.pending .pictures:not(.n1) > .picture { min-width: 0; border-radius: 0; }
+.turn.pending .picture img { object-fit: contain; }
+
+.turn.pending .picture.preview-slot {
+  position: relative;
+  width: 12rem;
+  max-width: 100%;
+  aspect-ratio: 4 / 3;
+}
+
+.turn.pending .preview-slot img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+}
+
 .artifact {
   display: grid;
   gap: 0.25rem;
@@ -1132,6 +1201,32 @@ body {
 }
 
 .working .product-mark { --mark-size: 1.5rem; }
+.working-text, .who .state { font-variant-numeric: tabular-nums; }
+.working-text[data-meter] {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 1.5rem;
+}
+.working-text[data-meter="ratio"] { width: min(12rem, 100%); }
+.working-text[data-meter="active"]::after { content: "…"; }
+.working-progress {
+  appearance: none;
+  width: 100%;
+  height: .25rem;
+  border: 0;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  background: var(--surface-3);
+  color: var(--accent);
+  accent-color: var(--accent);
+}
+.working-progress::-webkit-progress-bar { background: var(--surface-3); }
+.working-progress::-webkit-progress-value { border-radius: var(--r-pill); background: var(--accent); }
+.working-progress::-moz-progress-bar { border-radius: var(--r-pill); background: var(--accent); }
+@media (forced-colors: active) {
+  .working-progress { appearance: auto; height: .5rem; }
+}
 .jump,
 .pause-follow {
   position: absolute;
@@ -1163,6 +1258,38 @@ body {
 }
 
 .log:has(+ .pause-follow:not([hidden])) .streaming .meta { padding-right: 3.5rem; }
+
+/* Leave the viewport and the reader's position intact when pending actions are visible.
+   待发操作靠右，回到最新靠左。保留可视高度和阅读位置。 */
+.log:has(> .pending .pending-actions) ~ .jump {
+  left: max(calc(var(--safe-left) + var(--space-2)), calc((100% - var(--reading)) / 2 - var(--control-h) - var(--space-2)));
+  bottom: 0;
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+  flex-direction: column;
+  gap: 0;
+  transform: none;
+  animation: none;
+}
+.log:has(> .pending .pending-actions) ~ .jump .jump-count { display: none; }
+.log:has(> .pending .pending-actions) ~ .jump::after {
+  content: attr(data-badge);
+  font-size: var(--fs-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.log > .pending .pending-actions {
+  max-width: min(100%, calc(100cqw - var(--safe-left) - var(--safe-right) - var(--gutter) - var(--control-h) - var(--space-4)));
+}
+@container conversation (min-width: 28rem) {
+  .log > .pending .meta.error:has(> .pending-actions) {
+    max-width: calc(100% - var(--control-h) - var(--space-4) + var(--gutter));
+  }
+}
+@container conversation (max-width: 22rem) {
+  .log > .pending .pending-actions:lang(en) .link { padding-inline: var(--space-1); }
+}
 
 .composer {
   position: relative;
@@ -1237,6 +1364,49 @@ body {
 }
 
 .row-actions { flex: none; margin-left: auto; }
+
+.composer-tools:has(.memory-skip:not([hidden])) { flex-wrap: wrap; }
+.memory-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--r-m);
+  color: var(--ink-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.4;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.memory-skip input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.memory-skip:hover { background: var(--hover); }
+.memory-skip:has(:checked) { color: var(--accent-strong); background: var(--accent-soft); font-weight: var(--w-medium); }
+.memory-skip:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+.memory-skip:has(:focus-visible) input:focus-visible { outline: none; }
+@container conversation (min-width: 23rem) and (max-width: 34rem) {
+  .composer-tools:has(.memory-skip:not([hidden])) { flex-wrap: nowrap; gap: 0; }
+  .composer-tools:has(.memory-skip:not([hidden])) .assignment-shortcuts { flex: none; gap: 0; }
+  .composer-tools:has(.memory-skip:not([hidden])) .assignment-start { padding-inline: var(--space-1); }
+  .composer-tools:has(.memory-skip:not([hidden])) .assignment-start .product-icon { display: none; }
+  .memory-skip { padding-inline: var(--space-1); gap: var(--space-1); text-wrap: balance; }
+}
+@container conversation (max-width: 23rem) {
+  .memory-skip { flex-basis: 100%; }
+}
+@container conversation (max-width: 23rem) and (height > 30rem) {
+  .chat-empty .composer-tools:has(.memory-skip:not([hidden])) { flex-wrap: nowrap; }
+  .chat-empty .memory-skip { flex-basis: auto; }
+}
 
 .icon-button.send {
   flex: none;
@@ -1441,6 +1611,29 @@ body {
 dialog {
   color: var(--ink);
 }
+
+.pending-discard {
+  box-sizing: border-box;
+  width: min(23rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: var(--space-5);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-xl);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--canvas);
+  box-shadow: var(--shadow-3);
+}
+.pending-discard h2 { margin: 0; font-size: var(--fs-body); font-weight: var(--w-strong); }
+.pending-discard p {
+  margin: var(--space-2) 0 var(--space-5);
+  color: var(--ink-2);
+  font-size: var(--fs-subhead);
+  line-height: 1.6;
+}
+.discard-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.discard-actions button { max-width: 100%; }
 
 dialog::backdrop {
   background: var(--scrim);

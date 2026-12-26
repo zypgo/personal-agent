@@ -5,9 +5,11 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { FakeElement, elements, find, toHtml } from "./fake_dom.mjs";
 import { RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest } from "../../src/personal_agent/channels/web/static/query.js";
+import { boundAPI } from "../../src/personal_agent/channels/web/static/api.js";
 import * as vaultModule from "../../src/personal_agent/channels/web/static/vault.js";
+import * as memoryModule from "../../src/personal_agent/channels/web/static/memory.js";
 import { parsePairingLink, agoLabel } from "../../src/personal_agent/channels/web/static/format.js";
-import { createAgentMark, createProductIcon, createTaskGlyph } from "../../src/personal_agent/channels/web/static/product-shell.js";
+import { canManageMemory, createAgentMark, createProductIcon, createTaskGlyph } from "../../src/personal_agent/channels/web/static/product-shell.js";
 import { executionThread, taskLocale, taskText, toneOf } from "../../src/personal_agent/channels/web/static/task-model.js";
 
 // Execute the real renderer and form handlers without browser startup/network or a new dependency.
@@ -81,6 +83,7 @@ assert.ok(source.startsWith(requestImport));
 // 其余的导入，都由真实的模块作为全局变量交给这个虚拟机。
 const definitions = source.slice(0, source.indexOf('bindForm("enroll-form"')).replace(requestImport, "").replace(/^import [^\n]*\n/gm, "").replace('import("./vault.js")', "Promise.resolve(vaultModule)")
   .replace('import("./obsidian.js")', "Promise.resolve(obsidianModule)")
+  .replace('import("./memory.js")', "Promise.resolve(memoryModule)")
   .replace('import("./orchestration.js")', "Promise.resolve(orchestrationModule)");
 assert.ok(definitions.includes("Promise.resolve(vaultModule)"));
 const taskFixture = () => ({
@@ -91,6 +94,7 @@ const taskFixture = () => ({
   questions: [],
 });
 
+const page = { page_context: "a".repeat(32), chat_generation: "b".repeat(32) };
 function setup(task = taskFixture(), {principal = "alice", role = "member", respond, href="https://example.invalid/workspace?space=space-a", confirm=()=>true, globals = {}, documentExtras = {}} = {}) {
   const ids = new Map();
   const get = id => {
@@ -106,8 +110,8 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
   const setLocation = value => {const url=new URL(value,"https://example.invalid");Object.assign(location,{href:url.href,origin:url.origin,pathname:url.pathname,search:url.search,hash:url.hash});};
   setLocation(href);
   const historyCalls=[];
-  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, parsePairingLink, agoLabel, createAgentMark, createProductIcon, createTaskGlyph, executionThread, taskLocale, taskText, toneOf, crypto: webcrypto,
-    location, history: {replaceState(_a,_b,path) {historyCalls.push(["replace",path]);setLocation(path);},pushState(_a,_b,path) {historyCalls.push(["push",path]);setLocation(path);}}, confirm, fetch: async (url, options) => {
+  const context = {document, URL, URLSearchParams, AbortController, DOMException, RequestScope, boundAPI, buildTaskRequest, buildStepRequest, buildAnswerRequest, vaultModule, parsePairingLink, agoLabel, createAgentMark, createProductIcon, createTaskGlyph, executionThread, taskLocale, taskText, toneOf, crypto: webcrypto,
+    canManageMemory, memoryModule, location, history: {replaceState(_a,_b,path) {historyCalls.push(["replace",path]);setLocation(path);},pushState(_a,_b,path) {historyCalls.push(["push",path]);setLocation(path);}}, confirm, fetch: async (url, options) => {
       const path = new URL(url, "https://example.invalid").pathname;
       const body = options.body ? JSON.parse(options.body) : null;
       calls.push({path, body});
@@ -130,7 +134,7 @@ function setup(task = taskFixture(), {principal = "alice", role = "member", resp
       loadDevices,renderBindings,renderComputerList,computerListKey,switchTaskTab,openComputerTask,closeComputerTask,
       switchSpace,clearSpace,hasPrivateVault,openObsidian,maskPrivateFields,wireForm,showForm,discardForm,
     };`, context);
-  context.ui.state.me = {principal: {id: principal, is_admin: false}, role, spaces: [{id:"space-a",kind:"project",name:"Project A"}]};
+  context.ui.state.me = {...page,space_id:"space-a",principal: {id: principal, is_admin: false}, role, spaces: [{id:"space-a",kind:"project",name:"Project A"}]};
   context.ui.state.space = "space-a"; context.ui.state.taskId = task.id; context.ui.state.taskView="computer";
   context.ui.renderTask(task);
   return {ui: context.ui, detail: get("task-detail"), get, calls, task, context, location, historyCalls, setLocation, assigned, redirected};
@@ -198,7 +202,7 @@ test("step submission preserves explicit inputs and revision instead of interpol
 test("a revoked project is cleared when a parallel request is cancelled before the forbidden response propagates", async () => {
   let releaseOld;
   const oldDiagnostics = new Promise(resolve => { releaseOld = resolve; });
-  const {ui, detail, get} = setup(taskFixture(), { respond: url => {
+  const {ui, detail, get, calls} = setup(taskFixture(), { respond: url => {
     if (url.searchParams.get("space") === "space-a") {
       if (url.pathname.endsWith("/tasks")) return { ok: false, status: 403, json: async () => ({error: "Membership revoked"}) };
       if (url.pathname.endsWith("/diagnostics")) return oldDiagnostics;
@@ -214,7 +218,10 @@ test("a revoked project is cleared when a parallel request is cancelled before t
   await settled();
   assert.equal(detail.textContent, "");
   assert.equal(detail.hidden, true);
-  assert.equal(ui.state.space, "personal-a");
+  assert.equal(ui.state.space, "");
+  assert.equal(ui.state.me, null);
+  assert.equal(get("workspace-error").hidden,false);
+  assert.equal(calls.some(call=>call.path==="/api/v3/me"),false,"never adopt a different login after revocation");
   assert.equal(ui.state.taskId, null);
   releaseOld({ ok: true, status: 200, json: async () => ({ budget: {space_spent_usd: 999} }) });
   await settled();
@@ -237,9 +244,12 @@ test("sign-out removes private diagnostics and notices before another account ca
 
 test("leaving a project switches to an accessible space before requesting any more private data", async () => {
   let left = false;
+  const target = "c".repeat(32),checks=[];
   const rejectedSpaceReads = [];
   const {ui, get, calls} = setup(taskFixture(), {principal: "alice", role: "owner", respond: (url, options) => {
     const space = url.searchParams.get("space");
+    assert.equal(url.searchParams.get("page_context"),left?target:page.page_context);
+    if(url.pathname==="/api/v3/me")checks.push([space,url.searchParams.get("switch_to")]);
     if (url.pathname === "/api/v3/members" && options.method === "POST") {
       left = true;
       return {ok: true, status: 200, json: async () => ({members: []})};
@@ -252,11 +262,11 @@ test("leaving a project switches to an accessible space before requesting any mo
       members: [{principal_id: "alice", display_name: "Alice", role: "owner"}],
     })};
     if (url.pathname === "/api/v3/me") return {ok: true, status: 200, json: async () => ({
-      principal: {id: "alice", display_name: "Alice", is_admin: false}, role: "owner", space_id: "personal-a",
-      spaces: [{id: "personal-a", name: "Personal", kind: "personal"}],
+      ...page,page_context:target,principal: {id: "alice", display_name: "Alice", is_admin: false}, role: "owner", space_id: "personal-a",
+      spaces: [{id: "personal-a", name: "Personal", kind: "personal",owner_id:"alice"}],
     })};
   }});
-  ui.state.me.spaces = [{id: "space-a", name: "Project", kind: "project"}];
+  ui.state.me.spaces.push({id:"personal-a",name:"Personal",kind:"personal",owner_id:"alice"});
   ui.state.tab = "spaces";
   await ui.loadMembers();
   find(get("members-list"), "button")[0].listeners.get("click")();
@@ -265,6 +275,7 @@ test("leaving a project switches to an accessible space before requesting any mo
   assert.equal(ui.state.space, "personal-a");
   assert.equal(ui.state.taskId, null);
   assert.deepEqual(rejectedSpaceReads, []);
+  assert.deepEqual(checks,[["space-a","personal-a"],["personal-a",null]]);
   assert.match(get("notice").textContent, /已离开该项目/);
   assert.equal(calls.filter(call => call.body?.revoke).length, 1);
 });
@@ -307,7 +318,7 @@ test("membership edits send the strict contract without legacy action fields", a
       }
       return {ok:true,status:200,json:async()=>({members:[{principal_id:"bob",display_name:"Bob",role:"member"}]})};
     }
-    if(url.pathname==="/api/v3/me") return {ok:true,status:200,json:async()=>({principal:{id:"alice",display_name:"Alice",is_admin:false},role:"owner",space_id:"space-a",spaces:[{id:"space-a",name:"Project",kind:"project"}]})};
+    if(url.pathname==="/api/v3/me") return {ok:true,status:200,json:async()=>({...page,principal:{id:"alice",display_name:"Alice",is_admin:false},role:"owner",space_id:"space-a",spaces:[{id:"space-a",name:"Project",kind:"project"}]})};
   }});
   ui.state.me.spaces=[{id:"space-a",name:"Project",kind:"project"}];
   await ui.loadMembers();
@@ -444,7 +455,8 @@ test("a notice that reports good news leaves by itself and one that reports a pr
 // ---- inviting people into a project, and joining one ----------------------------------------------
 // ---- 邀请人加入一个项目，以及加入一个项目 ----
 
-const answer = (data, status = 200) => ({ok: status < 400, status, json: async () => data});
+const answer = (data, status = 200) => ({ok: status < 400, status, json: async () =>
+  data?.principal && data?.space_id ? {...page,...data} : data});
 const PROJECT = {id: "space-p", name: "产品研究", kind: "project"};
 const joinedAs = (role, extra = {}) => answer({ok: true, recovery_code: null, created: false, joined: true, space: PROJECT, role, ...extra});
 const preview = (extra = {}) => answer({space_name: "产品研究", role: "member", invited_by: "小明", expires_at: 4102444800, already_member: false, ...extra});
@@ -819,6 +831,7 @@ test("the plain answers a person can act on", () => {
 test("the project's own spaces are named in Chinese, and a personal space is never called Personal", async () => {
   const me = {principal: {id: "alice", display_name: "小明", is_admin: false}, role: "owner", space_id: "personal", spaces: [{id: "personal", name: "Personal", kind: "personal"}, PROJECT]};
   const s = setup(taskFixture(), {respond: url => url.pathname === "/api/v3/me" ? answer(me) : undefined});
+  s.ui.state.me = null;
   s.ui.state.space = "personal";
   await s.ui.loadMe();
   assert.deepEqual(s.get("space-select").children.map(option => option.textContent), ["个人空间", "产品研究"]);
@@ -893,7 +906,7 @@ test("a collaboration fragment is consumed once and only after its own authorize
 });
 
 const privateMe = () => ({
-  space_id:"personal-owner",role:"owner",
+  ...page,space_id:"personal-owner",role:"owner",
   principal:{id:"owner",is_admin:true,display_name:"Demo",authz_version:4},
   spaces:[{id:"personal-owner",kind:"personal",owner_id:"owner",name:"Personal"}],
 });
@@ -916,7 +929,7 @@ test("private Obsidian is a lazy, owner-only command independent of a disabled s
     if(url.pathname==="/api/v3/me") return answer(privateMe());
     if(url.pathname==="/api/v3/vault") return answer({enabled:false});
   }});
-  s.ui.state.tab="knowledge";
+  s.ui.state.me=null;s.ui.state.space="personal-owner";s.ui.state.tab="knowledge";
   await s.ui.loadMe();
   await s.ui.refresh();
   assert.equal(constructions,0);
@@ -1480,11 +1493,12 @@ test("a revoked space and its history entry cannot reopen its private data or pr
       assert.equal(s.context.document.title,"进入空间 · 栖序");
       assert.deepEqual(accesses,[["/api/v3/me","personal-owner"]]);
     } else {
-      assert.equal(s.ui.state.space,"project-b");
-      assert.equal(s.ui.state.me.principal.id,"bob");
-      assert.equal(s.get("header-chat-link").getAttribute("href"),"/?space=project-b");
-      assert.equal(s.get("workspace-context").textContent,"Project B");
-      assert.ok(accesses.some(([path,space])=>path==="/api/v3/vault" && space==="project-b"));
+      assert.equal(s.ui.state.space,"");
+      assert.equal(s.ui.state.me,null);
+      assert.equal(s.get("header-chat-link").getAttribute("href"),"/");
+      assert.equal(s.get("workspace-context").textContent,"栖序");
+      assert.equal(s.get("workspace-error").hidden,false);
+      assert.deepEqual(accesses,[["/api/v3/me","personal-owner"]],"403 must not auto-open Bob's workspace");
     }
   }
 });
